@@ -701,6 +701,36 @@ class RecoveryEvidenceTests(Base):
             ro.Rollout.swap_directory(self.tmp / "does-not-exist", target)
         self.assertEqual((target / "keep").read_text(), "x")
 
+    def test_private_mounted_source_is_opened_before_the_server_is_touched(self):
+        code = self.repo / "docker" / "omnigent" / "enforcement"
+        (code / "launch_ui").mkdir(parents=True)
+        for path in (code / "gate.py", code / "launch_ui" / "page.html"):
+            path.write_text("v\n")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x.invalid",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x.invalid"}
+        for args in (["add", "docker"], ["commit", "-qm", "mounted code"], ["rev-parse", "HEAD"]):
+            done = subprocess.run(["git", *args], cwd=self.repo, env=env, check=True, capture_output=True, text=True)
+        self.sha = done.stdout.strip()
+        for path, mode in ((code, 0o700), (code / "launch_ui", 0o700), (code / "gate.py", 0o600),
+                           (code / "launch_ui" / "page.html", 0o600)):
+            path.chmod(mode)  # as a checkout made under umask 077
+        (self.repo / "private.txt").write_text("not mounted\n")
+        (self.repo / "private.txt").chmod(0o600)
+        override = self.tmp / "enforcement.yml"
+        override.write_text("# mounts ./omnigent/enforcement\n")
+        self.write_config(compose_override_files=[str(override)])
+        planned = self.cli("plan", "--approved-sha", self.sha, "--allow-first-install")
+        self.assertIn("docker/omnigent/enforcement/gate.py", json.loads(planned.stdout)["source_to_open"])
+        self.assertEqual((code / "gate.py").stat().st_mode & 0o777, 0o600)  # planning changes nothing
+        self.assertEqual(self.install()["outcome"], "applied")
+        self.assertEqual([p.stat().st_mode & 0o777 for p in (code, code / "launch_ui", code / "gate.py",
+                                                             code / "launch_ui" / "page.html")],
+                         [0o755, 0o755, 0o644, 0o644])
+        self.assertEqual((self.repo / "private.txt").stat().st_mode & 0o777, 0o600)
+        self.assertTrue(self.events("source_read"))
+        (code / "gate.py").chmod(0o600)
+        self.assertIn("source_unreadable", self.cli("verify").stdout)
+
     def test_new_mounted_enforcement_code_restarts_the_server_once(self):
         code = self.repo / "docker" / "omnigent" / "enforcement"
         code.mkdir(parents=True)

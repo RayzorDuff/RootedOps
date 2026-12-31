@@ -69,7 +69,7 @@ sudo python3 scripts/agentworks_deploy.py preflight --approved-sha "$SHA"
 sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"
 ```
 
-`preflight` changes nothing that is installed (it exports the commit under `/var/lib/agentworks/releases`). Require `"ok": true`, read `would_change`, and check that `active_work` is empty.
+`preflight` changes nothing that is installed (it exports the commit under `/var/lib/agentworks/releases`). With launch settings present it also sends one worthless code to the identity provider and stops if the answer is not the expected refusal. A checkout made under `umask 077` is fine: the rollout adds read permission to the tracked files the server mounts, and nothing else. Require `"ok": true`, read `would_change`, and check that `active_work` is empty.
 
 It stops before changing anything if work is active or a preflight fails. After a failure or interruption, run the same command again or [roll back](#rollback). Keep the output: it names the backup directory and `restart_when_idle`.
 
@@ -89,7 +89,7 @@ For each account in `restart_when_idle`, and only when it has no running session
 sudo systemctl --user -M ai-dank@ restart omnigent-host.service
 ```
 
-Then confirm every worker host shows online in Omnigent. An account that is busy can be restarted later; until then it keeps its previous host settings.
+Then confirm every worker host shows online in Omnigent. The list names every worker whose running host has not loaded the installed launcher. An account that is busy can be restarted later; until then it keeps the previous launcher and environment, and browser launches on it are refused.
 
 ### 8. Accept, then release the hold
 
@@ -102,7 +102,7 @@ python3 scripts/ai_worker_orchestration.py resume-work
 ## Acceptance checklist
 
 - [ ] `sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"` run again reports `"changed": []` and every check true.
-- [ ] `python3 scripts/agentworks_release.py installed /usr/local/libexec/rootedops-github` shows the version in `config/agentworks/VERSION` (0.1.1) and `$SHA`.
+- [ ] `python3 scripts/agentworks_release.py installed /usr/local/libexec/rootedops-github` shows the version in `config/agentworks/VERSION` (0.1.2) and `$SHA`.
 - [ ] `bash scripts/omnigent_rollout.sh verify` passes.
 - [ ] Sign-in through the production identity provider works, and a conversation from before the deployment opens with its history.
 - [ ] Every worker host is online under the same name as before.

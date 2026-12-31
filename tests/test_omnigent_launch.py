@@ -6,15 +6,19 @@ provider's RS256 signature are real; GitHub's API and the signer are fakes.
 
 import base64
 import hashlib
+import http.server
 import importlib.util
+import io
 import json
 from pathlib import Path
+import ssl
 import subprocess
 import tempfile
 import threading
 import time
 import types
 import unittest
+import urllib.error
 import urllib.parse
 
 _spec = importlib.util.spec_from_file_location("broker_fixtures",
@@ -36,6 +40,7 @@ def _script(name):
 
 deploy, orch, recovery = (_script(n) for n in ("agentworks_deploy", "ai_worker_orchestration",
                                                 "github_broker_recovery"))
+launching = br.launching
 ISSUER, CLIENT = "https://auth.example.invalid/application/o/agentworks-approval/", "agentworks-approval"
 
 
@@ -72,6 +77,11 @@ class Signer:
         return f"{head}.{b64(signature)}"
 
 
+def refusal(status, body):
+    return urllib.error.HTTPError("https://auth.example.invalid/token", status, "refused", {},
+                                  io.BytesIO(body if isinstance(body, bytes) else json.dumps(body).encode()))
+
+
 class IdentityProvider:
     """A stand-in for the token endpoint: single-use codes, PKCE checked, one signed ID token each."""
 
@@ -89,10 +99,10 @@ class IdentityProvider:
         self.forms.append(form)
         asked, claims = self.codes.pop(form["code"], (None, None))
         if asked is None:
-            raise OSError("invalid_grant")
+            raise refusal(400, {"error": "invalid_grant"})
         challenge = b64(hashlib.sha256(form["code_verifier"].encode()).digest())
         if challenge != asked["code_challenge"] or form["redirect_uri"] != asked["redirect_uri"]:
-            raise OSError("invalid_grant")
+            raise refusal(400, {"error": "invalid_grant"})
         kwargs = {k: claims.pop(k) for k in ("alg", "key") if k in claims}
         return {"id_token": self.signer.token(claims.pop("nonce", asked["nonce"]), **kwargs, **claims)}
 
@@ -180,7 +190,7 @@ class ApprovalTests(LaunchMixin, fx.Base):
         # A code consented for one plan cannot approve another: the verifiers differ.
         code, _ = self.idp.consent(first["authorize_url"])
         _, other = self.idp.consent(second["authorize_url"])
-        self.denied("did not accept", self.launch, "approve", state=other, code=code)
+        self.denied("answered invalid_grant", self.launch, "approve", state=other, code=code)
         self.nothing_granted()
         # A spent preview stays spent, even with a fresh and valid code.
         code, state = self.idp.consent(second["authorize_url"])
@@ -284,6 +294,67 @@ class ApprovalTests(LaunchMixin, fx.Base):
         self.denied("Unknown operation", br.call, "list", path=str(socket_path))
 
 
+class ProbeOperationTests(LaunchMixin, fx.Base):
+    def test_only_an_operator_can_test_the_exchange_and_it_grants_nothing(self):
+        self.broker = self.make()
+        self.assertTrue(self.admin("check-approval")["ok"])
+        self.assertTrue(self.idp.forms[-1]["code"].startswith("agentworks-check-"))
+        self.assertFalse(self.broker.assignments())
+        self.denied("Only an operator", self.broker.handle, self.broker_uid(), 1, {"op": "check-approval"})
+
+
+class ExchangeTests(unittest.TestCase):
+    """What the broker sends to the token endpoint and what it says when that fails (#379)."""
+
+    CONFIG = {"client_id": CLIENT, "redirect_uri": "https://omnigent.example.invalid/agentworks/launch"}
+
+    def serve(self, status, body):
+        seen = []
+
+        class Edge(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(dict(self.headers))
+                # As an edge filter does: the unnamed library default never reaches the provider.
+                blocked = self.headers["User-Agent"].startswith("Python-urllib")
+                data = b"<html>blocked</html>" if blocked else body
+                self.send_response(403 if blocked else status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Edge)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return dict(self.CONFIG, token_endpoint=f"http://127.0.0.1:{server.server_port}/token"), seen
+
+    def test_the_exchange_names_itself_and_passes_an_edge_that_refuses_the_default(self):
+        config, seen = self.serve(400, b'{"error": "invalid_grant"}')
+        self.assertTrue(launching.probe(config)["ok"])
+        self.assertRegex(seen[0]["User-Agent"], r"^RootedOps-AgentWorks/\d+\.\d+\.\d+$")
+        self.assertEqual(seen[0]["Accept"], "application/json")
+
+    def test_each_failure_is_distinct_and_repeats_nothing_from_the_reply(self):
+        for status, body, category, text in (
+                (403, b"<html>secret-marker</html>", "http", "HTTP 403 without an OAuth answer"),
+                (401, b'{"error": "invalid_client", "error_description": "secret-marker"}', "invalid_client",
+                 "public client"),
+                (400, b'{"error": "secret-marker"}', "http", "HTTP 400"),
+                (302, b"", "redirect", "redirect"),
+                (200, b"<html>secret-marker</html>", "malformed", "not JSON"),
+                (200, b'{"id_token": "secret-marker"}', "accepted", "accepted a worthless code")):
+            result = launching.probe(self.serve(status, body)[0])
+            self.assertEqual((result["ok"], result["category"]), (False, category), result)
+            self.assertIn(text, result["detail"])
+            self.assertNotIn("secret-marker", json.dumps(result))
+        for exc, category in ((urllib.error.URLError(ssl.SSLError("bad")), "tls"), (TimeoutError(), "timeout"),
+                              (urllib.error.URLError(OSError("refused")), "unreachable")):
+            self.assertEqual(launching.exchange_failure(exc)[0], category)
+
+
 class ManagedCloneTests(LaunchMixin, fx.NativeGitTests):
     """What the host does for the page's clone request: real Git, the real credential helper."""
 
@@ -332,6 +403,70 @@ class ManagedCloneTests(LaunchMixin, fx.NativeGitTests):
                 self.assertNotIn(token.encode(), item.read_bytes(), item)
         self.launch("revoke", id=plan["launch_id"], bind_token=result["bind_token"])
         self.assertNotEqual(run(path, "git", "fetch", "origin", env=self.clean, check=False).returncode, 0)
+
+    def launched(self):
+        pending = self.preview()
+        plan = pending["plan"]
+        result = self.approve(pending)
+        Path(plan["workspace"]).mkdir(parents=True)
+        path = plan["repositories"][ONE]["path"]
+        done = self.clone(path)
+        self.assertEqual(done.status, "ok", getattr(done, "error", ""))
+        self.launch("bind", id=plan["launch_id"], bind_token=result["bind_token"], session_id="conv_ready1")
+        return plan, path
+
+    def check(self, path, env):
+        done = subprocess.run([str(self.libexec / "claude"), "check", "--json"], cwd=path, env=env,
+                              capture_output=True, text=True, check=False)
+        report = json.loads(done.stdout)
+        self.assertEqual(done.returncode, 0 if report["ready"] else 3, done.stderr)
+        return report["ready"], {c["check"]: c["state"] for c in report["checks"]}, done.stdout
+
+    def test_readiness_is_one_verdict_and_names_what_is_missing(self):
+        plan, path = self.launched()
+        (self.root / "real-gh").write_text("#!/usr/bin/python3\nimport sys\nprint(sys.argv[2].split('/', 1)[1])\n")
+        # The clone records the identity in the repository itself.
+        local = run(path, "git", "config", "--local", "user.email", env=self.clean).stdout.strip()
+        self.assertEqual(local, f"ai-rooted@users.noreply.{self.host}")  # github.com when installed
+        env = cl.managed_environment(path, self.clean, self.root / "session-state")
+        env.update({cl.WORKSPACE_ENV: plan["session_workspace"], "OMNIGENT_RUNNER_PRIMARY_SESSION_ID": "conv_ready1"})
+        ready, checks, text = self.check(path, env)
+        self.assertTrue(ready, checks)
+        for name in ("managed routing", "host launcher", "connector settings", "assignment", "session binding",
+                     "One commit identity", "One git fetch", "One gh read"):
+            self.assertEqual(checks[name], "ok", name)
+        self.assertNotIn(next(iter(self.gh.tokens)), text)
+        # As under a host service that was not restarted after an upgrade.
+        old = {k: v for k, v in env.items() if k not in (*cl.CONNECTORS_OFF, "ROOTEDOPS_GH_LAUNCHER")}
+        ready, checks, _ = self.check(path, old)
+        self.assertFalse(ready)
+        self.assertEqual((checks["host launcher"], checks["connector settings"]), ("fail", "fail"))
+        ready, checks, _ = self.check(path, dict(env, OMNIGENT_RUNNER_PRIMARY_SESSION_ID="conv_other1"))
+        self.assertFalse(ready)
+
+    def test_a_harness_started_without_the_restrictions_is_found(self):
+        proc = self.root / "proc"
+        for pid, name, extra in ((11, "claude", ""), (12, "bash", ""), (13, "claude", "elsewhere")):
+            (proc / str(pid)).mkdir(parents=True)
+            (proc / str(pid) / "cmdline").write_bytes(f"/usr/bin/{name}\0-p\0".encode())
+            (proc / str(pid) / "environ").write_bytes(f"{cl.WORKSPACE_ENV}=/w{extra}\0".encode())
+        self.assertEqual([(p, n) for p, n, _ in cl.harness_processes("/w", proc)], [(11, "claude")])
+
+    def test_a_failed_clone_says_why_and_can_be_retried(self):
+        self.gh.sha = "b" * 40  # a commit the remote does not have
+        pending = self.preview()
+        plan = pending["plan"]
+        self.approve(pending)
+        Path(plan["workspace"]).mkdir(parents=True)
+        path = plan["repositories"][ONE]["path"]
+        done = self.clone(path)
+        self.assertEqual(done.status, "failed")
+        self.assertIn("checkout of the approved commit failed", done.error)
+        self.assertIn("Nothing was left behind", done.error)
+        self.assertFalse(Path(path).exists())
+        self.assertEqual(cl.failure_detail(subprocess.CalledProcessError(
+            1, "git", stderr=b"fatal: https://x-access-token:ghs_abc123@github.com/o/n refused ghs_abc123\n")),
+            "fatal: https://github.com/o/n refused [redacted]")
 
     def test_unapproved_paths_and_repositories_are_not_cloned(self):
         pending = self.preview()

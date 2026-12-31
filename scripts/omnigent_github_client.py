@@ -8,10 +8,13 @@ Git directory carries the RootedOps marker, or the launch wrapper marked the
 session. Outside managed directories ``gh`` behaves exactly as before. Inside them there is no fallback to personal logins or SSH keys: a
 refusal stops the command.
 """
+import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -29,7 +32,26 @@ WORKSPACE_ENV = "ROOTEDOPS_GH_WORKSPACE"
 # Set by the host launcher; harnesses that filter their environment must keep these.
 MANAGED_KEYS = (MANAGED_ENV, WORKSPACE_ENV, "GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR", "GIT_TERMINAL_PROMPT",
                 "GIT_SSH_COMMAND", "PATH", "ENABLE_CLAUDEAI_MCP_SERVERS",
-                "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS")
+                "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS", "ROOTEDOPS_GH_LAUNCHER")
+# What a managed session must not inherit from its account.
+CONNECTORS_OFF = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS": "1"}
+# Where a running host service records which launcher it loaded, under the worker's home.
+HOST_STATE = ".cache/rootedops-github/host-launcher"
+
+
+def code_id(directory=None):
+    """Identity of the launcher code in a directory. A running host keeps what it loaded at start."""
+    directory = Path(__file__).resolve().parent if directory is None else Path(directory)
+    found = hashlib.sha256()
+    try:
+        for name in ("omnigent_github_client.py", "omnigent_github_host.py"):
+            found.update((directory / name).read_bytes())
+    except OSError:
+        return None
+    return found.hexdigest()[:16]
+
+
+LOADED = code_id()
 MANAGED_PATH = re.compile(r"/omnigent-workspaces/managed/[^/]+")
 REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 STRIP = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST",
@@ -210,21 +232,38 @@ def managed_environment(directory, env, state):
                                capture_output=True, text=True, check=False).stdout.strip()
         if found:
             identity[key] = found
+    identity = {**default_identity(), **identity}
     config = state / "gitconfig"
     config.write_text(session_gitconfig(identity))
     config.chmod(0o600)
     clean = {k: v for k, v in env.items() if k not in STRIP and not k.startswith("GITHUB_")}
     clean.update({MANAGED_ENV: "1", "GIT_CONFIG_GLOBAL": str(config), "GH_CONFIG_DIR": str(state / "gh"),
                   "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "/bin/false",
-                  # A development worker does not inherit the account's claude.ai mail, calendar or file connectors.
-                  "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
-                  # Nor the MCP servers of plugins synced from that account.
-                  "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS": "1",
+                  # A development worker does not inherit the account's claude.ai mail, calendar or file
+                  # connectors, nor the MCP servers of plugins synced from that account.
+                  **CONNECTORS_OFF,
+                  "ROOTEDOPS_GH_LAUNCHER": LOADED or "",
                   "PATH": SHIMS + os.pathsep + env.get("PATH", "/usr/bin:/bin")})
     return clean
 
 
 # --------------------------------------------------------------- workspaces
+
+def default_identity(account=None):
+    """The non-personal commit identity of a worker account, for when it has configured none."""
+    account = account or pwd.getpwuid(os.getuid()).pw_name
+    return {"name": account, "email": f"{account}@users.noreply.{HOST}"}
+
+
+def ensure_identity(git, path, account=None):
+    """Write a commit identity into the repository itself, keeping the one already in effect."""
+    for key, value in default_identity(account).items():
+        def get(*scope):
+            return git("-C", str(path), "config", *scope, "--get", f"user.{key}", check=False).strip()
+
+        if not get("--local"):
+            git("-C", str(path), "config", "--local", f"user.{key}", get() or value)
+
 
 def setup(path, repository, *, undo=False):
     """Point one standalone clone at the broker, or remove that configuration."""
@@ -269,6 +308,7 @@ def setup(path, repository, *, undo=False):
         git("config", "--local", "--add", "credential.helper", HELPER)
         git("config", "--local", "credential.useHttpPath", "true")
         git("config", "--local", "core.sshCommand", "/bin/false")
+        ensure_identity(lambda *a, check=True: git(*a[2:], check=check), path)
     return {"path": str(path), "repository": repository, "linked_worktree": linked}
 
 
@@ -317,23 +357,159 @@ def clone(url, destination, context=None, git_runner=subprocess.run):
         return {"path": str(destination), "sha": entry["sha"], "existing": True}
 
     def git(*args):
-        git_runner(["git", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=360)
+        git_runner(["git", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=360)
 
     remote = f"{SCHEME}://x-access-token@{HOST}/{entry['repository']}.git"
-    git("clone", "--no-checkout", "--", remote, str(destination))
-    git("-C", str(destination), "checkout", "-B", entry["branch"], entry["sha"])
-    git("-C", str(destination), "branch", f"--set-upstream-to=origin/{entry['branch']}")
-    setup(destination, entry["repository"])
-    # A new worker account usually has no commit identity. One already configured is kept.
-    account = context["account"]
-    for key, value in (("user.name", account), ("user.email", f"{account}@users.noreply.{HOST}")):
-        if git_runner(["git", "-C", str(destination), "config", "--get", key], check=False,
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode:
-            git("-C", str(destination), "config", key, value)
-    problems = checkout_problems(destination, entry, git_runner)
-    if problems:
-        raise Denied("The clone is not ready: " + "; ".join(problems))
+    step = "clone"
+    try:
+        git("clone", "--no-checkout", "--", remote, str(destination))
+        step = "checkout of the approved commit"
+        git("-C", str(destination), "checkout", "-B", entry["branch"], entry["sha"])
+        git("-C", str(destination), "branch", f"--set-upstream-to=origin/{entry['branch']}")
+        step = "credential setup"
+        setup(destination, entry["repository"])
+        # A new worker account usually has no commit identity. One already configured is kept.
+        ensure_identity(lambda *a, check=True: (git_runner(["git", *a], check=check, stdout=subprocess.PIPE,
+                                                            stderr=subprocess.PIPE, text=True,
+                                                            timeout=30).stdout or ""),
+                        destination, context["account"])
+        step = "readiness check"
+        problems = checkout_problems(destination, entry, git_runner)
+        if problems:
+            raise Denied("The clone is not ready: " + "; ".join(problems))
+    except (Denied, OSError, subprocess.SubprocessError) as exc:
+        # This call created the folder and nothing else has used it, so a retry can start clean.
+        shutil.rmtree(destination, ignore_errors=True)
+        raise Denied(f"The {step} failed: {failure_detail(exc)}. Nothing was left behind; retry.") from None
     return {"path": str(destination), "sha": entry["sha"]}
+
+
+def failure_detail(exc):
+    """The last line Git or the broker gave, without anything that could be a credential."""
+    if isinstance(exc, Denied):
+        return str(exc)
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "it did not finish in time"
+    text = getattr(exc, "stderr", None) or str(type(exc).__name__)
+    if isinstance(text, bytes):
+        text = text.decode(errors="replace")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    text = lines[-1] if lines else type(exc).__name__
+    text = re.sub(r"(?i)\b(?:gh[a-z]_|github_pat_)[A-Za-z0-9_]+", "[redacted]", text)
+    return re.sub(r"(?<=://)[^/@\s]+@", "", text)[:200]
+
+
+# ------------------------------------------------------------ readiness
+
+SESSION_ENV = ("OMNIGENT_TERMINAL_LAUNCH_SESSION_ID", "OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "OMNIGENT_SESSION_ID")
+
+
+def harness_processes(workspace, proc=Path("/proc")):
+    """(pid, name, environment) of this account's agent processes working for this workspace."""
+    found = []
+    for entry in Path(proc).glob("[0-9]*"):
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+            name = os.path.basename(argv[0].decode(errors="replace"))
+            if name not in ("claude", "codex", "agy", "opencode"):
+                continue
+            env = dict(item.split("=", 1) for item in
+                       (entry / "environ").read_bytes().decode(errors="replace").split("\0") if "=" in item)
+        except (OSError, IndexError):
+            continue
+        cwd = env.get(WORKSPACE_ENV) or ""
+        if not cwd:
+            try:
+                cwd = os.readlink(entry / "cwd")
+            except OSError:
+                continue
+        if workspace and (cwd == workspace or cwd.startswith(workspace.rstrip("/") + "/")):
+            found.append((int(entry.name), name, env))
+    return found
+
+
+def readiness(env=None, *, run=subprocess.run, processes=harness_processes):
+    """Whether this session is fully managed. Returns (ready, [(state, check, detail)]); no credentials."""
+    env = dict(os.environ if env is None else env)
+    results = []
+
+    def add(passed, check, detail, *, warn=False):
+        results.append(("ok" if passed else "warn" if warn else "fail", check, detail))
+        return passed
+
+    def command(*argv, cwd=None):
+        try:
+            done = run(list(argv), capture_output=True, text=True, check=False, timeout=60, cwd=cwd, env=env)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    add(True, "account", pwd.getpwuid(os.getuid()).pw_name)
+    add(env.get(MANAGED_ENV) == "1", "managed routing",
+        "set by the host launcher" if env.get(MANAGED_ENV) == "1"
+        else "this session was not started as managed; git and gh may use the account's own logins")
+    loaded, installed = env.get("ROOTEDOPS_GH_LAUNCHER"), code_id()
+    add(bool(loaded) and loaded == installed, "host launcher",
+        "current" if loaded and loaded == installed else
+        "the host service runs an older launcher; restart omnigent-host when the account is idle, "
+        "then start a new session")
+    missing = [k for k, v in CONNECTORS_OFF.items() if env.get(k) != v]
+    add(not missing, "connector settings", "claude.ai and plugin connectors are off" if not missing
+        else "not set: " + ", ".join(missing))
+
+    try:
+        held = broker("context")
+    except Denied as exc:
+        add(False, "assignment", str(exc))
+        return False, results
+    add(held.get("state") == "active", "assignment",
+        f"{held.get('id')} {held.get('state')}, access ends {held.get('expires_at')} "
+        "(tokens are renewed until then)")
+    session = held.get("session_id")
+    ids = [env.get(k) for k in SESSION_ENV if env.get(k)]
+    add(bool(session) and (not ids or session in ids), "session binding",
+        "bound to this session" if session and session in ids else
+        "bound; this shell does not name its session" if session and not ids else
+        "bound to another session" if session else "not bound to a session")
+    add(bool(held.get("task")), "task", held.get("task") or "none recorded", warn=True)
+
+    for found in processes(held.get("workspace")):
+        pid, name, process_env = found
+        if name != "claude":
+            add(False, f"{name} process {pid}", "connector restrictions are not verified for this harness", warn=True)
+            continue
+        off = all(process_env.get(k) == v for k, v in CONNECTORS_OFF.items())
+        add(off, f"claude process {pid}", "started with connectors off" if off
+            else "started without the connector settings; restart the host and start a new session")
+
+    checkouts = {c["path"]: c for c in held.get("checkouts") or []}
+    if not checkouts:
+        here = command("git", "rev-parse", "--show-toplevel")
+        if add(bool(here), "checkout", here or "run this inside the checkout"):
+            checkouts = {here: {"path": here}}
+    for path, entry in checkouts.items():
+        label = os.path.basename(path)
+
+        def git(*args):
+            return command("git", "-C", path, *args)
+
+        name = entry.get("repository") or repository_of(git("config", "--get", "remote.origin.url"))
+        if not add(name in held.get("repositories", {}), f"{label} origin",
+                   f"{name}: {', '.join(held['repositories'].get(name, []))}" if name in held.get("repositories", {})
+                   else "origin is not a repository of this assignment"):
+            continue
+        head, changed = git("rev-parse", "HEAD"), git("status", "--porcelain")
+        base = entry.get("sha")
+        add(bool(head), f"{label} revision", f"{head}" + ("" if not base else
+            " (the approved start)" if head == base else f"; approved start {base}"))
+        add(changed == "", f"{label} tree", "clean" if changed == "" else "has local changes", warn=True)
+        identity = (git("config", "--get", "user.name"), git("config", "--get", "user.email"))
+        add(all(identity), f"{label} commit identity",
+            f"{identity[0]} <{identity[1]}>" if all(identity) else "not configured")
+        add(git("ls-remote", "origin", "HEAD") is not None, f"{label} git fetch", "through the broker")
+        add(command("gh", "api", f"repos/{name}", "--jq", ".full_name") == name, f"{label} gh read",
+            "through the broker")
+    return not any(state == "fail" for state, _, _ in results), results
 
 
 def main(argv=None, program=None):
@@ -350,6 +526,16 @@ def main(argv=None, program=None):
         if argv[:1] == ["clone"] and len(argv) == 3:
             print(json.dumps(clone(argv[1], argv[2])))
             return 0
+        if argv in (["check"], ["check", "--json"]):
+            ready, results = readiness()
+            if "--json" in argv:
+                print(json.dumps({"ready": ready, "checks": [dict(zip(("state", "check", "detail"), r))
+                                                             for r in results]}, indent=2))
+            else:
+                for state, check, detail in results:
+                    print(f"{state.upper():4} {check}: {detail}")
+                print("READY" if ready else "DEGRADED: do not treat this session as fully managed")
+            return 0 if ready else 3
         if argv == ["status"]:
             managed = is_managed(os.getcwd())
             print(json.dumps({"managed": managed, "assignment": broker("context") if managed else None}, indent=2))
@@ -357,7 +543,7 @@ def main(argv=None, program=None):
     except (Denied, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"rootedops: {exc if isinstance(exc, Denied) else 'git failed'}", file=sys.stderr)
         return 4
-    print("usage: setup|restore PATH OWNER/NAME, or status", file=sys.stderr)
+    print("usage: setup|restore PATH OWNER/NAME, check [--json], or status", file=sys.stderr)
     return 2
 
 

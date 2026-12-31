@@ -12,9 +12,21 @@ Every entry that needs an operator action says so.
 
 ## [Unreleased]
 
-## [0.1.1] - not yet released
+## [0.1.2] - not yet released
 
-Development increment toward 0.2.0 ([#368](https://github.com/RayzorDuff/RootedOps/issues/368)). Not tagged or deployed. See [release notes](releases/0.1.1.md).
+Corrects what the first production use of 0.1.1 found (#379, #380). Not tagged or deployed. See [release notes](releases/0.1.2.md). Operator action after deploying: restart each listed worker host when it is idle.
+
+- Fixed: the approval code exchange sends a versioned user agent and reports why it failed; `rootedops-github check-approval` tests it, and preflight and deployment run that test.
+- Fixed: the public launch page check no longer uses the default user agent and no longer blames the Compose override for every failure.
+- Fixed: the rollout makes tracked mounted source readable after a `umask 077` checkout and verifies it inside the container.
+- Fixed: a code-only upgrade now lists the worker hosts that need a restart.
+- Added: `rootedops-workspace check`; the launch page requires it to pass before sending a task.
+- Changed: sessions and prepared checkouts get a non-personal commit identity when none is configured.
+- Fixed: a failed clone says which step failed and can be retried; the launch page keeps what you typed.
+
+## [0.1.1] - deployed 2026-12-31, not formally released
+
+Development increment toward 0.2.0 ([#368](https://github.com/RayzorDuff/RootedOps/issues/368)). Not tagged. Deployed at `9fb3ae8a`; no browser launch completed (see 0.1.2). See [release notes](releases/0.1.1.md).
 
 - Added, **opt-in**: [start a worker from the browser](../operations/agentworks-worker-launch.md), with separate identity-provider approvals for repository authorization and for each launch, exact-commit clones, session binding, readiness checks including a dry-run push, maintenance holds and a navigation button. Operator action to enable: identity-provider application, `/etc/agentworks/launch.json`, the launch Compose override, deploy, worker host restart.
 - Changed, **applies without opting in**: managed sessions no longer load claude.ai connectors or the MCP servers of account-synced plugins. It takes effect when a worker host restarts; plugin skills and other harnesses are not covered.

@@ -110,6 +110,35 @@ A clone left half-finished is never overwritten: revoke and start again. Keep th
 
 A maintenance `ai_worker_orchestration.py hold` (including the one `deploy` takes) also holds new launches and renewals until `resume-work`; its output says `launch_page: updated`, or why not. Running sessions are not touched.
 
+## Check a worker session
+
+In the checkout, in any managed session, including one started by hand, run `rootedops-workspace check`.
+
+`READY` means: started as managed, the current host launcher, connectors off, an active assignment bound to this session, a commit identity, and fetch and `gh` reads through the broker. `DEGRADED` names what is missing; do not treat that session as managed. It prints no credentials and does not test writing.
+
+## Recover by hand
+
+Use this only when the page cannot launch. It gives less than the page does: nothing withholds the task until the checks pass.
+
+1. As the operator, [grant an assignment](omnigent-github-app.md#assignments-by-hand) with `--pending-session` and `--task`, on a new folder under the worker's `omnigent-workspaces/managed/`.
+2. As that worker, prepare the checkout in that folder, then `rootedops-workspace setup . OWNER/NAME`.
+3. Start an Omnigent session on that folder, then repeat the grant with `--session-id` and `--apply`.
+4. In the session, run `rootedops-workspace check` before giving it work.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| "could not be exchanged: … HTTP 403 without an OAuth answer" | Something in front of the provider refused the server. Check the edge's security events for the server's address. |
+| "… invalid_client" | Client ID wrong, provider not **Public**, or redirect URI differs from `redirect_uri`. |
+| "… invalid_grant" on a real approval | The code expired or was used twice: preview and approve again. If it repeats, check the server's clock. |
+| "host service runs an older launcher" | Restart `omnigent-host` for that account when idle, then start another launch. |
+| The page is not served (HTTP 200, different page) | Run `bash scripts/omnigent_rollout.sh verify`; it reports mounted files the server cannot read. |
+
+`rootedops-github check-approval` repeats the exchange with a worthless code at any time.
+
+Change an edge rule only if the versioned request itself is refused, and review it first: allow `POST` to the provider's `/application/o/token/` from the server's public address only, skipping only the single rule that the security event names. That rule lets this address reach the token endpoint unfiltered by it; authentication, PKCE and TLS are unchanged. Verify with `check-approval`; roll back by disabling the rule.
+
 ## External connectors
 
 Managed sessions start with claude.ai connectors and the MCP servers of account-synced plugins turned off (`ENABLE_CLAUDEAI_MCP_SERVERS=false`, `CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS=1`). The second setting is not in the published Claude Code reference; it was checked with `claude mcp list` on Claude Code 2.1.358, so recheck after upgrades. Plugin **skills** still load, and other harnesses' connectors are not covered. Start a managed worker and confirm that `/mcp` lists no unrelated server.

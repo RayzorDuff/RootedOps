@@ -47,6 +47,21 @@ function addRepository(value = "", profile = "develop") {
   $("repositories").append(row);
 }
 
+// Puts back what the operator entered, so that a failed or cancelled approval costs no retyping.
+function restore() {
+  const { form, request } = state;
+  if (!form) return;
+  for (const key of ["project", "agent", "model", "permission", "task", "hours"]) {
+    if (form[key] !== undefined && form[key] !== "") $(key).value = form[key];
+  }
+  if (!request) return;
+  if (request.host_id) $("host").value = request.host_id;
+  $("issue").value = request.issue || "";
+  const rows = Object.entries(request.repositories || {});
+  if (rows.length) $("repositories").replaceChildren();
+  for (const [name, profiles] of rows) addRepository(name, profiles.join(","));
+}
+
 function describe(plan) {
   if (plan.action === "renew") {
     return [`Renew assignment ${plan.assignment} on account ${plan.account}`,
@@ -129,6 +144,12 @@ async function verify(session) {
   await waitForRunner(session);
   const account = await shell(session, "id -un");
   if (account !== plan.account) throw new Error(`The session runs as ${account}, not ${plan.account}`);
+  // Managed routing, launcher age, connector settings, binding, identity, fetch and gh read, in one verdict.
+  const report = await shell(session, `cd ${quote(plan.session_workspace)} && (rootedops-workspace check || true)`);
+  if (!/\nREADY$/.test(`\n${report}`)) {
+    const failed = report.split("\n").filter((line) => line.startsWith("FAIL"));
+    throw new Error(`The session is not ready. ${failed.join(" | ") || report.slice(-500)}`);
+  }
   const status = JSON.parse(await shell(session, "rootedops-workspace status"));
   const held = status.assignment || {};
   if (!status.managed || held.id !== plan.launch_id || held.session_id !== session) {
@@ -277,6 +298,7 @@ async function fill() {
   $("hours").max = options.max_hours;
   $("hours").value = Math.min(8, options.max_hours);
   addRepository();
+  restore();
 }
 
 $("add").onclick = () => addRepository("", "read");
@@ -308,11 +330,13 @@ $("form").onsubmit = async (event) => {
   const rows = [...$("repositories").children].map((r) => [r.children[0].value.trim(), r.children[1].value.split(",")]);
   state = { form: { project: $("project").value.trim(), agent: $("agent").value, model: $("model").value.trim(),
     permission: $("permission").value, task: $("task").value.trim(), hours: Number($("hours").value) } };
+  save();  // before anything can fail
   try {
     if (new Set(rows.map((r) => r[0])).size !== rows.length) throw new Error("A repository is listed twice");
     state.request = { host_id: $("host").value, repositories: Object.fromEntries(rows), primary: rows[0][0],
       project: state.form.project, hours: state.form.hours,
       issue: $("issue").value ? Number($("issue").value) : null };
+    save();
     review(await agentworks("plan", state.request));
   } catch (error) { fail(error); }
 };

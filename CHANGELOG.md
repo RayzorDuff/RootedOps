@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- AgentWorks 0.1.2 (development increment toward 0.2.0): fix the launch approval exchange diagnostics and client identification, private-checkout mounts, stale worker hosts and missing commit identity, and add one worker readiness check (#379, #380). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - AgentWorks 0.1.1 (development increment toward 0.2.0): add an opt-in browser launch for workers, approved at the identity provider for the exact repositories, permissions and commits (#368, #317, #318, #212). Managed sessions also stop loading claude.ai connectors. Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - Expose customer shipping, returns, terms and privacy policies in the Dank storefront footer and preserve the previous privacy policy URL with a permanent redirect.
 

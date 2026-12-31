@@ -449,9 +449,57 @@ class Rollout:
                 "manifest_sha256": sha256_file(active / "manifest.json") if (active / "manifest.json").exists() else None,
                 "agents": [a["agent_name"] for a in (man or {}).get("agents", [])]}
 
+    def mounts_enforcement(self):
+        return any("omnigent/enforcement" in f.read_text() for f in self.cfg.compose_overrides if f.is_file())
+
+    # ---- tracked, non-secret source that the server container reads through a bind mount (#379)
+    def mounted_source(self):
+        """Tracked files and their directories that the container must be able to read."""
+        trees = (["docker/omnigent/enforcement"] if self.mounts_enforcement() else []) + \
+            ([] if self.cfg.agents else ["docker/omnigent-agents-none"])
+        found = []
+        for tree in trees:
+            rc, names = self.git("ls-files", "--", tree)
+            require(rc == 0, "not_a_checkout", "cannot list the mounted source")
+            for name in names.split():
+                path = self.cfg.repo / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                found.append(path)
+                for parent in path.parents:
+                    found.append(parent)
+                    if parent == self.cfg.repo / tree:
+                        break
+        return sorted(set(found))
+
+    def private_source(self):
+        """Those an unrelated user cannot read, as after a checkout made under ``umask 077``."""
+        return [p for p in self.mounted_source()
+                if p.stat().st_mode & (0o005 if p.is_dir() else 0o004) != (0o005 if p.is_dir() else 0o004)]
+
+    def open_source(self):
+        """Add read (and directory search) permission to tracked mounted source only. Never adds write."""
+        for path in self.private_source():
+            path.chmod(path.stat().st_mode & 0o7777 | (0o555 if path.is_dir() else 0o444))
+
+    def check_container_reads_source(self):
+        """Read the mounted code inside the running server as a user with no special access to it."""
+        if not self.mounts_enforcement():
+            return
+        root = self.cfg.repo / "docker" / "omnigent" / "enforcement"
+        inside = ["/opt/rootedops/enforcement/" + p.relative_to(root).as_posix()
+                  for p in self.mounted_source() if p.is_file() and p.is_relative_to(root)]
+        if not inside:
+            return
+        done = self.dk.run("exec", "--user", "65534:65534", APP, "sh", "-c",
+                           'for f; do test -r "$f" || { echo "$f"; exit 1; }; done', "sh", *inside, check=False)
+        require(done.returncode == 0, "mounted_source_unreadable",
+                "the server container cannot read the mounted RootedOps code",
+                first=_scrub(done.stdout.decode(errors="replace").strip())[:200])
+
     def code_digest(self):
         """Digest of repository code mounted into the server by the configured overrides; None when none is."""
-        if not any("omnigent/enforcement" in f.read_text() for f in self.cfg.compose_overrides if f.is_file()):
+        if not self.mounts_enforcement():
             return None
         root = self.cfg.repo / "docker" / "omnigent" / "enforcement"
         return canonical_digest({p.name: sha256_file(p) for p in sorted(root.glob("*.py"))})
@@ -851,6 +899,11 @@ class Rollout:
             problems.append({"code": "insufficient_backup_storage", "detail": "backup estimate unknown or exceeds free space",
                              **{k: est[k] for k in ("required_free_bytes", "free_bytes", "known")}})
         conv = self.conversations() if not first_install else None
+        private = self.private_source()
+        foreign = [str(p.relative_to(self.cfg.repo)) for p in private if p.stat().st_uid != os.geteuid()]
+        if foreign:
+            problems.append({"code": "source_unreadable", "files": foreign[:10], "detail":
+                             "the server cannot read these mounted files and another account owns them"})
         mutates = any(v in ("create", "recreate", "start") for v in actions.values())
         return {"kind": "rootedops.omnigent_rollout_plan", "schema_version": SCHEMA_VERSION, "observed_at": iso(),
                 "source": src, "project": self.cfg.project, "first_install": first_install,
@@ -864,6 +917,7 @@ class Rollout:
                                   None if first_install else
                                   {"readable": False, "reason": "database not running or not queryable; "
                                    "apply starts it and records conversations before any change"}),
+                "source_to_open": [str(p.relative_to(self.cfg.repo)) for p in private],  # apply makes these readable
                 "problems": problems, "ok": not problems}
 
     def _would_change(self, agents):
@@ -1023,6 +1077,7 @@ class Rollout:
                 rollout_id=journal_existing and journal_existing.get("id"))
         plan = self.plan(approved_sha, require_approved=True, **flags)
         require(plan["ok"], "plan_refused", "the plan has problems; nothing was changed", problems=plan["problems"])
+        self.open_source()  # before anything is stopped or recreated
         rid = f"{now().strftime('%Y%m%dT%H%M%SZ')}-{os.urandom(3).hex()}"
         if not plan["mutates"]:
             if self.load_snapshot() is None:
@@ -1136,6 +1191,7 @@ class Rollout:
         obs = self.observe()
         for svc in SERVICES:
             require(obs[svc]["status"] == "running", "service_not_running", f"{svc} is not running", service=svc)
+        self.check_container_reads_source()
         hashes = self.desired_hashes()
         recreated = [s for s in SERVICES if plan["actions"][s] in ("create", "recreate")]
         for svc in SERVICES:
@@ -1312,6 +1368,10 @@ class Rollout:
                 pres = {"checked_against": applied.get("receipt"), "lost": len(lost)}
                 if lost:
                     problems.append({"code": "conversations_lost", "count": len(lost)})
+        private = self.private_source()
+        if private:
+            problems.append({"code": "source_unreadable",
+                             "files": [str(p.relative_to(self.cfg.repo)) for p in private][:10]})
         ag = self.agents_state()
         if ag and (not ag["present"] or ag["problems"]):
             problems.append({"code": "agents_invalid", "problems": ag.get("problems")})
