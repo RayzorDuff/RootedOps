@@ -342,7 +342,14 @@ def worker_launches(expect, deploy, sha, home, git_host, identity, sessions):
 
         shell("true")
         report = shell(f"cd {path} && rootedops-workspace check")
-        expect(f"{account}: the session is ready before its task", report["exit_code"] == 0
+        unknown = [line for line in report["stdout"].splitlines() if line.startswith("UNKNOWN")]
+        expect(f"{account}: before an agent process exists, only that is unverified", report["exit_code"] == 4
+               and "\nFAIL" not in report["stdout"] and len(unknown) == 1
+               and unknown[0].startswith("UNKNOWN harness process"), report)
+        # A stand-in named claude that inherits the session's environment, as the real harness does.
+        report = shell(f"cd {path} && {{ (exec -a claude sleep 60) >/dev/null 2>&1 & pid=$!; sleep 1; "
+                       "rootedops-workspace check; code=$?; kill $pid; exit $code; }")
+        expect(f"{account}: the session is ready once its agent process is verified", report["exit_code"] == 0
                and report["stdout"].strip().endswith("READY"), report)
         # Omnigent probes Git's untracked cache in the background when a session starts (mtime-test-*, index.lock).
         fake.wait(lambda: shell(f'cd {path} && test -z "$(git status --porcelain)" && test ! -e .git/index.lock')

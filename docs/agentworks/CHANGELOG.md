@@ -16,11 +16,12 @@ Every entry that needs an operator action says so.
 
 Corrects what the first production use of 0.1.1 found (#379, #380). Not tagged or deployed. See [release notes](releases/0.1.2.md). Operator action after deploying: restart each listed worker host when it is idle.
 
-- Fixed: the approval code exchange sends a versioned user agent and reports why it failed; `rootedops-github check-approval` tests it, and preflight and deployment run that test.
+- Fixed: the approval code exchange sends a versioned user agent and reports why it failed; `rootedops-github check-approval` tests that the token endpoint refuses an invalid code (not a live authorization), and preflight and deployment run that test.
 - Fixed: the public launch page check no longer uses the default user agent and no longer blames the Compose override for every failure.
 - Fixed: the rollout makes tracked mounted source readable after a `umask 077` checkout and verifies it inside the container.
 - Fixed: a code-only upgrade now lists the worker hosts that need a restart.
-- Added: `rootedops-workspace check`; the launch page requires it to pass before sending a task.
+- Added: `rootedops-workspace check`, which separates verified, unknown and failed conditions (`READY`, `UNVERIFIED`, `DEGRADED`); the launch page sends no task while anything but the not-yet-started agent process is failed or unknown.
+- Fixed: a worker host is not counted as current from a record left by a process that no longer runs, as after a rollback.
 - Changed: sessions and prepared checkouts get a non-personal commit identity when none is configured.
 - Fixed: a failed clone says which step failed and can be retried; the launch page keeps what you typed.
 

@@ -800,7 +800,7 @@ def build_parser():
     sub.add_parser("hold-launches", help="refuse new browser launches and renewals").add_argument("--reason",
                                                                                               default="maintenance")
     sub.add_parser("resume-launches")
-    sub.add_parser("check-approval", help="test the approval code exchange with a worthless code")
+    sub.add_parser("check-approval", help="test that the token endpoint is reachable and refuses an invalid code; not a live approval")
     return p
 
 

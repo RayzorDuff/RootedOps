@@ -139,17 +139,47 @@ async function waitForRunner(session) {
   }
 }
 
+// Before the task, only the agent process may be unverified: it need not exist yet. It is checked again after.
+function judge(report) {
+  const lines = report.split("\n");
+  if (!/^(READY|UNVERIFIED|DEGRADED)/.test(lines[lines.length - 1])) {
+    throw new Error("The session cannot be checked: the installed AgentWorks is older than this page. "
+      + "Finish the deployment, restart the worker host and start another launch.");
+  }
+  const bad = lines.filter((line) => line.startsWith("FAIL")
+    || (line.startsWith("UNKNOWN") && !line.startsWith("UNKNOWN harness process")));
+  if (bad.length) throw new Error(`The session is not ready. ${bad.join(" | ")}`);
+}
+
+const check = (session) => shell(session,
+  `cd ${quote(state.plan.session_workspace)} && (rootedops-workspace check || true)`);
+
+// What the agent process itself started with, once it exists. The task is already sent, so this only reports.
+async function confirmHarness(session) {
+  let lines = [];
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try { lines = (await check(session)).split("\n").filter((line) => / harness process: /.test(line)); }
+    catch { lines = []; }
+    if (lines.length && !lines.some((line) => line.startsWith("UNKNOWN"))) break;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  if (lines.some((line) => line.startsWith("FAIL"))) {
+    fail("The agent started without the connector restrictions. Stop the session and revoke the access.");
+  }
+  log(lines.length && lines.every((line) => line.startsWith("OK"))
+    ? "Agent process: started with the connector settings."
+    : `Not verified: ${lines.join(" | ") || "what the agent process started with"}. `
+      + "Run rootedops-workspace check and /mcp in the session.");
+}
+
 async function verify(session) {
   const plan = state.plan;
   await waitForRunner(session);
   const account = await shell(session, "id -un");
   if (account !== plan.account) throw new Error(`The session runs as ${account}, not ${plan.account}`);
-  // Managed routing, launcher age, connector settings, binding, identity, fetch and gh read, in one verdict.
-  const report = await shell(session, `cd ${quote(plan.session_workspace)} && (rootedops-workspace check || true)`);
-  if (!/\nREADY$/.test(`\n${report}`)) {
-    const failed = report.split("\n").filter((line) => line.startsWith("FAIL"));
-    throw new Error(`The session is not ready. ${failed.join(" | ") || report.slice(-500)}`);
-  }
+  // Managed routing, launcher age, connector settings, binding, identity, broker credential and gh read.
+  const report = await check(session);
+  judge(report);
   const status = JSON.parse(await shell(session, "rootedops-workspace status"));
   const held = status.assignment || {};
   if (!status.managed || held.id !== plan.launch_id || held.session_id !== session) {
@@ -231,7 +261,8 @@ async function launch() {
       await api("POST", `/v1/sessions/${session}/events`,
         { type: "message", data: { role: "user", content: [{ type: "input_text", text: prompt() }] } });
     });
-    log(`Ready. Access expires ${approval.assignment.expires_at}.`);
+    await step("harness", "Check the agent process", () => confirmHarness(session));
+    log(`Task sent. Access expires ${approval.assignment.expires_at}.`);
     const link = document.createElement("a");
     link.href = `/c/${encodeURIComponent(session)}`;
     link.textContent = "Open the worker session";

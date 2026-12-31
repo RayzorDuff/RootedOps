@@ -224,16 +224,22 @@ class HostLauncherTests(unittest.TestCase):
             for name in ("omnigent_github_client.py", "omnigent_github_host.py"):
                 shutil.copyfile(ROOT / "scripts" / name, libexec / name)
 
+            proc = Path(tmp, "proc")
+
+            def running(pid, command):
+                (proc / str(pid)).mkdir(parents=True, exist_ok=True)
+                (proc / str(pid) / "cmdline").write_bytes(command)
+
             def current():
-                out = io.StringIO()
-                env = dict(os.environ, HOME=str(home))
-                with unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
-                    deploy.main(["host-launcher", "--install-root", str(root)])
-                return json.loads(out.getvalue())["current"]
+                return client.host_current(home, client.code_id(libexec), proc)
 
             self.assertFalse(current())  # a host from before this record existed
             host.record_launcher(client, home)
+            running(os.getpid(), b"python\0-P\0/usr/local/libexec/rootedops-github/omnigent_github_host.py\0")
             self.assertTrue(current())
+            running(os.getpid(), b"something-else\0")  # the record outlived its process, as after a rollback
+            self.assertFalse(current())
+            running(os.getpid(), b"omnigent_github_host.py\0")
             with open(libexec / "omnigent_github_client.py", "a") as handle:
                 handle.write("# upgraded\n")
             self.assertFalse(current())

@@ -71,7 +71,7 @@ The [integration architecture](integration-architecture.md) applies. Host servic
 
 ## Managed sessions
 
-A session is managed only when all of these hold, and no tool may present it as managed otherwise: the current host launcher started it; account-synced connectors it can turn off are off; an active assignment is bound to it; its checkouts carry a commit identity; and Git and GitHub reads go through the broker. `rootedops-workspace check` reports this. A browser launch sends no task until it passes. Work started or recovered by hand is unmanaged or degraded until it passes too.
+A session is managed only when all of these hold, and no tool may present it as managed otherwise: the current host launcher started it; account-synced connectors it can turn off are off; an active assignment is bound to it; its checkouts carry a commit identity; and Git and GitHub reads go through the broker. `rootedops-workspace check` reports this and keeps what it verified apart from what it could not: `READY`, `UNVERIFIED` or `DEGRADED`, never counting an unknown as passed. A browser launch sends no task while anything fails or is unknown, except the agent process itself, which may not exist yet and is checked afterwards. Work started or recovered by hand lacks an identity-provider approval, so it is at best `UNVERIFIED`. None of this is a security boundary between sessions of one Linux account.
 
 ## Maintenance responsibility
 

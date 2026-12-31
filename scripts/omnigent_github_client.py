@@ -52,6 +52,20 @@ def code_id(directory=None):
 
 
 LOADED = code_id()
+
+
+def host_current(home, installed, proc=Path("/proc")):
+    """Whether the running host service loaded the installed launcher.
+
+    The record outlives its process (a later restart into an older release writes none),
+    so it counts only while the process that wrote it is still a running launcher.
+    """
+    try:
+        running, pid = (Path(home) / HOST_STATE).read_text(encoding="utf-8").split()
+        command = (Path(proc) / str(int(pid)) / "cmdline").read_bytes()
+    except (OSError, ValueError):
+        return False
+    return bool(installed) and running == installed and b"omnigent_github_host.py" in command
 MANAGED_PATH = re.compile(r"/omnigent-workspaces/managed/[^/]+")
 REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 STRIP = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST",
@@ -402,116 +416,149 @@ def failure_detail(exc):
 # ------------------------------------------------------------ readiness
 
 SESSION_ENV = ("OMNIGENT_TERMINAL_LAUNCH_SESSION_ID", "OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "OMNIGENT_SESSION_ID")
+HARNESSES = ("claude", "codex", "agy", "opencode")
+NOT_COVERED = ("not checked: the live connector list (/mcp), other MCP servers, plugin skills and write access. "
+               "These results are reported from inside the session and are not a security boundary")
 
 
-def harness_processes(workspace, proc=Path("/proc")):
-    """(pid, name, environment) of this account's agent processes working for this workspace."""
+def harness_processes(session, proc=Path("/proc")):
+    """(pid, name, environment) of this account's agent processes that name this Omnigent session."""
     found = []
     for entry in Path(proc).glob("[0-9]*"):
         try:
             argv = (entry / "cmdline").read_bytes().split(b"\0")
             name = os.path.basename(argv[0].decode(errors="replace"))
-            if name not in ("claude", "codex", "agy", "opencode"):
+            if name not in HARNESSES:
                 continue
             env = dict(item.split("=", 1) for item in
                        (entry / "environ").read_bytes().decode(errors="replace").split("\0") if "=" in item)
         except (OSError, IndexError):
             continue
-        cwd = env.get(WORKSPACE_ENV) or ""
-        if not cwd:
-            try:
-                cwd = os.readlink(entry / "cwd")
-            except OSError:
-                continue
-        if workspace and (cwd == workspace or cwd.startswith(workspace.rstrip("/") + "/")):
+        if session and session in [env.get(k) for k in SESSION_ENV]:
             found.append((int(entry.name), name, env))
     return found
 
 
 def readiness(env=None, *, run=subprocess.run, processes=harness_processes):
-    """Whether this session is fully managed. Returns (ready, [(state, check, detail)]); no credentials."""
+    """(verdict, [(state, check, detail)]) for this session; no credentials are reported.
+
+    States: ok (verified), unknown (could not be verified), fail, warn and note.
+    Any fail is DEGRADED; otherwise any unknown is UNVERIFIED; only then READY.
+    """
     env = dict(os.environ if env is None else env)
     results = []
 
-    def add(passed, check, detail, *, warn=False):
-        results.append(("ok" if passed else "warn" if warn else "fail", check, detail))
+    def add(state, check, detail):
+        results.append((state, check, detail))
+
+    def verify(passed, check, good, bad):
+        add("ok" if passed else "fail", check, good if passed else bad)
         return passed
 
-    def command(*argv, cwd=None):
+    def command(*argv, cwd=None, stdin=None):
         try:
-            done = run(list(argv), capture_output=True, text=True, check=False, timeout=60, cwd=cwd, env=env)
+            done = run(list(argv), capture_output=True, text=True, check=False, timeout=60, cwd=cwd, env=env,
+                       input=stdin)
         except (OSError, subprocess.TimeoutExpired):
             return None
         return done.stdout.strip() if done.returncode == 0 else None
 
-    add(True, "account", pwd.getpwuid(os.getuid()).pw_name)
-    add(env.get(MANAGED_ENV) == "1", "managed routing",
-        "set by the host launcher" if env.get(MANAGED_ENV) == "1"
-        else "this session was not started as managed; git and gh may use the account's own logins")
-    loaded, installed = env.get("ROOTEDOPS_GH_LAUNCHER"), code_id()
-    add(bool(loaded) and loaded == installed, "host launcher",
-        "current" if loaded and loaded == installed else
-        "the host service runs an older launcher; restart omnigent-host when the account is idle, "
-        "then start a new session")
+    def finish():
+        add("note", "not covered", NOT_COVERED)
+        states = {state for state, _, _ in results}
+        return ("DEGRADED" if "fail" in states else "UNVERIFIED" if "unknown" in states else "READY"), results
+
+    add("note", "account", pwd.getpwuid(os.getuid()).pw_name)
+    routed = (env.get(MANAGED_ENV) == "1" and bool(env.get(WORKSPACE_ENV)) and bool(env.get("GIT_CONFIG_GLOBAL"))
+              and env.get("GIT_SSH_COMMAND") == "/bin/false")
+    verify(routed, "managed routing", "this shell has the managed launch environment",
+           "this session was not started as managed (setting ROOTEDOPS_GH_MANAGED by hand does not make it so); "
+           "git and gh may use the account's own logins")
+    loaded = env.get("ROOTEDOPS_GH_LAUNCHER")
+    verify(bool(loaded) and loaded == code_id(), "host launcher", "current",
+           "the session was not started by the installed launcher; restart omnigent-host when the account is "
+           "idle, then start a new session")
     missing = [k for k, v in CONNECTORS_OFF.items() if env.get(k) != v]
-    add(not missing, "connector settings", "claude.ai and plugin connectors are off" if not missing
-        else "not set: " + ", ".join(missing))
+    verify(not missing, "connector settings", "set in this shell for claude.ai and synced-plugin connectors",
+           "not set in this shell: " + ", ".join(missing))
 
     try:
         held = broker("context")
     except Denied as exc:
-        add(False, "assignment", str(exc))
-        return False, results
-    add(held.get("state") == "active", "assignment",
-        f"{held.get('id')} {held.get('state')}, access ends {held.get('expires_at')} "
-        "(tokens are renewed until then)")
-    session = held.get("session_id")
-    ids = [env.get(k) for k in SESSION_ENV if env.get(k)]
-    add(bool(session) and (not ids or session in ids), "session binding",
-        "bound to this session" if session and session in ids else
-        "bound; this shell does not name its session" if session and not ids else
-        "bound to another session" if session else "not bound to a session")
-    add(bool(held.get("task")), "task", held.get("task") or "none recorded", warn=True)
+        add("fail", "assignment", str(exc))
+        return finish()
+    verify(held.get("state") == "active", "assignment",
+           f"{held.get('id')} active, access ends {held.get('expires_at')} (tokens are renewed until then)",
+           f"{held.get('id')} is {held.get('state')}")
+    session, named = held.get("session_id"), [env.get(k) for k in SESSION_ENV if env.get(k)]
+    if not session:
+        add("fail", "session binding", "the assignment is not bound to a session")
+    elif not named:
+        add("unknown", "session binding", "bound, but this shell does not name its session")
+    else:
+        verify(session in named, "session binding", "bound to the session this shell belongs to",
+               "bound to another session")
+    add("ok" if held.get("task") else "warn", "task", held.get("task") or "none recorded")
+    add("note", "isolation", f"{held.get('isolation')}: other sessions under this Linux account can read these "
+        "files and use this access")
 
-    for found in processes(held.get("workspace")):
-        pid, name, process_env = found
+    found = processes(session) if session in named else []
+    for pid, name, process_env in found:
         if name != "claude":
-            add(False, f"{name} process {pid}", "connector restrictions are not verified for this harness", warn=True)
+            add("unknown", "harness process", f"{name} {pid}: its connectors are not restricted or checked")
             continue
-        off = all(process_env.get(k) == v for k, v in CONNECTORS_OFF.items())
-        add(off, f"claude process {pid}", "started with connectors off" if off
-            else "started without the connector settings; restart the host and start a new session")
+        verify(all(process_env.get(k) == v for k, v in CONNECTORS_OFF.items()), "harness process",
+               f"claude {pid} of this session started with the connector settings",
+               f"claude {pid} of this session started without the connector settings")
+    if not found:
+        add("unknown", "harness process", "no agent process of this session was found, so what it started "
+            "with is unverified")
 
     checkouts = {c["path"]: c for c in held.get("checkouts") or []}
     if not checkouts:
+        add("unknown", "approval", "assigned by the operator, not a browser launch: there is no "
+            "identity-provider approval or approved starting commit to compare with")
         here = command("git", "rev-parse", "--show-toplevel")
-        if add(bool(here), "checkout", here or "run this inside the checkout"):
+        if verify(bool(here), "checkout", here or "", "run this inside the checkout"):
             checkouts = {here: {"path": here}}
+
+    shim = shutil.which("gh", path=env.get("PATH"))
+    shimmed = bool(shim) and (shim == SHIMS + "/gh" or os.path.realpath(shim).endswith("omnigent_github_client.py"))
+    checked = set()
     for path, entry in checkouts.items():
         label = os.path.basename(path)
 
-        def git(*args):
-            return command("git", "-C", path, *args)
+        def git(*args, stdin=None):
+            return command("git", "-C", path, *args, stdin=stdin)
 
         name = entry.get("repository") or repository_of(git("config", "--get", "remote.origin.url"))
-        if not add(name in held.get("repositories", {}), f"{label} origin",
-                   f"{name}: {', '.join(held['repositories'].get(name, []))}" if name in held.get("repositories", {})
-                   else "origin is not a repository of this assignment"):
+        allowed = held.get("repositories", {}).get(name)
+        if not verify(allowed is not None, f"{label} origin", f"{name}: {', '.join(allowed or [])}",
+                      "origin is not a repository of this assignment"):
             continue
+        checked.add(name)
+        head, base = git("rev-parse", "HEAD"), entry.get("sha")
+        add("fail" if not head else "ok" if head == base else "note" if not base else "warn", f"{label} revision",
+            f"{head}" + ("" if not base else " (the approved start)" if head == base
+                         else f"; approved start was {base}"))
         # Omnigent 0.24.0 probes Git's untracked cache in new session workspaces; that folder is not the worker's.
-        head = git("rev-parse", "HEAD")
         changed = git("status", "--porcelain", "--", ".", ":(exclude)mtime-test-*")
-        base = entry.get("sha")
-        add(bool(head), f"{label} revision", f"{head}" + ("" if not base else
-            " (the approved start)" if head == base else f"; approved start {base}"))
-        add(changed == "", f"{label} tree", "clean" if changed == "" else "has local changes", warn=True)
+        add("ok" if changed == "" else "warn", f"{label} tree", "clean" if changed == "" else "has local changes")
         identity = (git("config", "--get", "user.name"), git("config", "--get", "user.email"))
-        add(all(identity), f"{label} commit identity",
-            f"{identity[0]} <{identity[1]}>" if all(identity) else "not configured")
-        add(git("ls-remote", "origin", "HEAD") is not None, f"{label} git fetch", "through the broker")
-        add(command("gh", "api", f"repos/{name}", "--jq", ".full_name") == name, f"{label} gh read",
-            "through the broker")
-    return not any(state == "fail" for state, _, _ in results), results
+        verify(all(identity), f"{label} commit identity", f"{identity[0]} <{identity[1]}>", "not configured")
+        # A public repository answers a fetch anonymously, so the broker's credential is checked by itself.
+        filled = git("credential", "fill", stdin=f"protocol={SCHEME}\nhost={HOST}\npath={name}.git\n\n") or ""
+        helper = (git("config", "--get-all", "credential.helper") or "").splitlines()[-1:] == [HELPER]
+        verify(helper and "username=x-access-token" in filled.splitlines()
+               and (git("ls-remote", "--get-url", "origin") or "").startswith(f"{SCHEME}://"),
+               f"{label} git credential", "issued by the broker", "Git would not use the broker for origin")
+        verify(git("ls-remote", "origin", "HEAD") is not None, f"{label} git fetch", "works", "failed")
+        verify(shimmed and command("gh", "api", f"repos/{name}", "--jq", ".full_name") == name,
+               f"{label} gh read", "through the RootedOps gh",
+               "failed" if shimmed else "gh here is not the RootedOps one and may use a personal login")
+    for name in sorted(set(held.get("repositories", {})) - checked):
+        add("unknown", f"{name}", "assigned, but no checkout of it was checked")
+    return finish()
 
 
 def main(argv=None, program=None):
@@ -529,15 +576,16 @@ def main(argv=None, program=None):
             print(json.dumps(clone(argv[1], argv[2])))
             return 0
         if argv in (["check"], ["check", "--json"]):
-            ready, results = readiness()
+            verdict, results = readiness()
             if "--json" in argv:
-                print(json.dumps({"ready": ready, "checks": [dict(zip(("state", "check", "detail"), r))
-                                                             for r in results]}, indent=2))
+                print(json.dumps({"verdict": verdict, "checks": [dict(zip(("state", "check", "detail"), r))
+                                                                 for r in results]}, indent=2))
             else:
                 for state, check, detail in results:
-                    print(f"{state.upper():4} {check}: {detail}")
-                print("READY" if ready else "DEGRADED: do not treat this session as fully managed")
-            return 0 if ready else 3
+                    print(f"{state.upper()} {check}: {detail}")
+                print({"READY": "READY", "UNVERIFIED": "UNVERIFIED: see the UNKNOWN lines",
+                       "DEGRADED": "DEGRADED: do not treat this session as managed"}[verdict])
+            return {"READY": 0, "UNVERIFIED": 4, "DEGRADED": 3}[verdict]
         if argv == ["status"]:
             managed = is_managed(os.getcwd())
             print(json.dumps({"managed": managed, "assignment": broker("context") if managed else None}, indent=2))

@@ -100,7 +100,7 @@ def record_launcher(client, home=None):
     state = Path(home or Path.home()) / client.HOST_STATE
     try:
         state.parent.mkdir(parents=True, exist_ok=True)
-        state.write_text(f"{client.LOADED}\n", encoding="utf-8")
+        state.write_text(f"{client.LOADED} {os.getpid()}\n", encoding="utf-8")
     except OSError:
         print("rootedops: could not record the loaded launcher", file=sys.stderr)
 

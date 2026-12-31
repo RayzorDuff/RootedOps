@@ -6,8 +6,8 @@ provider's RS256 signature are real; GitHub's API and the signer are fakes.
 
 import base64
 import hashlib
-import http.server
 import importlib.util
+import http.server
 import io
 import json
 import os
@@ -15,6 +15,7 @@ from pathlib import Path
 import pwd
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -336,7 +337,9 @@ class ExchangeTests(unittest.TestCase):
 
     def test_the_exchange_names_itself_and_passes_an_edge_that_refuses_the_default(self):
         config, seen = self.serve(400, b'{"error": "invalid_grant"}')
-        self.assertTrue(launching.probe(config)["ok"])
+        passed = launching.probe(config)
+        self.assertTrue(passed["ok"])
+        self.assertIn("live authorization was not tested", passed["detail"])
         self.assertRegex(seen[0]["User-Agent"], r"^RootedOps-AgentWorks/\d+\.\d+\.\d+$")
         self.assertEqual(seen[0]["Accept"], "application/json")
 
@@ -348,7 +351,7 @@ class ExchangeTests(unittest.TestCase):
                 (400, b'{"error": "secret-marker"}', "http", "HTTP 400"),
                 (302, b"", "redirect", "redirect"),
                 (200, b"<html>secret-marker</html>", "malformed", "not JSON"),
-                (200, b'{"id_token": "secret-marker"}', "accepted", "accepted a worthless code")):
+                (200, b'{"id_token": "secret-marker"}', "accepted", "accepted an invalid code")):
             result = launching.probe(self.serve(status, body)[0])
             self.assertEqual((result["ok"], result["category"]), (False, category), result)
             self.assertIn(text, result["detail"])
@@ -423,38 +426,78 @@ class ManagedCloneTests(LaunchMixin, fx.NativeGitTests):
         done = subprocess.run([str(self.libexec / "claude"), "check", "--json"], cwd=path, env=env,
                               capture_output=True, text=True, check=False)
         report = json.loads(done.stdout)
-        self.assertEqual(done.returncode, 0 if report["ready"] else 3, done.stderr)
-        return report["ready"], {c["check"]: c["state"] for c in report["checks"]}, done.stdout
+        self.assertEqual(done.returncode, {"READY": 0, "DEGRADED": 3, "UNVERIFIED": 4}[report["verdict"]], done.stderr)
+        return report["verdict"], {c["check"]: c["state"] for c in report["checks"]}, done.stdout
 
-    def test_readiness_is_one_verdict_and_names_what_is_missing(self):
-        plan, path = self.launched()
+    def session_env(self, path, workspace):
         (self.root / "real-gh").write_text("#!/usr/bin/python3\nimport sys\nprint(sys.argv[2].split('/', 1)[1])\n")
+        env = cl.managed_environment(path, self.clean, self.root / "session-state")
+        env.update({cl.WORKSPACE_ENV: workspace, "OMNIGENT_RUNNER_PRIMARY_SESSION_ID": "conv_ready1"})
+        return env
+
+    def test_readiness_verifies_each_condition_and_says_what_it_could_not(self):
+        plan, path = self.launched()
         # The clone records the identity in the repository itself.
         local = run(path, "git", "config", "--local", "user.email", env=self.clean).stdout.strip()
         self.assertEqual(local, f"{worker}@users.noreply.{self.host}")  # github.com when installed
-        env = cl.managed_environment(path, self.clean, self.root / "session-state")
-        env.update({cl.WORKSPACE_ENV: plan["session_workspace"], "OMNIGENT_RUNNER_PRIMARY_SESSION_ID": "conv_ready1"})
-        ready, checks, text = self.check(path, env)
-        self.assertTrue(ready, checks)
+        env = self.session_env(path, plan["session_workspace"])
+        # No agent process of this session exists, so what it started with is not claimed.
+        verdict, checks, text = self.check(path, env)
+        self.assertEqual(verdict, "UNVERIFIED", checks)
+        self.assertEqual({name for name, state in checks.items() if state == "unknown"}, {"harness process"})
         for name in ("managed routing", "host launcher", "connector settings", "assignment", "session binding",
-                     "One commit identity", "One git fetch", "One gh read"):
+                     "One commit identity", "One git credential", "One git fetch", "One gh read"):
             self.assertEqual(checks[name], "ok", name)
+        self.assertIn("not a security boundary", text)
         self.assertNotIn(next(iter(self.gh.tokens)), text)
+
+        def verdict_with(harness, **change):
+            # The installed client in a process of its own, given a stand-in process list.
+            script = (self.libexec / "claude").read_text().replace(
+                "sys.exit(c.main(program='claude'))",
+                f"import json; print(json.dumps(c.readiness(processes=lambda session: {harness!r})))")
+            done = subprocess.run([sys.executable, "-c", script.split("\n", 1)[1]], cwd=path,
+                                  env=dict(env, **change), capture_output=True, text=True, check=True)
+            verdict, found = json.loads(done.stdout)
+            return verdict, {check: state for state, check, _ in found}
+
+        self.assertEqual(verdict_with([(9, "claude", dict(cl.CONNECTORS_OFF))])[0], "READY")
+        verdict, checks = verdict_with([(9, "claude", {})])
+        self.assertEqual((verdict, checks["harness process"]), ("DEGRADED", "fail"))
+        self.assertEqual(verdict_with([(9, "codex", dict(cl.CONNECTORS_OFF))])[0], "UNVERIFIED")
+
         # As under a host service that was not restarted after an upgrade.
         old = {k: v for k, v in env.items() if k not in (*cl.CONNECTORS_OFF, "ROOTEDOPS_GH_LAUNCHER")}
-        ready, checks, _ = self.check(path, old)
-        self.assertFalse(ready)
-        self.assertEqual((checks["host launcher"], checks["connector settings"]), ("fail", "fail"))
-        ready, checks, _ = self.check(path, dict(env, OMNIGENT_RUNNER_PRIMARY_SESSION_ID="conv_other1"))
-        self.assertFalse(ready)
+        verdict, checks, _ = self.check(path, old)
+        self.assertEqual((verdict, checks["host launcher"], checks["connector settings"]),
+                         ("DEGRADED", "fail", "fail"))
+        # Setting the one variable by hand, as the recovery guide does, does not make a session managed.
+        verdict, checks, _ = self.check(path, dict(self.clean, ROOTEDOPS_GH_MANAGED="1", PATH=env["PATH"]))
+        self.assertEqual((verdict, checks["managed routing"]), ("DEGRADED", "fail"))
+        nameless = {k: v for k, v in env.items() if k != "OMNIGENT_RUNNER_PRIMARY_SESSION_ID"}
+        verdict, checks, _ = self.check(path, nameless)
+        self.assertEqual((verdict, checks["session binding"]), ("UNVERIFIED", "unknown"))
+        self.assertEqual(self.check(path, dict(env, OMNIGENT_RUNNER_PRIMARY_SESSION_ID="conv_other1"))[0],
+                         "DEGRADED")
+        # A gh that is not the RootedOps one could answer with a personal login.
+        self.assertEqual(self.check(path, dict(env, PATH="/usr/bin:/bin"))[1]["One gh read"], "fail")
 
-    def test_a_harness_started_without_the_restrictions_is_found(self):
+    def test_a_hand_recovered_assignment_is_never_reported_as_ready(self):
+        path = self.workspace("hand")
+        self.broker.bind("hand", "conv_ready1")
+        run(path, "git", "fetch", "-q", "origin", env=self.clean)
+        run(path, "git", "checkout", "-q", "-B", "main", "origin/main", env=self.clean)
+        env = self.session_env(path, str(path))
+        verdict, checks, _ = self.check(path, env)
+        self.assertEqual((verdict, checks["approval"]), ("UNVERIFIED", "unknown"), checks)
+
+    def test_only_this_sessions_agent_process_is_inspected(self):
         proc = self.root / "proc"
-        for pid, name, extra in ((11, "claude", ""), (12, "bash", ""), (13, "claude", "elsewhere")):
+        for pid, name, session in ((11, "claude", "conv_mine"), (12, "bash", "conv_mine"), (13, "claude", "conv_other")):
             (proc / str(pid)).mkdir(parents=True)
             (proc / str(pid) / "cmdline").write_bytes(f"/usr/bin/{name}\0-p\0".encode())
-            (proc / str(pid) / "environ").write_bytes(f"{cl.WORKSPACE_ENV}=/w{extra}\0".encode())
-        self.assertEqual([(p, n) for p, n, _ in cl.harness_processes("/w", proc)], [(11, "claude")])
+            (proc / str(pid) / "environ").write_bytes(f"OMNIGENT_RUNNER_PRIMARY_SESSION_ID={session}\0".encode())
+        self.assertEqual([(p, n) for p, n, _ in cl.harness_processes("conv_mine", proc)], [(11, "claude")])
 
     def test_a_failed_clone_says_why_and_can_be_retried(self):
         self.gh.sha = "b" * 40  # a commit the remote does not have

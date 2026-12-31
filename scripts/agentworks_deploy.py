@@ -305,12 +305,8 @@ def helper(args):
         out = {"text": target.read_text(encoding="utf-8") if target.exists() else None}
     elif args.command == "host-launcher":
         import omnigent_github_client as client
-        try:
-            running = (home / client.HOST_STATE).read_text(encoding="utf-8").strip()
-        except OSError:
-            running = None
-        out = {"running": running, "installed": client.code_id((args.install_root or Path("/")) / LIBEXEC)}
-        out["current"] = bool(out["installed"]) and running == out["installed"]
+        installed = client.code_id((args.install_root or Path("/")) / LIBEXEC)
+        out = {"installed": installed, "current": client.host_current(home, installed)}
     elif args.command == "store-version":
         out = {"version": orch.stored_schema_version(args.db)}
     elif args.command == "migrate-store":

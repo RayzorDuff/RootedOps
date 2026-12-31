@@ -97,7 +97,7 @@ async function approve(page) {
     || page.$("error").textContent);
   console.log(`--- plan shown for approval ---\n${page.$("summary").textContent}`);
   page = await approve(page);
-  await until("the launch", () => /Ready\.|Stopped:/.test(page.$("log").textContent)
+  await until("the launch", () => /Task sent\.|Stopped:/.test(page.$("log").textContent)
     || page.$("error").textContent);
   for (let i = 0; i < 5 && /Stopped:/.test(page.$("log").textContent.split("synthetic lost reply").pop()
     + (page.$("retry").hidden ? "" : "Stopped:")); i += 1) {

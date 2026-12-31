@@ -281,10 +281,10 @@ class Coordinator:
         if self.config.get("control_plane", True) and not self.launch_override_listed():
             found.append(f"add docker/{LAUNCH_OVERRIDE} to compose_override_files in the operator's "
                          f"{ROLLOUT_CONFIG}, or remove /{LAUNCH_SETTINGS}")
-        if not found:  # the same request a real approval makes, before anything is held or replaced
+        if not found:  # the token request with an invalid code, before anything is held or replaced
             checked = launching.probe(read_json(self.root / LAUNCH_SETTINGS), self.post)
             if not checked["ok"]:
-                found.append("the approval code exchange would fail: " + checked["detail"])
+                found.append("a real approval would fail at the token endpoint: " + checked["detail"])
         return found
 
     # ------------------------------------------------------------ hold and drain
@@ -483,15 +483,15 @@ class Coordinator:
         launch = read_json(self.root / LAUNCH_SETTINGS)
         if launch:  # through the installed broker, which makes the real exchange
             done = self.must(self.as_user(self.config["operator"], [client, "check-approval"]),
-                             "checking the approval code exchange")
+                             "testing the token endpoint")
             try:
                 result = json.loads(done.stdout)
                 passed, detail = result["ok"], result["detail"]
             except (ValueError, KeyError, TypeError):
-                raise CoordinationError("the broker did not report the approval code exchange") from None
+                raise CoordinationError("the broker did not report the token endpoint test") from None
             if not passed:
-                raise CoordinationError(f"the approval code exchange fails: {detail}")
-            checks["approval_exchange_reachable"] = True
+                raise CoordinationError(f"the token endpoint test fails: {detail}")
+            checks["token_endpoint_refuses_invalid_code"] = True
         if launch and self.config.get("control_plane", True):
             self.launch_page(str(launch.get("redirect_uri", "")))
             checks["launch_page_served"] = True
@@ -692,8 +692,6 @@ class Coordinator:
                 receipt = journal.get("control_plane_receipt")
                 # Without a receipt the apply did not finish, and recover returns to what was recorded before it.
                 done = self.rollout("rollback", "--receipt", receipt) if receipt else self.rollout("recover")
-                notes_from_checkout = ("the Compose definitions come from the operator's checkout: check out the "
-                                       "previous revision and apply it to restore those")
                 if done.returncode != 0:
                     notes.append("the Omnigent configuration was not rolled back; run omnigent_rollout.sh "
                                  f"rollback --receipt {receipt or 'ID'}: "
@@ -711,8 +709,13 @@ class Coordinator:
                 journal["held_by_deploy"] = False
                 write_json(self.journal_path, journal)
             ok = not notes
-            if journal.get("control_plane_applied") and journal.get("previous"):
-                notes.append(notes_from_checkout)
+            if journal.get("previous"):
+                # Said even when the server was not recreated: it reads mounted files from the checkout as they are.
+                notes.append("the server reads the launch page and policy code from the deployment checkout: "
+                             f"run (umask 022 && git checkout --detach {journal['previous']}) there")
+                if journal.get("control_plane_applied"):
+                    notes.append("then apply that revision with omnigent_rollout.sh to restore its Compose "
+                                 "definitions")
             return {"ok": ok, "restored": [f for f, existed in record["files"].items()],
                     "workers": sorted(record["workers"]), "notes": notes,
                     "data": "databases were kept as they are now; the copies taken before are in the backup",

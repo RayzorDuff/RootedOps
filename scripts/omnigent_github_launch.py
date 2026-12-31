@@ -96,10 +96,13 @@ def exchange_failure(exc):
 
 
 def probe(config, post=post_form):
-    """Send one deliberately worthless code. A working setup answers invalid_grant and grants nothing.
+    """Send one deliberately invalid code. The expected answer is invalid_grant, and nothing is granted.
 
-    It exercises what a real approval needs after the browser: network and edge path, TLS, the
-    client being public and known, and the redirect URI. It cannot test the sign-in itself.
+    A pass shows only that the token endpoint is reachable from this host as AgentWorks (network,
+    edge and TLS) and refuses the code. Authentik answers invalid_client for an unknown or
+    confidential client or a wrong redirect URI, so those fail here; it answers invalid_grant when
+    the authorization-code grant is not enabled, so that passes. Sign-in, consent, the signing key,
+    claims and approver are not exercised. Only a real approval shows that authorization works.
     """
     form = {"grant_type": "authorization_code", "code": "agentworks-check-" + secrets.token_hex(8),
             "code_verifier": secrets.token_urlsafe(64), "client_id": config["client_id"],
@@ -110,9 +113,10 @@ def probe(config, post=post_form):
         category, detail = exchange_failure(exc)
         if category == "invalid_grant":
             return {"ok": True, "category": category,
-                    "detail": "the token endpoint refused a worthless code as it should"}
+                    "detail": "the token endpoint is reachable and refused an invalid code as expected; "
+                              "live authorization was not tested"}
         return {"ok": False, "category": category, "detail": detail}
-    return {"ok": False, "category": "accepted", "detail": "the token endpoint accepted a worthless code"}
+    return {"ok": False, "category": "accepted", "detail": "the token endpoint accepted an invalid code"}
 
 
 def digest(plan):
