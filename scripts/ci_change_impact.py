@@ -36,7 +36,7 @@ RULES: tuple[tuple[frozenset, tuple[str, ...]], ...] = (
     (NONE, (".github/workflows/documentation.yml", ".github/workflows/release-integrity.yml",
             ".github/workflows/deployment-manifest.yml", ".github/workflows/wordpress-auth-pilot.yml",
             ".github/workflows/dank-wordpress-mu-preflight.yml", ".github/workflows/native-codex-bootstrap.yml",
-            ".github/workflows/recovery-orchestration.yml")),
+            ".github/workflows/recovery-orchestration.yml", ".github/workflows/workflow-lint.yml")),
     # AgentWorks, including the documents its release validation reads.
     (only("agentworks"), (
         "docs/agentworks/*", "docs/engineering/specifications/agentworks*", "docs/operations/agentworks*",
