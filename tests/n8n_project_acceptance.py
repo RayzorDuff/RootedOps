@@ -23,6 +23,7 @@ SG = Path(os.environ["SG_REPO"]).resolve()
 NAME = "sg-accept-n8n"
 IMAGE = os.environ.get("N8N_IMAGE", "n8nio/n8n:latest")
 PROBE = "SyntheticProbe01"
+DATABASE = "sg-accept-n8n-db"
 
 
 def sh(*command, data=None, check=True):
@@ -147,10 +148,75 @@ def main():
                       "--backup-dir", str(private / "rollback"))
     expect(again["ok"] and all(w["action"] == "unchanged" for w in again["workflows"]), "a second run changes nothing")
     print("N8N_PROJECT_ACCEPTANCE=ok")
+    coordinated(n8n, old_id, before[old_id], work)
+
+
+def coordinated(n8n, old_id, older, work):
+    """One sealed deployment of schema and workflows, with writers fenced and resumed automatically."""
+    import deployment_component as dc
+    import deployment_orchestrator as orchestrator
+
+    sh("docker", "run", "-d", "--name", DATABASE, "-e", "POSTGRES_USER=signaturegate",
+       "-e", "POSTGRES_DB=signaturegate", "-e", "POSTGRES_PASSWORD=synthetic-only", "postgres:16")
+    for _ in range(60):
+        if subprocess.run(["docker", "exec", DATABASE, "pg_isready", "-h", "127.0.0.1"], capture_output=True).returncode == 0:
+            break
+        time.sleep(1)
+    sh("docker", "exec", "-i", DATABASE, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "signaturegate",
+       "-d", "signaturegate", data=sh("git", "-C", str(SG), "show", "v1.2.0:db/schema.sql"))
+
+    # Put the older definition back and publish two SignatureGate workflows.
+    older = {k: v for k, v in older.items() if k != "activeVersionId"}
+    n8n.import_workflow(old_id, json.dumps(dict(older, active=False)).encode())
+    listing = "0mAHXDGhAjdlllrO"
+    for wid in (old_id, listing):
+        n8n.publish(wid)
+    served = {wid: n8n.export(wid)["activeVersionId"] for wid in (listing, PROBE)}
+
+    deployment = work / "deploy"
+    deployment.mkdir(mode=0o700)
+    (deployment / "receipt.json").write_text('{"mode": "isolated-full-test"}\n')
+    (deployment / "TEST_ENVIRONMENT").write_text("rootedops-full-test\n")
+    (deployment / ".env").write_text("SIG_DB_NAME=signaturegate\nSIG_DB_USER=signaturegate\n")
+    (work / "backup.json").write_text('{"ok": true, "synthetic": true}\n')
+    repos = {"RootedOps": ROOT, "SignatureGate": SG}
+    options = {"sg_container": DATABASE, "sg_n8n_container": NAME, "sg_maintenance_window": "synthetic-window",
+               "sg_drain_seconds": 30}
+
+    class Core(dc.DeploymentComponent):
+        descriptor = dc.CoreComposeComponent.descriptor
+
+        def preflight(self, ctx):
+            return dc.ComponentResult(ok=True, status="verified")
+
+        apply = verify = preflight
+
+    coordinator = orchestrator.DeploymentOrchestrator(
+        components=[Core(), dc.SignatureGateDbComponent(docker_cmd=["docker"]),
+                    dc.SignatureGateWorkflowsComponent(docker_cmd=["docker"])],
+        state_dir=work / "state", unrelated_services_probe=lambda: [NAME])
+    document = coordinator.plan(
+        mode="in-place-upgrade", deployment_dir=deployment, environment_id="ci", hostname_suffix="-test3", repos=repos,
+        backup_receipt=work / "backup.json", db_identities={"signaturegate": "signaturegate"}, options=options,
+        runtime_binding=dict(options))
+    result = coordinator.apply(document, repos=repos, options=options)
+    expect(result["ok"], f"the coordinated deployment applies: {result}")
+    expect(coordinator.verify(document, repos=repos, options=options)["ok"], "the coordinated deployment verifies")
+    expect(not (work / "state/signaturegate-fence.json").exists(), "writers were resumed")
+    expect(n8n.export(listing)["activeVersionId"] == served[listing]
+           and n8n.export(PROBE)["activeVersionId"] == served[PROBE], "unchanged workflows serve their recorded version")
+    expect(base.published(n8n.export(old_id)), "the updated workflow is published")
+    others = set(n8n.names()) - {old_id, listing, PROBE}
+    expect(not any(base.published(n8n.export(wid)) for wid in others), "nothing else became published")
+    expect(settles(True), "webhooks are served again")
+    repeated = coordinator.apply(document, repos=repos, options=options)
+    expect(repeated["ok"] and all(s["action"] == "skipped_verified" for s in repeated["stages"][1:]),
+           f"repeating the apply changes nothing: {repeated}")
+    print("SIGNATUREGATE_COORDINATED_WRITERS_ACCEPTANCE=ok")
 
 
 if __name__ == "__main__":
     try:
         main()
     finally:
-        subprocess.run(["docker", "rm", "-f", NAME], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", NAME, DATABASE], capture_output=True)

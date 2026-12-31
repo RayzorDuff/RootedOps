@@ -767,7 +767,8 @@ class DeploymentOrchestrator:
                         f"Planned component {cid!r} is missing or unavailable during apply",
                     )
 
-                stage_opts = dict(base_opts)
+                stage_opts = dict(base_opts, during_apply=True,
+                                  planned_components=[s["component"]["component_id"] for s in plan["stages"]])
                 preflight_ev = (stage_entry.get("preflight") or {}).get("evidence")
                 if isinstance(preflight_ev, dict) and preflight_ev:
                     stage_opts["reviewed_preflight"] = preflight_ev
@@ -1238,7 +1239,9 @@ def _prepare_runtime_binding(
     sg_from: str | None = None,
     sg_n8n_container: str | None = None,
     sg_n8n_mapping: Path | None = None,
-    sg_writers_fenced: str | None = None,
+    sg_maintenance_window: str | None = None,
+    sg_resume: str | None = None,
+    sg_drain_seconds: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build and seal target-specific runtime_binding and component options without production defaults."""
     from deployment_component import build_commerce_profile
@@ -1287,7 +1290,9 @@ def _prepare_runtime_binding(
         "sg_from": sg_from,
         "sg_n8n_container": sg_n8n_container,
         "sg_n8n_mapping": str(Path(sg_n8n_mapping).resolve()) if sg_n8n_mapping else None,
-        "sg_writers_fenced": sg_writers_fenced,
+        "sg_maintenance_window": sg_maintenance_window,
+        "sg_resume": sg_resume,
+        "sg_drain_seconds": sg_drain_seconds,
     }
     opts = _options_from_binding(binding)
     return binding, opts
@@ -1303,7 +1308,7 @@ def _options_from_binding(binding: dict[str, Any]) -> dict[str, Any]:
         opts["woo_sha256"] = binding["woo_sha256"]
     if binding.get("skip_woo"):
         opts["skip_woo"] = True
-    for k in ("sg_admin_email", "sg_admin_first_name", "sg_admin_last_name", "sg_container", "sg_from", "sg_n8n_container", "sg_n8n_mapping", "sg_writers_fenced",
+    for k in ("sg_admin_email", "sg_admin_first_name", "sg_admin_last_name", "sg_container", "sg_from", "sg_n8n_container", "sg_n8n_mapping", "sg_maintenance_window", "sg_resume", "sg_drain_seconds",
               "github_broker_config", "github_broker_state_dir", "github_broker_run_dir"):
         if binding.get(k):
             opts[k] = binding[k]
@@ -1347,8 +1352,11 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("--sg-n8n-mapping", type=Path, default=None,
                         help="Private JSON mapping of installed workflow IDs and credential bindings")
     p_plan.add_argument("--sg-from", default=None, help="Installed SignatureGate release; checked against the live schema")
-    p_plan.add_argument("--sg-writers-fenced", default=None,
-                        help="Reference for the maintenance window in which SignatureGate writers are stopped")
+    p_plan.add_argument("--sg-maintenance-window", default=None,
+                        help="Approved window reference; authorizes stopping SignatureGate writers for a migration")
+    p_plan.add_argument("--sg-resume", choices=("auto", "hold"), default="auto",
+                        help="Resume writers after verification (auto) or keep them stopped until released (hold)")
+    p_plan.add_argument("--sg-drain-seconds", type=int, default=None, help="Drain timeout (default 120)")
     p_plan.add_argument("--exclusive-stock-owner", default="scoped:rootedops-stock-publisher")
     p_plan.add_argument("--allow-dirty-repos", action="store_true")
     p_plan.add_argument("--include-github-broker", action="store_true",
@@ -1414,7 +1422,9 @@ def main(argv: list[str] | None = None) -> int:
                 sg_from=args.sg_from,
                 sg_n8n_container=args.sg_n8n_container,
                 sg_n8n_mapping=args.sg_n8n_mapping,
-                sg_writers_fenced=args.sg_writers_fenced,
+                sg_maintenance_window=args.sg_maintenance_window,
+                sg_resume=args.sg_resume,
+                sg_drain_seconds=args.sg_drain_seconds,
             )
             components = build_default_components(
                 repos=repos,

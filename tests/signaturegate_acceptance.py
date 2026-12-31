@@ -20,7 +20,7 @@ import deployment_component as dc  # noqa: E402
 import deployment_orchestrator as orchestrator  # noqa: E402
 
 SG = Path(os.environ["SG_REPO"]).resolve()
-TARGET, OTHER = "sg-accept-db", "sg-accept-unrelated"
+TARGET, OTHER, NETWORK = "sg-accept-db", "sg-accept-unrelated", "sg-accept-net"
 DOCKER = ["docker"]
 
 
@@ -34,7 +34,7 @@ def psql(sql, database="signaturegate"):
 
 
 def start(name):
-    sh("docker", "run", "-d", "--name", name, "-e", "POSTGRES_USER=signaturegate", "-e", "POSTGRES_DB=signaturegate",
+    sh("docker", "run", "-d", "--name", name, "--network", NETWORK, "-e", "POSTGRES_USER=signaturegate", "-e", "POSTGRES_DB=signaturegate",
        "-e", "POSTGRES_PASSWORD=synthetic-only", "postgres:16")
     for _ in range(60):
         probe = subprocess.run(["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "signaturegate"],
@@ -47,6 +47,16 @@ def start(name):
 
 def running():
     return [n for n in sh("docker", "ps", "--format", "{{.Names}}").split() if n != TARGET]
+
+
+def client(*extra, sql="SELECT 1"):
+    """An application: another container logging in to the database over the network."""
+    return ["docker", "exec", *extra, "-e", "PGPASSWORD=synthetic-only", "-e", "PGCONNECT_TIMEOUT=5", OTHER,
+            "psql", "-X", "-w", "-h", TARGET, "-U", "signaturegate", "-d", "signaturegate", "-Atc", sql]
+
+
+def connects():
+    return subprocess.run(client(), capture_output=True).returncode == 0
 
 
 def expect(condition, label):
@@ -71,7 +81,7 @@ def cli(work, deployment, backup, repos):
     state = deployment / "deployment-state"
     sh(*recovery, "deploy-plan", "--mode", "in-place-upgrade", "--deployment", str(deployment),
        "--environment-id", "ci", "--backup-receipt", str(backup), "--only-component", "signaturegate-db",
-       "--sg-container", TARGET, "--sg-writers-fenced", "synthetic-window",
+       "--sg-container", TARGET, "--sg-maintenance-window", "synthetic-window", "--sg-n8n-container", "none",
        *[part for name, path in repos.items() for part in ("--repo", f"{name}={path}")])
     document = json.loads((state / "deployment-plan.json").read_text())
     expect(document["selection"]["included"] == ["core-compose", "signaturegate-db"]
@@ -110,12 +120,15 @@ def main():
 
     def plan(state, mode="in-place-upgrade", **options):
         options.setdefault("sg_container", TARGET)
+        options.setdefault("sg_n8n_container", "none")
+        options.setdefault("sg_drain_seconds", 20)
         return coordinator(state).plan(
             mode=mode, deployment_dir=deployment, environment_id="ci", hostname_suffix="-test3", repos=repos,
             backup_receipt=backup if mode == "in-place-upgrade" else None,
             db_identities={"signaturegate": "signaturegate"}, options=options,
             runtime_binding={"sg_container": TARGET, **options}), options
 
+    sh("docker", "network", "create", NETWORK)
     start(TARGET)
     start(OTHER)
 
@@ -131,23 +144,32 @@ def main():
     psql("DROP DATABASE signaturegate WITH (FORCE); CREATE DATABASE signaturegate;", "postgres")
     psql(sh("git", "-C", str(SG), "show", "v1.2.0:db/schema.sql"))
     psql("CREATE TABLE public.local_keep(v text); INSERT INTO public.local_keep VALUES ('preserved');")
-    expect(refused(lambda: plan("unfenced"), "--sg-writers-fenced"), "pending schema is reported and needs a fence")
-    document, options = plan("upgrade", sg_writers_fenced="synthetic-window")
+    expect(refused(lambda: plan("unfenced"), "--sg-maintenance-window"), "pending schema is reported and needs a window")
+    document, options = plan("upgrade", sg_maintenance_window="synthetic-window")
     stage = document["stages"][-1]["preflight"]
     expect(stage["status"] == "needs_forward_migration" and stage["changes"], "a function-only upgrade is planned")
 
-    # A transaction in flight stops apply before any change; the same plan then resumes.
-    holder = subprocess.Popen(["docker", "exec", "-i", TARGET, "psql", "-X", "-q", "-U", "signaturegate",
-                               "-d", "signaturegate"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+    # An application with an open transaction over the network delays the upgrade; nothing is migrated.
+    hba = psql("SELECT pg_read_file(current_setting('hba_file'));")
+    expect(connects(), "an application connects over the network before the window")
+    holder = subprocess.Popen(["docker", "exec", "-i", "-e", "PGPASSWORD=synthetic-only", OTHER, "psql", "-X", "-q",
+                               "-w", "-h", TARGET, "-U", "signaturegate", "-d", "signaturegate"],
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
     holder.stdin.write("BEGIN;\nSELECT 1;\n")
     holder.stdin.flush()
     time.sleep(3)
     expect(refused(lambda: coordinator("upgrade").apply(document, repos=repos, options=options), "in flight"),
-           "apply refuses while a transaction is open")
+           "apply refuses while an application transaction stays open")
+    expect(not connects(), "new application connections are rejected, with the writers left fenced")
+    sh("docker", "restart", TARGET)
+    time.sleep(5)
+    expect(not connects(), "the fence survives a database restart")
     holder.stdin.close()
     holder.wait(timeout=30)
     result = coordinator("upgrade").apply(document, repos=repos, options=options)
     expect(result["ok"], "the interrupted plan resumes and applies")
+    expect(connects(), "applications connect again after verification")
+    expect(psql("SELECT pg_read_file(current_setting('hba_file'));") == hba, "pg_hba.conf is restored exactly")
     expect(coordinator("upgrade").verify(document, repos=repos, options=options)["ok"], "independent verification passes")
     expect(psql("SELECT v FROM public.local_keep;") == "preserved", "local data is preserved")
     dumps = list((work / "upgrade/signaturegate-backups").glob("*.dump"))
@@ -163,11 +185,11 @@ def main():
     expect(refused(lambda: coordinator("upgrade").apply(tampered, repos=repos, options=options), "plan_tampered"),
            "an edited plan is refused")
     psql("ALTER TABLE public.members DROP COLUMN created_at CASCADE;")
-    expect(refused(lambda: plan("drift", sg_writers_fenced="synthetic-window"), "column public.members.created_at"),
+    expect(refused(lambda: plan("drift", sg_maintenance_window="synthetic-window"), "column public.members.created_at"),
            "an unknown schema is refused and the missing object named")
     psql("DROP DATABASE signaturegate WITH (FORCE); CREATE DATABASE signaturegate;", "postgres")
     psql("CREATE TABLE public.something_else(v int);")
-    expect(refused(lambda: plan("foreign", sg_writers_fenced="synthetic-window"), "signaturegate-db"),
+    expect(refused(lambda: plan("foreign", sg_maintenance_window="synthetic-window"), "signaturegate-db"),
            "a database that is not SignatureGate is refused")
     expect(OTHER in running(), "the unrelated container was preserved")
     print("SIGNATUREGATE_DEPLOYMENT_ACCEPTANCE=ok")
@@ -178,3 +200,4 @@ if __name__ == "__main__":
         main()
     finally:
         subprocess.run(["docker", "rm", "-f", TARGET, OTHER], capture_output=True)
+        subprocess.run(["docker", "network", "rm", NETWORK], capture_output=True)

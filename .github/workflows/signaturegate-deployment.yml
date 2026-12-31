@@ -7,6 +7,7 @@ on:
       - 'scripts/clean_install_apps.py'
       - 'tests/test_signaturegate_database.py'
       - 'tests/signaturegate_acceptance.py'
+      - 'scripts/signaturegate_fence.py'
       - 'scripts/*n8n*.py'
       - 'tests/*n8n_project*.py'
       - '.github/workflows/signaturegate-deployment.yml'
@@ -54,6 +55,7 @@ jobs:
           repository: RayzorDuff/SignatureGate
           ref: ${{ env.SIGNATUREGATE_REVISION }}
           path: signaturegate
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

@@ -936,6 +936,39 @@ class SignatureGateDbComponent(DeploymentComponent):
             runner=self.runner,
         )
 
+    def _fence(self, ctx: ExecutionContext):
+        import signaturegate_fence as fencing
+
+        target = self._target(ctx)
+        return fencing.Fence(
+            ctx.state_dir, container=target.container, database=target.database,
+            n8n_container=ctx.options.get("sg_n8n_container"),
+            workflows_dir=self._sg_repo(ctx) / "n8n/workflows", mapping=ctx.options.get("sg_n8n_mapping"),
+            docker_cmd=self.docker_cmd, runner=self.runner,
+            drain_seconds=float(ctx.options.get("sg_drain_seconds") or 120),
+        )
+
+    @staticmethod
+    def _releases_writers(ctx: ExecutionContext) -> bool:
+        """This stage resumes writers unless asked to hold them or a later workflow stage will."""
+        return ctx.options.get("sg_resume") != "hold" and "signaturegate-n8n" not in ctx.options.get("planned_components", ())
+
+    def _finish(self, ctx: ExecutionContext, result: ComponentResult) -> ComponentResult:
+        """After a verified database: resume writers, or say why they stay stopped."""
+        fence = self._fence(ctx)
+        if not result.ok or fence.record() is None:
+            return result
+        if self._releases_writers(ctx):
+            result.evidence = {**result.evidence, "writers": fence.release()}
+        else:
+            result.evidence = {**result.evidence, "writers": {"fenced": True}}
+            if ctx.options.get("sg_resume") == "hold":
+                result.manual_actions = [{
+                    "action": f"Writers stay stopped. Resume with: python3 scripts/signaturegate_fence.py release --state-dir {ctx.state_dir}",
+                    "location": "operator",
+                }]
+        return result
+
     def _refused(self, status: str, info: dict[str, Any], error: str) -> ComponentResult:
         return ComponentResult(ok=False, status=status, state_digest=info.get("state_digest", ""), readback=info, error=error)
 
@@ -962,24 +995,27 @@ class SignatureGateDbComponent(DeploymentComponent):
                 next_action="Reconcile on a protected restored copy; see SignatureGate docs/UPGRADING.md.",
             )
         files = [m["path"] for m in sg.waiting(report)]
+        leftover = self._fence(ctx).record() is not None
         if not files:
-            return ComponentResult(ok=True, status="unchanged", state_digest=digest, readback=readback, evidence=report)
-        fence = ctx.options.get("sg_writers_fenced")
-        if not fence:
+            return ComponentResult(ok=True, status="unchanged", state_digest=digest, readback=readback, evidence=report,
+                                   changes=["resume-writers"] if leftover else [])
+        window = ctx.options.get("sg_maintenance_window")
+        if not window or not ctx.options.get("sg_n8n_container"):
             return ComponentResult(
-                ok=False, status="writers_not_fenced", state_digest=digest, readback=readback,
+                ok=False, status="maintenance_window_required", state_digest=digest, readback=readback,
                 changes=files,
                 error=(f"SignatureGate {report['source_release']} -> {report['target_release']} has pending "
-                       f"migrations ({', '.join(files)}). Stop SignatureGate use in Appsmith and its n8n workflows, "
-                       "then plan again with --sg-writers-fenced REFERENCE."),
+                       f"migrations ({', '.join(files)}). Applying stops SignatureGate writers: plan again with "
+                       "--sg-maintenance-window REFERENCE and --sg-n8n-container NAME (or 'none' without n8n)."),
             )
+        try:
+            writers = self._fence(ctx).inspect()
+        except Exception as exc:  # planning must not promise a fence it cannot build
+            return ComponentResult(ok=False, status="fence_unavailable", state_digest=digest, readback=readback,
+                                   error=f"SignatureGate writers cannot be inspected: {exc}")
         return ComponentResult(
-            ok=True, status="needs_forward_migration", state_digest=digest, readback=readback,
+            ok=True, status="needs_forward_migration", state_digest=digest, readback={**readback, "writers": writers},
             changes=files, evidence=report,
-            manual_actions=[{
-                "action": f"Keep SignatureGate writers stopped until verification passes (declared: {fence}).",
-                "location": "operator",
-            }],
         )
 
     def preflight(self, ctx: ExecutionContext) -> ComponentResult:
@@ -1061,32 +1097,42 @@ class SignatureGateDbComponent(DeploymentComponent):
             return ComponentResult(ok=False, status="plan_drift", state_digest=digest, readback=readback,
                                    error=f"SignatureGate {drift}; regenerate the plan.")
         if not sg.waiting(live):
-            return ComponentResult(ok=True, status="unchanged", state_digest=digest, readback=readback)
-        fence = ctx.options.get("sg_writers_fenced")
-        busy = target.busy_sessions()
-        if not fence or busy:
+            return self._finish(ctx, ComponentResult(ok=True, status="unchanged", state_digest=digest, readback=readback))
+        window = ctx.options.get("sg_maintenance_window")
+        if not window or not ctx.options.get("sg_n8n_container"):
+            return ComponentResult(ok=False, status="maintenance_window_required", state_digest=digest, readback=readback,
+                                   error="The sealed plan does not authorize stopping SignatureGate writers.")
+        try:
+            self._fence(ctx).engage(f"{window} plan:{ctx.plan_sha256[:16]}")
+        except Exception as exc:
             return ComponentResult(
-                ok=False, status="writers_not_drained", state_digest=digest, readback={**readback, "busy_sessions": busy},
-                error="SignatureGate writers are not declared stopped, or a transaction is in flight.",
-                next_action="Stop SignatureGate writers, let transactions finish, then run deploy-apply again.",
+                ok=False, status="writers_not_drained", state_digest=digest, readback=readback,
+                error=f"SignatureGate writers could not be fenced and drained: {exc}",
+                next_action=("Writers may remain fenced; nothing was migrated. Resume the same plan, or release with "
+                             f"python3 scripts/signaturegate_fence.py release --state-dir {ctx.state_dir}"),
             )
         dump = target.dump(ctx.state_dir / "signaturegate-backups")
         done = target.report(
             "apply", source=reviewed["source_release"],
             extra=("--backup-evidence", str(dump), "--maintenance-reference",
-                   f"{fence} plan:{ctx.plan_sha256[:16]}"),
+                   f"{window} plan:{ctx.plan_sha256[:16]}"),
         )
         digest, readback = self._summary(done)
         evidence = {"backup_file": str(dump), "backup_sha256": done.get("backup_sha256"),
                     "applied": done.get("applied", []), "revision": done.get("revision")}
-        return ComponentResult(
+        return self._finish(ctx, ComponentResult(
             ok=done["ok"], status="migrated" if done["ok"] else "blocked", state_digest=digest,
             changes=done.get("applied", []), readback=readback, evidence=evidence,
             error=None if done["ok"] else "; ".join(done["blockers"][:10]),
-            next_action="" if done["ok"] else "Keep writers stopped; inspect the report, then resume the same plan.",
-        )
+            next_action="" if done["ok"] else "Writers stay fenced; inspect the report, then resume the same plan.",
+        ))
 
     def reconcile(self, ctx: ExecutionContext, prior_receipt: dict[str, Any] | None) -> ComponentResult:
+        # Writers left stopped must be resumed even when the schema already verifies.
+        # An unfinished stage is left to the ordinary resume path.
+        unfinished = (prior_receipt or {}).get("status") not in (None, "completed")
+        if not unfinished and self._releases_writers(ctx) and self._fence(ctx).record() is not None:
+            return ComponentResult(ok=True, status="pending")
         # A completed stage of an earlier plan describes an earlier release; a newer
         # reviewed plan starts from the live state instead of calling that drift.
         if (
@@ -1107,11 +1153,20 @@ class SignatureGateDbComponent(DeploymentComponent):
         reviewed = ctx.options.get("reviewed_preflight") or {}
         report = self._target(ctx).report("verify", source=reviewed.get("source_release") or ctx.options.get("sg_from"))
         digest, readback = self._summary(report)
+        ok, error = report["ok"], None if report["ok"] else "; ".join(report["blockers"][:10])
+        # An independent verification must not call a deployment complete while writers are stopped.
+        if ok and not ctx.options.get("during_apply") and self._fence(ctx).record() is not None:
+            ok, error = False, "The schema is current but SignatureGate writers are still fenced."
         return ComponentResult(
-            ok=report["ok"], status="initialized" if report["ok"] else "needs_forward_migration",
-            state_digest=digest, readback=readback,
-            error=None if report["ok"] else "; ".join(report["blockers"][:10]),
+            ok=ok, status="initialized" if ok else "writers_fenced" if report["ok"] else "needs_forward_migration",
+            state_digest=digest, readback=readback, error=error,
         )
+
+    def rollback_or_fence(self, ctx: ExecutionContext, reason: str) -> ComponentResult:
+        if not ctx.options.get("sg_maintenance_window"):
+            return super().rollback_or_fence(ctx, reason)
+        writers = self._fence(ctx).engage(f"deploy-fence: {reason}")
+        return ComponentResult(ok=True, status="fenced", readback={"reason": reason, "writers": writers})
 
 
 class AppsmithArtifactsComponent(DeploymentComponent):
@@ -1346,8 +1401,23 @@ class SignatureGateWorkflowsComponent(DeploymentComponent):
                                    error=f"Unreviewed workflow changes: {', '.join(extra)}; regenerate the plan.")
         done = self._installer(ctx, "install")
         changed = [w["id"] for w in done["workflows"] if w.get("imported")]
-        return self._result(done, "installed", changes=changed, evidence=done,
-                            next_action="" if done["ok"] else "Resume the same plan; publication state is recorded.")
+        result = self._result(done, "installed", changes=changed, evidence=done,
+                              next_action="" if done["ok"] else "Resume the same plan; publication state is recorded.")
+        if result.ok and ctx.options.get("sg_resume") != "hold":
+            fence = self._fence(ctx)
+            if fence is not None and fence.record() is not None:
+                writers = fence.release(updated=tuple(changed))
+                # The recorded state must describe the resumed installation, not the fenced one.
+                result = self._result(self._installer(ctx, "plan"), "installed", changes=changed,
+                                      evidence={**done, "writers": writers})
+        return result
+
+    def _fence(self, ctx: ExecutionContext):
+        import signaturegate_fence as fencing
+
+        if not (ctx.state_dir / fencing.RECORD).is_file():
+            return None
+        return fencing.from_record(ctx.state_dir, runner=self.runner)
 
     def verify(self, ctx: ExecutionContext) -> ComponentResult:
         report = self._installer(ctx, "plan")
@@ -1360,6 +1430,9 @@ class SignatureGateWorkflowsComponent(DeploymentComponent):
         return result
 
     def reconcile(self, ctx: ExecutionContext, prior_receipt: dict[str, Any] | None) -> ComponentResult:
+        unfinished = (prior_receipt or {}).get("status") not in (None, "completed")
+        if not unfinished and ctx.options.get("sg_resume") != "hold" and self._fence(ctx) is not None:
+            return ComponentResult(ok=True, status="pending")
         if prior_receipt and prior_receipt.get("status") == "completed" and prior_receipt.get("plan_sha256") != ctx.plan_sha256:
             prior_receipt = None
         return super().reconcile(ctx, prior_receipt)

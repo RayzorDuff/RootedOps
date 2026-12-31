@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import deployment_component as dc  # noqa: E402
 import deployment_orchestrator as orchestrator  # noqa: E402
 import signaturegate_database as sg  # noqa: E402
+import signaturegate_fence as fencing  # noqa: E402
 
 MIGRATION = {"id": "one", "path": "db/migrations/one.sql", "sha256": "a" * 64, "check_sha256": "b" * 64}
 
@@ -28,6 +29,7 @@ class Host:
         self.fail_apply = False
         self.extra_migration = False
         self.commands = []
+        self.hba = "local all all trust\nhost all all all scram-sha-256\n"
 
     def report(self, mode):
         states = [dict(MIGRATION, state="applied" if self.applied else "pending")]
@@ -68,6 +70,20 @@ class Host:
             return done()
         if sg.BUSY_SESSIONS in argv:
             return done(0, str(self.busy).encode())
+        if "cat" in argv:
+            return done(0, self.hba.encode())
+        if any('mv "$1.rootedops"' in a for a in argv):
+            self.hba = kwargs["input"].decode()
+            return done()
+        if fencing.PROBE in argv:
+            line = "pg_hba.conf rejects connection" if fencing.BEGIN in self.hba else "1"
+            return done(0, f"{line}\n{line}\n".encode())
+        if "SHOW hba_file;" in argv:
+            return done(0, b"/data/pg_hba.conf")
+        if fencing.NETWORK_SESSIONS in argv or any("pg_hba_file_rules" in a for a in argv):
+            return done(0, b"0")
+        if fencing.END_SESSIONS in argv or any("pg_reload_conf" in a for a in argv):
+            return done()
         raise AssertionError(f"unexpected command: {argv}")
 
 
@@ -93,21 +109,22 @@ class SignatureGateDeployment(unittest.TestCase):
     def context(self, mode="in-place-upgrade", plan="1" * 64, **options):
         return dc.ExecutionContext(
             mode=mode, plan_sha256=plan, target={}, revisions={}, deployment_dir=self.deployment,
-            state_dir=self.root / "state", repos={"SignatureGate": self.repo}, options=options)
+            state_dir=self.root / "state", repos={"SignatureGate": self.repo},
+            options={"sg_n8n_container": "none", "sg_drain_seconds": 0.01, **options})
 
     def reviewed(self, **options):
-        result = self.component.preflight(self.context(sg_writers_fenced="window-1", **options))
+        result = self.component.preflight(self.context(sg_maintenance_window="window-1", **options))
         self.assertTrue(result.ok, result.error)
-        return dict(sg_writers_fenced="window-1", reviewed_preflight=result.evidence, **options)
+        return dict(sg_maintenance_window="window-1", reviewed_preflight=result.evidence, **options)
 
     def dumps(self):
         return sorted((self.root / "state/signaturegate-backups").glob("*.dump"))
 
     def test_pending_schema_is_reported_although_every_table_exists(self):
         refused = self.component.preflight(self.context())
-        self.assertEqual((refused.ok, refused.status), (False, "writers_not_fenced"))
+        self.assertEqual((refused.ok, refused.status), (False, "maintenance_window_required"))
         self.assertIn("db/migrations/one.sql", refused.error)
-        planned = self.component.preflight(self.context(sg_writers_fenced="window-1"))
+        planned = self.component.preflight(self.context(sg_maintenance_window="window-1"))
         self.assertEqual((planned.ok, planned.status, planned.changes),
                          (True, "needs_forward_migration", ["db/migrations/one.sql"]))
         planned.to_dict()
@@ -142,6 +159,8 @@ class SignatureGateDeployment(unittest.TestCase):
         options = self.reviewed()
         self.host.busy = 1
         self.assertEqual(self.component.apply(self.context(**options)).status, "writers_not_drained")
+        # Once engaged the fence holds until a verified success or an explicit release.
+        self.assertIn(fencing.BEGIN, self.host.hba)
         self.host.busy = 0
         self.host.extra_migration = True
         drifted = self.component.apply(self.context(**options))
@@ -150,10 +169,40 @@ class SignatureGateDeployment(unittest.TestCase):
         self.host.extra_migration = False
         self.host.blockers = ["SCHEMA CONTRACT MISMATCH"]
         self.assertEqual(self.component.apply(self.context(**options)).status, "blocked")
-        self.assertEqual(self.component.preflight(self.context(sg_writers_fenced="w")).status, "blocked")
+        self.assertEqual(self.component.preflight(self.context(sg_maintenance_window="w")).status, "blocked")
         self.assertEqual(self.component.apply(self.context()).status, "unreviewed")
         self.assertFalse(self.host.applied)
         self.assertEqual(self.dumps(), [])
+
+    def test_writers_are_fenced_around_the_migration_and_resumed_after_verification(self):
+        original = self.host.hba
+        options = self.reviewed()
+        seen = []
+        real = self.host.report
+        self.host.report = lambda mode: (seen.append((mode, fencing.BEGIN in self.host.hba)), real(mode))[1]
+        result = self.component.apply(self.context(during_apply=True, **options))
+        self.assertTrue(result.ok, result.error)
+        self.assertIn(("apply", True), seen)
+        self.assertEqual(self.host.hba, original)
+        self.assertEqual(result.evidence["writers"]["hba_restored_exactly"], True)
+
+    def test_held_writers_are_reported_until_released_and_a_failure_keeps_them_stopped(self):
+        original = self.host.hba
+        options = self.reviewed(sg_resume="hold")
+        self.host.fail_apply = True
+        self.assertFalse(self.component.apply(self.context(during_apply=True, **options)).ok)
+        self.assertIn(fencing.BEGIN, self.host.hba)
+        held = self.component.apply(self.context(during_apply=True, **options))
+        self.assertTrue(held.ok and held.manual_actions)
+        self.assertIn(fencing.BEGIN, self.host.hba)
+        self.assertEqual(self.component.verify(self.context(during_apply=True, **options)).ok, True)
+        independent = self.component.verify(self.context(**options))
+        self.assertEqual((independent.ok, independent.status), (False, "writers_fenced"))
+        # A later automatic plan resumes writers although the schema is already current.
+        later = dict(options, sg_resume="auto")
+        self.assertEqual(self.component.reconcile(self.context(**later), None).status, "pending")
+        self.assertTrue(self.component.apply(self.context(during_apply=True, **later)).ok)
+        self.assertEqual(self.host.hba, original)
 
     def test_a_completed_stage_of_an_older_plan_is_not_drift(self):
         options = self.reviewed()

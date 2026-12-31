@@ -19,7 +19,25 @@ python3 scripts/host_recovery.py deploy-plan --mode in-place-upgrade \
 
 Without `--only-component` the plan covers every component, as before; add the other repositories and `--sg-appsmith-sha256` then. With it, the plan records what was requested, what its dependencies add and what was excluded. `signaturegate-db` needs only `core-compose`.
 
-If SignatureGate has pending migrations the plan stops and names them. Stop SignatureGate use in Appsmith and unpublish or pause its n8n workflows, wait for executions to finish, then plan again with `--sg-writers-fenced REFERENCE`, a reference to that maintenance window. `--sg-from X.Y.Z` states the installed release when the live schema cannot identify it, for example after a partial upgrade.
+If SignatureGate has pending migrations the plan stops and names them. After the operator approves a window, plan again with `--sg-maintenance-window REFERENCE --sg-n8n-container n8n` (`none` only for an installation without n8n). `--sg-from X.Y.Z` states the installed release when the live schema cannot identify it, for example after a partial upgrade.
+
+### What apply does to writers
+
+1. Records the published SignatureGate workflows and their versions in `deployment-state/signaturegate-fence.json`, unpublishes them and waits for their executions.
+2. Rejects every network connection to the SignatureGate database with a marked `pg_hba.conf` rule, waits for open transactions and ends the remaining sessions. This stops Appsmith, n8n, NocoDB and any other client; the upgrade uses the local socket. It survives a restart.
+3. Dumps, migrates and verifies.
+4. Removes the rule and publishes exactly the recorded workflows (updated ones at their new version).
+
+**If anything fails, writers stay stopped** and resuming the same plan continues. To keep them stopped for manual checks plan with `--sg-resume hold`. Inspect or resume by hand:
+
+```sh
+python3 scripts/signaturegate_fence.py status --state-dir deployment-state
+python3 scripts/signaturegate_fence.py release --state-dir deployment-state
+```
+
+Before releasing after a failure, confirm the schema state: releasing lets applications write to it.
+
+**What is not covered:** SignatureGate screens in Appsmith show database errors during the window; announce it. Webhooks sent by Givebutter or Documenso while unpublished are rejected: reconcile those deliveries from the provider afterwards (redelivery behaviour has not been verified here). Manual `psql` sessions inside the database container are not blocked, only waited for.
 
 The sealed plan holds the source and target release, database identity, each migration and check digest, and the fence reference. A blocked plan names the missing or changed schema objects: reconcile on a protected restored copy ([SignatureGate upgrading](https://github.com/RayzorDuff/SignatureGate/blob/main/docs/UPGRADING.md)). There is no override.
 
@@ -32,21 +50,19 @@ python3 scripts/host_recovery.py deploy-apply DEPLOYMENT/deployment-state/deploy
 python3 scripts/host_recovery.py deploy-verify DEPLOYMENT/deployment-state/deployment-plan.json
 ```
 
-Apply plans again and refuses a changed target, changed files or migrations that were not reviewed. It refuses while a transaction is open on the database, dumps the database to `deployment-state/signaturegate-backups/`, checks the dump is readable, runs the pinned SignatureGate runner and verifies the result against that release's schema contract.
-
-The drain check sees transactions in flight at that moment. It does not stop writers: keeping them stopped until verification passes is the operator's responsibility.
+Apply plans again and refuses a changed target, changed files or migrations that were not reviewed. It fences the writers as above, then dumps the database to `deployment-state/signaturegate-backups/`, checks the dump is readable, runs the pinned SignatureGate runner and verifies the result against that release's schema contract.
 
 ## Then, in order
 
 1. **n8n**: add `--sg-n8n-container n8n` to the plan and the `signaturegate-n8n` component updates changed installed workflows, preserving IDs, bindings and publication ([n8n workflow deployment](n8n-workflow-deployment.md#project-workflows-signaturegate)). With `--only-component`, select `signaturegate-n8n`.
 2. **Appsmith** (only if the UI changed): in the existing application, Pull the approved SignatureGate-Appsmith commit, preview, Deploy. Confirm the published commit, URL, page IDs, permissions and datasource bindings. Never import the packaged JSON over the live application.
-3. Smoke-check with read-only pages, then resume writers.
+3. Smoke-check with read-only pages. Writers have already resumed unless the plan used `--sg-resume hold`.
 
 ## Interruption and recovery
 
-- **Apply stopped:** leave writers stopped and run the same `deploy-apply` again. Applied migrations are skipped; each attempt takes a new dump and earlier ones are kept.
+- **Apply stopped:** writers stay fenced; run the same `deploy-apply` again. Applied migrations are skipped; each attempt takes a new dump and earlier ones are kept.
 - **Apply reports plan drift or a blocker:** make a new plan. Do not edit the plan or its receipts.
-- **Schema rollback:** there is no down migration. Before writers resume, restoring the first pre-upgrade dump of this run into the stopped database is a separately authorized action. After writers resume, correct forward; a restore would discard enrollments, releases and financial records.
+- **Schema rollback:** there is no down migration. While writers are fenced, restoring the first pre-upgrade dump of this run into the stopped database is a separately authorized action. After writers resume, correct forward; a restore would discard enrollments, releases and financial records.
 - **UI rollback:** Pull and Deploy the previous commit in the same application. It does not undo database changes.
 
 ## What is and is not automated
@@ -59,7 +75,7 @@ The drain check sees transactions in flight at that moment. It does not stop wri
 | Drift in functions, constraints, privileges | only where a check looks | every release-owned object |
 | Role verification | restricted-role scripts | application login can use release objects |
 | Pre-upgrade dump by the deployment | yes | yes |
-| Writer fencing | commerce writers stopped and drained | **declared by the operator**, plus an open-transaction check |
+| Writer fencing | commerce writers stopped and drained | network access rejected, workflows unpublished, resumed after verification |
 | n8n | catalog installer | `signaturegate-n8n`, installed workflows only |
 | Appsmith publication | manual import into the existing app | **manual** Git Pull and Deploy |
 | Production use of this path | yes | **not yet** |
