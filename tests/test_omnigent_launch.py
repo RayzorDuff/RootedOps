@@ -10,7 +10,9 @@ import http.server
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import pwd
 import ssl
 import subprocess
 import tempfile
@@ -41,6 +43,7 @@ def _script(name):
 deploy, orch, recovery = (_script(n) for n in ("agentworks_deploy", "ai_worker_orchestration",
                                                 "github_broker_recovery"))
 launching = br.launching
+worker = pwd.getpwuid(os.getuid()).pw_name  # who the clone runs as
 ISSUER, CLIENT = "https://auth.example.invalid/application/o/agentworks-approval/", "agentworks-approval"
 
 
@@ -386,7 +389,8 @@ class ManagedCloneTests(LaunchMixin, fx.NativeGitTests):
         head = run(path, "git", "rev-parse", "HEAD", env=self.clean).stdout.strip()
         self.assertEqual(head, plan["repositories"][ONE]["sha"])
         self.assertTrue((Path(path) / ".git" / cl.MARKER).is_file())
-        self.assertEqual(run(path, "git", "config", "user.name", env=self.clean).stdout.strip(), "ai-rooted")
+        # The name of the Linux account that cloned: in production, the assignment's worker account.
+        self.assertEqual(run(path, "git", "config", "user.name", env=self.clean).stdout.strip(), worker)
         # A retry after a lost reply accepts the finished clone without touching it.
         (Path(path) / "untracked").write_text("keep")
         self.assertEqual(self.clone(path).status, "ok")
@@ -427,7 +431,7 @@ class ManagedCloneTests(LaunchMixin, fx.NativeGitTests):
         (self.root / "real-gh").write_text("#!/usr/bin/python3\nimport sys\nprint(sys.argv[2].split('/', 1)[1])\n")
         # The clone records the identity in the repository itself.
         local = run(path, "git", "config", "--local", "user.email", env=self.clean).stdout.strip()
-        self.assertEqual(local, f"ai-rooted@users.noreply.{self.host}")  # github.com when installed
+        self.assertEqual(local, f"{worker}@users.noreply.{self.host}")  # github.com when installed
         env = cl.managed_environment(path, self.clean, self.root / "session-state")
         env.update({cl.WORKSPACE_ENV: plan["session_workspace"], "OMNIGENT_RUNNER_PRIMARY_SESSION_ID": "conv_ready1"})
         ready, checks, text = self.check(path, env)

@@ -341,10 +341,15 @@ def worker_launches(expect, deploy, sha, home, git_host, identity, sessions):
         report = shell(f"cd {path} && rootedops-workspace check")
         expect(f"{account}: the session is ready before its task", report["exit_code"] == 0
                and report["stdout"].strip().endswith("READY"), report)
+        # Omnigent probes Git's untracked cache in the background when a session starts (mtime-test-*, index.lock).
+        fake.wait(lambda: shell(f'cd {path} && test -z "$(git status --porcelain)" && test ! -e .git/index.lock')
+                  ["exit_code"] == 0, 60)
         state = shell(f"cd {path} && id -un && git rev-parse HEAD && git status --porcelain && "
                       "git config --local user.email")["stdout"].split()
-        expect(f"{account}: own account, exact clean commit and its own commit identity",
-               state == [account, git_host.heads[one], f"{account}@users.noreply.github.com"], state)
+        # An identity the account already configured (an earlier phase does for two of them) is kept.
+        email = as_user(account, "git", "config", "--global", "--get", "user.email", check=False).stdout.strip()
+        expect(f"{account}: own account, exact clean commit and its own commit identity", state == [
+            account, git_host.heads[one], email or f"{account}@users.noreply.github.com"], state)
         wrote = shell(f"cd {path} && git commit -q --allow-empty -m synthetic && "
                       f"git push -q origin HEAD:refs/heads/acceptance-{account}")
         expect(f"{account}: writes are {'refused' if access == ['read'] else 'accepted'} as approved",

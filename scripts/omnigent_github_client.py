@@ -498,7 +498,9 @@ def readiness(env=None, *, run=subprocess.run, processes=harness_processes):
                    f"{name}: {', '.join(held['repositories'].get(name, []))}" if name in held.get("repositories", {})
                    else "origin is not a repository of this assignment"):
             continue
-        head, changed = git("rev-parse", "HEAD"), git("status", "--porcelain")
+        # Omnigent 0.24.0 probes Git's untracked cache in new session workspaces; that folder is not the worker's.
+        head = git("rev-parse", "HEAD")
+        changed = git("status", "--porcelain", "--", ".", ":(exclude)mtime-test-*")
         base = entry.get("sha")
         add(bool(head), f"{label} revision", f"{head}" + ("" if not base else
             " (the approved start)" if head == base else f"; approved start {base}"))
