@@ -200,7 +200,10 @@ def main():
 
     schedules(n8n)
 
-    report = installer("plan", "--project-workflows", str(project))
+    if needs_restart:
+        gated = installer("plan", "--project-workflows", str(project))
+        expect(not gated["ok"] and gated["n8n_restart_required"], "a plan without restart permission says it is needed")
+    report = installer("plan", "--project-workflows", str(project), *restart)
     actions = {w["id"]: w["action"] for w in report["workflows"]}
     expect(report["ok"], f"plan is accepted: {[w['problems'] for w in report['workflows'] if w['problems']]}")
     changed = {wid for wid, action in actions.items() if action != "unchanged"}
