@@ -65,7 +65,7 @@ jobs:
       N8N_IMAGE: ${{ matrix.image }}
       N8N_EXPECTED_VERSION: ${{ matrix.version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
