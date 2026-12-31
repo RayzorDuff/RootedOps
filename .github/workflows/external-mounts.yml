@@ -1,4 +1,3 @@
-# Inert template: move to .github/workflows/external-mounts.yml with an account that may edit workflows.
 name: External application mounts
 on:
   pull_request:
