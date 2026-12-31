@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-supervised AgentWorks 0.1.2 CLI smoke test (Omnigent 0.24.0).
+"""Operator-supervised AgentWorks 0.1.2 CLI smoke and wave launcher (Omnigent 0.24.0).
 Defaults to read-only discovery and broker grant preview. Run as Linode operator.
 No existing session, GitHub policy, provider login or service is changed.
 """
@@ -294,17 +294,301 @@ def verify_binding(api, session, checkout, assignment, commit):
     return report
 
 
+# Manifest launcher deliberately reuses the same operator grant and native session API
+# as the qualified smoke path. It is not the browser approval path.
+PROFILES = {"read": {"read"}, "develop": {"read", "contents", "pulls"},
+            "issues": {"read", "issues"}, "workflows": {"read", "contents", "workflows"}}
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$")
+REPOSITORY = re.compile(r"^RayzorDuff/[A-Za-z0-9._-]+$")
+
+
+def manifest_load(path, max_hours):
+    raw = pathlib.Path(path).expanduser().read_bytes()
+    require(len(raw) <= 512 * 1024, "Manifest too large")
+    info = json.loads(raw)
+    require(isinstance(info, dict) and set(info) == {"version", "wave_id", "sessions"}, "Expected version, wave_id, sessions")
+    require(type(info["version"]) is int and info["version"] == 1 and isinstance(info["wave_id"], str) and NAME.fullmatch(info["wave_id"]), "Invalid manifest version or wave_id")
+    sessions = info["sessions"]
+    require(isinstance(sessions, list) and 1 <= len(sessions) <= 12, "Expected 1–12 sessions")
+    seen = set()
+    for job in sessions:
+        require(isinstance(job, dict) and set(job) == {"id", "worker", "lease_hours", "description", "repositories", "handoff"},
+                "Invalid job fields")
+        require(isinstance(job["id"], str) and NAME.fullmatch(job["id"]) and job["id"] not in seen, "Invalid or duplicate job ID")
+        seen.add(job["id"])
+        require(job["worker"] == ACCOUNT, "Only ai-rooted is live-qualified for this launcher")
+        require(type(job["lease_hours"]) is int and 1 <= job["lease_hours"] <= min(12, max_hours), "Lease hours outside configured limit")
+        require(isinstance(job["description"], str) and 1 <= len(job["description"]) <= 120 and "\n" not in job["description"], "Invalid session description")
+        require(isinstance(job["handoff"], str) and 1 <= len(job["handoff"]) <= 30000, "Invalid handoff")
+        repos = job["repositories"]
+        require(isinstance(repos, list) and 1 <= len(repos) <= 6, "Expected 1–6 repositories")
+        names, basenames = set(), set()
+        for r in repos:
+            require(isinstance(r, dict) and {"name", "branch", "profiles"} <= set(r) <= {"name", "branch", "profiles", "sha"}, "Invalid repository fields")
+            name, branch, profiles = r["name"], r["branch"], r["profiles"]
+            require(isinstance(name, str) and REPOSITORY.fullmatch(name) and name not in names
+                    and name.split("/")[1] not in (".", "..") and name.split("/")[1].lower() not in basenames, "Invalid or duplicate repository")
+            names.add(name); basenames.add(name.split("/")[1].lower())
+            require(isinstance(branch, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,100}", branch)
+                    and ".." not in branch and "//" not in branch and not branch.endswith(("/", ".lock")), "Invalid branch")
+            require(isinstance(profiles, list) and profiles and all(isinstance(p, str) and p in PROFILES for p in profiles)
+                    and len(set(profiles)) == len(profiles), "Invalid capability profiles")
+            require("sha" not in r or isinstance(r["sha"], str) and SHA.fullmatch(r["sha"]), "Invalid pinned SHA")
+    return info
+
+
+def caps(repo):
+    return sorted(set().union(*(PROFILES[p] for p in repo["profiles"])))
+
+
+def resolve_public_head(repo):
+    # No operator/worker personal credentials. Private repos must supply their reviewed SHA.
+    ref = "refs/heads/" + repo["branch"]
+    result = run(["env", "-i", "PATH=" + PATH, "HOME=/nonexistent",
+                  "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+                  "GIT_TERMINAL_PROMPT=0", "git", "ls-remote", "--exit-code",
+                  "https://github.com/" + repo["name"] + ".git", ref])
+    rows = result.splitlines()
+    require(len(rows) == 1, "Expected one branch head")
+    fields = rows[0].split()
+    require(len(fields) == 2 and SHA.fullmatch(fields[0]) and fields[1] == ref, "Unexpected branch head")
+    return fields[0]
+
+
+def batch_grant(job):
+    args = ["grant", job["assignment"], "--account", job["worker"], "--workspace", job["workspace"],
+            "--hours", str(job["lease_hours"]), "--isolation", "shared-uid", "--task", job["description"]]
+    for r in job["repositories"]:
+        args.extend(["--repository", r["name"] + "=" + ",".join(r["profiles"])])
+    return args
+
+
+def maintenance_check():
+    # Audit only supplements the operator's hold attestation; not a full hold registry.
+    events = broker("audit").get("audit", [])
+    events = [x for x in events if x.get("event") in ("launches_held", "launches_resumed")]
+    require(not events or events[-1]["event"] != "launches_held", "Worker launches are held")
+
+
+def plan_batch(info, inventory, home, host, agent):
+    missing = []
+    for job in info["sessions"]:
+        for r in job["repositories"]:
+            entry = inventory.get("repositories", {}).get(r["name"], {})
+            if ACCOUNT not in entry.get("accounts", []) or not set(caps(r)) <= set(entry.get("capabilities", [])):
+                missing.append({"repository": r["name"], "account": ACCOUNT, "profiles": r["profiles"]})
+    if missing:
+        print("Missing standing repository eligibility (review separately; no grants made):", json.dumps(missing, indent=2))
+        raise Stop("Batch preflight refused; no workspace or assignment created")
+    jobs = []
+    for job in info["sessions"]:
+        item = dict(job, repositories=[dict(r) for r in job["repositories"]])
+        # Deterministic IDs prevent accidentally relaunching the same wave/job under a fresh ID.
+        item["assignment"] = "cli-" + info["wave_id"] + "-" + job["id"]
+        require(len(item["assignment"]) <= 80, "Combined assignment ID too long")
+        item["workspace"] = f"{home}/omnigent-workspaces/managed/{item['assignment']}"
+        for r in item["repositories"]:
+            if "sha" not in r:
+                r["sha"] = resolve_public_head(r)
+            r["capabilities"] = caps(r)
+            r["checkout"] = item["workspace"] + "/" + r["name"].split("/")[1]
+        preview = broker(*batch_grant(item), "--pending-session")
+        expected = {r["name"]: r["capabilities"] for r in item["repositories"]}
+        require(preview.get("preview") is True and preview.get("action") == "create"
+                and preview.get("repositories") == expected and preview.get("account") == ACCOUNT,
+                "Broker did not preview exactly the new assignment")
+        jobs.append(item)
+    return {"wave_id": info["wave_id"], "host": host, "agent": agent, "sessions": jobs}
+
+
+def receipt_path(wave_id):
+    directory = pathlib.Path.home() / ".local/state/rootedops/omnigent-cli"
+    return directory / (wave_id + ".json")
+
+
+def save_receipt(path, data, initial=False):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory = path.parent.stat()
+    require(not path.parent.is_symlink() and directory.st_uid == os.geteuid()
+            and not stat.S_IMODE(directory.st_mode) & 0o077, "Receipt directory must be private")
+    if initial:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2); f.write("\n"); f.flush(); os.fsync(f.fileno())
+    else:
+        require(path.exists() and not path.is_symlink() and path.stat().st_uid == os.geteuid(), "Unsafe receipt")
+        fd, tmp = tempfile.mkstemp(prefix=".wave-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=2); f.write("\n"); f.flush(); os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    dfd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def verify_job(api, job, session):
+    primary = job["repositories"][0]["checkout"]
+    info = api.get(f"/v1/sessions/{session}?include_items=false&include_live_status=false")
+    require(info.get("workspace") == primary, "Session workspace mismatch")
+    require(api.shell(session, "id -un") == ACCOUNT, "Runner account mismatch")
+    expected = {r["name"]: r["capabilities"] for r in job["repositories"]}
+    all_reports = []
+    for r in job["repositories"]:
+        q = shlex.quote(r["checkout"])
+        require(api.shell(session, f"cd {q} && git rev-parse HEAD") == r["sha"], "Checkout differs from approved SHA")
+        held = json.loads(api.shell(session, f"cd {q} && rootedops-workspace status"))
+        a = held.get("assignment") or {}
+        require(held.get("managed") and a.get("id") == job["assignment"] and a.get("session_id") == session
+                and a.get("account") == ACCOUNT and a.get("state") == "active"
+                and a.get("repositories") == expected, "Unexpected session assignment or scope")
+        report = json.loads(api.shell(session, f"cd {q} && (rootedops-workspace check --json || true)"))
+        require(report.get("verdict") in ("READY", "UNVERIFIED"), "Degraded readiness")
+        checks = report.get("checks", [])
+        other = set(expected) - {r["name"]}
+        for c in checks:
+            require(c.get("state") in ("ok", "note", "unknown"), "Failed or warned readiness item")
+            if c["state"] == "unknown":
+                require(c.get("check") in other | {"approval"}, "Unexpected unknown: " + str(c.get("check")))
+        basename = r["name"].split("/")[1]
+        keys = ["managed routing", "host launcher", "connector settings", "assignment", "session binding", "harness process",
+                *[basename + " " + s for s in ("origin", "git credential", "git fetch", "gh read", "tree", "commit identity")]]
+        for key in keys:
+            require(any(c.get("check") == key and c.get("state") == "ok" for c in checks), "Missing pass: " + key)
+        if "contents" in r["capabilities"]:
+            # Only an authentication/transport check; never writes the ref.
+            target = shlex.quote("HEAD:refs/heads/agentworks-preflight-" + job["assignment"])
+            api.shell(session, f"cd {q} && git push --dry-run --no-verify origin {target}", timeout=90)
+        all_reports.append({"repository": r["name"], "verdict": report["verdict"]})
+    leases = [l for l in broker("leases").get("leases", []) if l.get("assignment") == job["assignment"]]
+    require(set(expected) <= {l.get("repository") for l in leases}, "Missing broker lease")
+    return {"checks": all_reports, "leases": leases}
+
+
+def batch_prompt(job):
+    lines = [job["handoff"], "", "Operator-authorized workspace and starting revisions:"]
+    for r in job["repositories"]:
+        lines.append(f"- {r['name']}: {r['checkout']} ({r['branch']} @ {r['sha']}; {', '.join(r['capabilities'])})")
+    lines += ["", "Read AGENTS.md. Use only these broker-managed checkouts and credentials. No standing permission changes, production deployments, merges, live transactions, real communications or private data acquisition. Use a topic branch, synthetic tests and draft PRs. If a required capability, dependency or active-branch conflict blocks work, stop and report rather than bypassing it. Never use other sessions' files or credentials. Report exact commits, tests, PRs and outstanding acceptance."]
+    return "\n".join(lines)
+
+
+def batch_apply(api, plan, path, home):
+    receipt = {"version": 1, "plan": plan, "jobs": {j["id"]: {"stage": "planned"} for j in plan["sessions"]}}
+    save_receipt(path, receipt, initial=True)
+    print("Private receipt:", path, flush=True)
+    for job in plan["sessions"]:
+        state = receipt["jobs"][job["id"]]
+        def stage(name, **kwargs):
+            state.update(stage=name, **kwargs)
+            save_receipt(path, receipt)
+        assignment, workspace = job["assignment"], job["workspace"]
+        grant = batch_grant(job)
+        session, granted, sent = None, False, False
+        try:
+            maintenance_check()
+            stage("creating_workspace")
+            worker(home, 'set -eu; umask 077; mkdir -p "$1/omnigent-workspaces/managed"; test "$(realpath "$1/omnigent-workspaces/managed")" = "$1/omnigent-workspaces/managed"; mkdir -m 700 "$2"', home, workspace)
+            stage("grant_pending")
+            fresh = broker(*grant, "--pending-session")
+            require(fresh.get("preview") is True and fresh.get("action") == "create", "Assignment no longer new; inspect")
+            granted = True  # outcome may be uncertain
+            broker(*grant, "--pending-session", "--apply")
+            stage("checking_out")
+            for r in job["repositories"]:
+                commit = worker(home, """set -eu
+umask 077
+mkdir -m 700 "$1"
+cd "$1"
+git init -q -b "$4"
+git remote add origin "https://x-access-token@github.com/$2.git"
+rootedops-workspace setup . "$2" >/dev/null
+test "$(git config --local --get-all credential.helper | tail -n 1)" = "$3"
+git fetch -q --no-tags origin "refs/heads/$4:refs/remotes/origin/$4"
+test "$(git rev-parse "refs/remotes/origin/$4")" = "$5"
+git checkout -q -B "$4" "refs/remotes/origin/$4"
+git branch --set-upstream-to="origin/$4" "$4" >/dev/null
+git rev-parse HEAD
+""", r["checkout"], r["name"], HELPER, r["branch"], r["sha"], timeout=420)
+                require(commit == r["sha"], "Branch changed after preview or checkout mismatch")
+            stage("creating_session")  # do not retry if response is lost
+            made = api.post("/v1/sessions", {"agent_id": plan["agent"], "host_id": plan["host"],
+                       "workspace": job["repositories"][0]["checkout"], "title": job["description"],
+                       "terminal_launch_args": ["--permission-mode", "acceptEdits"]})
+            session = made.get("id")
+            require(isinstance(session, str) and ID.fullmatch(session), "Session creation outcome uncertain")
+            stage("binding", session=session)
+            broker(*grant, "--session-id", session, "--apply")
+            stage("verifying")
+            for attempt in range(20):
+                try:
+                    api.shell(session, "true", timeout=5)
+                    break
+                except Stop:
+                    if attempt == 19:
+                        raise
+                    time.sleep(2)
+            verification = verify_job(api, job, session)
+            maintenance_check()
+            stage("sending", verification=verification)
+            # Never repeat an ambiguous prompt POST. Save 'sending' before the call.
+            sent = True
+            api.post(f"/v1/sessions/{session}/events", {"type": "message", "data": {"role": "user",
+                "content": [{"type": "input_text", "text": batch_prompt(job)}]}})
+            stage("dispatched")
+            print(job["id"], BASE + "/c/" + session, "assignment", assignment, "\n  readiness:", json.dumps(verification), flush=True)
+        except BaseException as exc:
+            # Keep already launched jobs alone. Revoke only the current incomplete grant,
+            # including uncertain send, to prevent further access; preserve work/session.
+            revocation = "not_granted"
+            if granted:
+                try:
+                    broker("revoke", assignment)
+                    revocation = "confirmed"
+                except Exception:
+                    revocation = "unconfirmed"
+            stage("dispatch_uncertain" if sent else "blocked",
+                  revocation=revocation, error=type(exc).__name__)
+            print("Batch stopped; inspect receipt before any retry:", path, flush=True)
+            raise
+    print("All tasks dispatched once; review sessions/leases in", path)
+
+
+def manifest_main(args, inventory, home, host, agent, cfg, api):
+    info = manifest_load(args.manifest, int(cfg.get("max_hours", 12)))
+    path = receipt_path(info["wave_id"])
+    require(not path.exists(), f"Wave receipt already exists; do not rerun: {path}")
+    plan = plan_batch(info, inventory, home, host, agent)
+    print(json.dumps(plan, indent=2), flush=True)
+    print("All sessions share ai-rooted's Linux UID; separate workspaces and grants do not provide security isolation.")
+    print("Manual operator grants remain UNVERIFIED for absent browser approval. Projects are not created by this scoped token.")
+    if not args.apply:
+        print("PREVIEW ONLY: no workspace, assignment, session or prompt created.")
+        return
+    require(sys.stdin.isatty(), "Interactive operator approval required")
+    confirmation = "LAUNCH " + info["wave_id"]
+    require(input(f"Confirm exact plan, no maintenance hold and shared-UID exposure ({confirmation}): ") == confirmation, "Cancelled")
+    batch_apply(api, plan, path, home)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--token-file", default="~/.config/rootedops/omnigent-client.token")
+    p.add_argument("--manifest", help="JSON wave manifest; default preview, --apply launches one approved batch")
     mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--apply", action="store_true", help="Create one read-only smoke session; interactive confirmations required")
+    mode.add_argument("--apply", action="store_true", help="Apply the reviewed smoke or manifest launch plan; interactive approval required")
     mode.add_argument("--authorize", action="store_true", help="Obtain a fresh operator device-grant access token only")
     p.add_argument("--client-secret-stdin", action="store_true", help="Read the device client secret from stdin with --authorize; never pass it in argv")
     args = p.parse_args()
     require(os.getuid() != 0 and pwd.getpwuid(os.getuid()).pw_name != ACCOUNT, "Run as the authorized Linode operator, not root or ai-rooted")
     require(not args.client_secret_stdin or args.authorize, "--client-secret-stdin requires --authorize")
     if args.authorize:
+        require(not args.manifest, "--authorize does not launch a manifest")
         require(API("").call("GET", "/api/version", public=True).get("version") == "0.24.0", "Unsupported Omnigent version")
         if args.client_secret_stdin:
             secret = sys.stdin.read(8193).strip()
@@ -321,6 +605,10 @@ def main():
     agent = choose_agent(api)
     require(broker("health").get("ok") is True, "GitHub broker health check failed")
     inventory = broker("list")
+    maintenance_check()
+    if args.manifest:
+        manifest_main(args, inventory, home, host, agent, cfg, api)
+        return
     elig = inventory.get("repositories", {}).get(REPO, {})
     require(ACCOUNT in elig.get("accounts", []) and "read" in elig.get("capabilities", []),
             "Existing policy does not authorize read access; no automatic policy change")

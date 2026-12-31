@@ -4,7 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
-- AgentWorks: add a supervised operator CLI launch smoke test for a fresh read-only session, including browser-consented device-token renewal, session binding, readiness checks and targeted failure cleanup. Live acceptance remains pending.
+- AgentWorks: add a supervised operator CLI launcher for read-only smoke tests and JSON wave manifests, including device-token renewal, scoped per-job grants, pinned checkouts, readiness checks, one batch approval and durable failure/duplicate-dispatch receipts. The single read-only smoke passed on the live 0.1.2 deployment; live multi-job and write-capable acceptance remains pending.
 
 - Payroll and commerce acceptance no longer depend on the date they run (historical fixtures are dated in their own period, both sides of New Year are tested with a controlled clock, and fiscal years cover UTC and site dates). Adds a read-only Fiscal Year readiness check. No application behavior changes.
 - AgentWorks 0.1.2 (development increment toward 0.2.0): fix the launch approval exchange diagnostics and client identification, private-checkout mounts, stale worker hosts and missing commit identity, and add one worker readiness check (#379, #380). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).

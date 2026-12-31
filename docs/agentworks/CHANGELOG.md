@@ -12,7 +12,7 @@ Every entry that needs an operator action says so.
 
 ## [Unreleased]
 
-- AgentWorks: add a supervised operator CLI launch smoke test for a fresh read-only session, including browser-consented device-token renewal, session binding, readiness checks and targeted failure cleanup. Live acceptance remains pending.
+- AgentWorks: add a supervised operator CLI launcher for read-only smoke tests and JSON wave manifests, including device-token renewal, scoped per-job grants, pinned checkouts, readiness checks, one batch approval and durable failure/duplicate-dispatch receipts. The single read-only smoke passed on the live 0.1.2 deployment; live multi-job and write-capable acceptance remains pending.
 
 ## [0.1.2] - not yet released
 

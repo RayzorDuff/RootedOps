@@ -135,7 +135,7 @@ Use this only when the page cannot launch. It gives less than the page does: the
 
 ## Operator CLI smoke test (Omnigent 0.24.0)
 
-Use the supervised [CLI smoke launcher](../../scripts/omnigent_cli_smoke.py) from the authorized Linode operator's account, not from a worker, to qualify only one fresh, read-only RootedOps session on the configured `ai-rooted` host. This is an explicitly limited manual-grant diagnostic, not the browser's Authentik-approved launch or an unattended batch dispatcher; its readiness verdict remains UNVERIFIED for the absent browser launch receipt. Do not proceed with unexpected unknowns or degraded readiness. Confirm there is no maintenance hold before applying; the manual broker grant does not enforce the browser launch hold. Sessions share the Linux UID, not a security boundary.
+Use the supervised [CLI smoke launcher](../../scripts/omnigent_cli_smoke.py) from the authorized Linode operator's account, not from a worker, to qualify only one fresh, read-only RootedOps session on the configured `ai-rooted` host. This is an explicitly limited manual-grant diagnostic, not the browser's Authentik-approved launch; the optional wave mode below is also supervised; its readiness verdict remains UNVERIFIED for the absent browser launch receipt. Do not proceed with unexpected unknowns or degraded readiness. Confirm there is no maintenance hold before applying; the manual broker grant does not enforce the browser launch hold. Sessions share the Linux UID, not a security boundary.
 
 From the checked-out reviewed revision:
 
@@ -172,6 +172,38 @@ python3 scripts/omnigent_cli_smoke.py --apply
 Review and confirm LAUNCH, SESSION and SEND individually. This creates only a one-hour read grant, independent checkout, bound session, and one no-tool Claude smoke prompt. Inspect the reply and printed lease metadata, then revoke the exact assignment using the command printed by the script. It does not automatically delete sessions or workspaces. A lost write response is not retried; on failure inspect the preserved state and verify revocation. Do not interpret the test as production development authorization or complete isolation.
 
 Run focused mock tests with `python3 -m unittest discover -s tests -p 'test_omnigent_cli_smoke.py' -v`. Actual operator consent, native session creation and process verification require the supervised live smoke test.
+
+## Operator CLI wave manifests
+
+After the one-hour smoke test has passed, the same script can preview and launch a bounded batch without creating Omnigent sessions in the UI. The read-only smoke remains the default when no manifest is supplied. This manual operator path is still distinct from Authentik-backed browser launch approval; it creates native sessions but not Omnigent projects or issue-lifecycle records.
+
+Create a private JSON file as the Linode operator. Example (replace the IDs, handoff and repositories for each new wave):
+
+~~~json
+{
+  "version": 1,
+  "wave_id": "example-wave",
+  "sessions": [
+    {
+      "id": "example-job",
+      "worker": "ai-rooted",
+      "lease_hours": 6,
+      "description": "Example development job",
+      "repositories": [
+        {"name": "RayzorDuff/RootedOps", "branch": "main", "profiles": ["develop", "issues"]}
+      ],
+      "handoff": "Read AGENTS.md and the assigned issue. Work on a topic branch, run tests, and publish a draft PR."
+    }
+  ]
+}
+~~~
+
+- One to twelve sessions; the first repository is the session working directory. Each checkout is a sibling under its own managed assignment directory. Only the live-qualified `ai-rooted` Claude host is supported; grants are shared-UID, not isolation. Do not launch confidential/untrusted workloads alongside public work on that account.
+- Each job has a unique ID, lease of 1–12 whole hours (or the lesser configured limit), description and handoff. Each repository has an explicit branch and capability profiles: `read`, `develop` (contents and pull requests), `issues`, or `workflows` (only when necessary). The launcher does not broaden standing GitHub policy. For public repositories without an explicit `sha`, the preview resolves the branch head without operator credentials. Supply a reviewed 40-character commit SHA explicitly for private repositories; the checkout must match it and the named branch. No secrets belong in the manifest.
+- Preview the entire wave with `python3 scripts/omnigent_cli_smoke.py --manifest ~/wave.json`. Resolve any missing standing repository eligibility separately. Confirm the public work and existing sessions are compatible; check the maintenance hold with the operator. Then use `python3 scripts/omnigent_cli_smoke.py --manifest ~/wave.json --apply`. This regenerates the plan and pins the exact revisions shown for the interactive `LAUNCH <wave_id>` confirmation.
+- Each job is dispatched serially (the workers then run concurrently): exclusive workspace creation, pending broker grant, checkouts, native session creation and binding, exact checkout and scope checks, managed Claude readiness, read checks per repository and dry-run push for contents-write repositories, and one prompt. A dry-run push does not establish that branch rules permit publication. Browser approval remains UNVERIFIED; all other required checks must pass. Leases expire automatically; this does not stop the Claude process or delete its work.
+- A mode-0600 operator receipt in `~/.local/state/rootedops/omnigent-cli/<wave_id>.json` records the plan and each job's stage/session before effects. Keep it private (it contains handoffs). The same wave ID cannot be applied twice. On failure, later jobs are not started, the current incomplete grant is targeted for revocation, and prior dispatched jobs are untouched. Inspect broker state, the receipt and Omnigent for uncertain operations; do not delete the receipt and rerun, or automatically resend a prompt. For genuinely unstarted jobs, prepare a new wave ID after reconciliation. No automatic resume, cleanup, maintenance release, production deployment or permission widening.
+- A fresh one-hour operator access token may be necessary before applying the wave; the worker's independent repository lease can outlast that token. Live write-capable, multi-repository batch acceptance is separate from the successful read-only smoke; start with a supervised small batch and inspect the sessions.
 
 ## Troubleshooting
 

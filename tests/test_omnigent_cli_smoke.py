@@ -1,4 +1,6 @@
 import importlib.util
+import copy
+import json
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -94,4 +96,93 @@ class Test(unittest.TestCase):
             save.assert_not_called()
     def test_readiness(self):
         m.verify_report(report(),True);m.verify_report(report(True),False)
+
+
+class BatchTest(unittest.TestCase):
+    def sample(self):
+        return {"version":1,"wave_id":"wave01","sessions":[
+            {"id":f"job{i}","worker":"ai-rooted","lease_hours":12,"description":f"Job {i}",
+             "repositories":[{"name":m.REPO,"branch":"main","profiles":["develop","issues"]},
+                             {"name":"RayzorDuff/MushroomProcess","branch":"main","profiles":["read"],"sha":"b"*40}],
+             "handoff":"Do work on a topic branch."} for i in range(3)]}
+    def load(self, manifest):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"input.json"
+            p.write_text(json.dumps(manifest))
+            return m.manifest_load(p,12)
+    def plan(self):
+        data=self.load(self.sample())
+        def broker(*args):
+            return {"preview":True,"action":"create","account":m.ACCOUNT,
+                    "repositories":{m.REPO:["contents","issues","pulls","read"],"RayzorDuff/MushroomProcess":["read"]}}
+        inv={"repositories":{m.REPO:{"accounts":[m.ACCOUNT],"capabilities":["contents","issues","pulls","read"]},
+             "RayzorDuff/MushroomProcess":{"accounts":[m.ACCOUNT],"capabilities":["read"]}}}
+        with patch.object(m,"resolve_public_head",return_value="a"*40),patch.object(m,"broker",side_effect=broker):
+            return m.plan_batch(data,inv,"/home/ai-rooted","host","agent")
+    def test_manifest_validation(self):
+        self.assertEqual(self.load(self.sample())["wave_id"],"wave01")
+        for key,value in [("worker","ai-dank"),("lease_hours",13),("lease_hours",True),("id","../escape"),("handoff","")]:
+            bad=self.sample();bad["sessions"][0][key]=value
+            with self.subTest(key=key,value=value),self.assertRaises(m.Stop): self.load(bad)
+        bad=self.sample();bad["sessions"][1]["id"]="job0"
+        with self.assertRaises(m.Stop): self.load(bad)
+        bad=self.sample();bad["sessions"][0]["repositories"][0]["name"]="RayzorDuff/.."
+        with self.assertRaises(m.Stop): self.load(bad)
+    def test_missing_eligibility_refuses_entire_wave(self):
+        with patch.object(m,"resolve_public_head") as resolve,patch.object(m,"broker") as broker,contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(m.Stop): m.plan_batch(self.sample(),{},"/home/ai-rooted","host","agent")
+            resolve.assert_not_called();broker.assert_not_called()
+    def test_plan_pins_and_expands(self):
+        plan=self.plan();job=plan["sessions"][0]
+        self.assertEqual(job["assignment"],"cli-wave01-job0")
+        self.assertEqual(job["repositories"][0]["sha"],"a"*40)
+        self.assertEqual(job["repositories"][1]["sha"],"b"*40)
+        self.assertEqual(job["repositories"][0]["capabilities"],["contents","issues","pulls","read"])
+        self.assertEqual(job["repositories"][1]["capabilities"],["read"])
+    def test_receipt_exclusive_and_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"state"/"wave.json"
+            m.save_receipt(p,{"stage":"planned"},initial=True)
+            self.assertEqual(p.stat().st_mode & 0o777,0o600)
+            with self.assertRaises(FileExistsError): m.save_receipt(p,{},initial=True)
+            m.save_receipt(p,{"stage":"dispatched"})
+            self.assertEqual(json.loads(p.read_text())["stage"],"dispatched")
+    def test_batch_dispatch_and_stop_on_failed_second(self):
+        for failed in (False,True):
+            with self.subTest(failed=failed),tempfile.TemporaryDirectory() as d:
+                plan=self.plan();path=pathlib.Path(d)/"state"/"wave.json";api=FakeAPI("dummy")
+                calls=[]
+                def broker(*args):
+                    calls.append(args)
+                    if args[0]=="grant" and "--apply" not in args:
+                        return {"preview":True,"action":"create"}
+                    return {}
+                checks=[{},m.Stop("second job failed"),{}] if failed else [{},{},{}]
+                with patch.object(m,"maintenance_check"),patch.object(m,"broker",side_effect=broker),patch.object(m,"worker",side_effect=["","a"*40,"b"*40]*3),patch.object(m,"verify_job",side_effect=checks),contextlib.redirect_stdout(io.StringIO()):
+                    if failed:
+                        with self.assertRaises(m.Stop): m.batch_apply(api,plan,path,"/home/ai-rooted")
+                    else: m.batch_apply(api,plan,path,"/home/ai-rooted")
+                receipt=json.loads(path.read_text())["jobs"]
+                self.assertEqual(receipt["job0"]["stage"],"dispatched")
+                events=[p for p in api.posts if p[0].endswith("/events")]
+                self.assertEqual(len(events),1 if failed else 3)
+                self.assertIn("Do work on a topic branch.",events[0][1]["data"]["content"][0]["text"])
+                if failed:
+                    self.assertEqual(receipt["job1"]["stage"],"blocked")
+                    self.assertEqual(receipt["job2"]["stage"],"planned")
+                    self.assertEqual([c for c in calls if c[0]=="revoke"],[("revoke","cli-wave01-job1")])
+                else:
+                    self.assertTrue(all(v["stage"]=="dispatched" for v in receipt.values()))
+    def test_ambiguous_send_not_repeated(self):
+        plan=self.plan();api=FakeAPI("dummy")
+        def post(path,data):
+            if path.endswith("/events"): raise m.Stop("lost response")
+            return {"id":"testsession"}
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"wave.json"
+            with patch.object(api,"post",side_effect=post) as send,patch.object(m,"maintenance_check"),patch.object(m,"broker",return_value={"preview":True,"action":"create"}),patch.object(m,"worker",side_effect=["","a"*40,"b"*40]),patch.object(m,"verify_job",return_value={}),contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(m.Stop): m.batch_apply(api,plan,p,"/home/ai-rooted")
+                self.assertEqual(send.call_count,2)
+                self.assertEqual(json.loads(p.read_text())["jobs"]["job0"]["stage"],"dispatch_uncertain")
+
 if __name__=="__main__": unittest.main()
