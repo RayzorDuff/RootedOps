@@ -134,6 +134,10 @@ class ProjectWorkflows(unittest.TestCase):
         self.assertEqual(self.n8n.log, [("publish", WID), ("restart",)])
         self.assertFalse((self.root / "state/republish.json").exists())
 
+    def test_installed_workflows_without_metadata_have_no_digest(self):
+        self.assertIsNone(base.installed_digest({"id": WID, "meta": None}))
+        self.assertIsNone(base.installed_digest(None))
+
     def test_restart_requirement_follows_the_n8n_version(self):
         client = base.N8n("n8n")
         self.assertEqual([client.publication_needs_restart(v) for v in ("1.90.0", "2.16.1", "3.7.9")],

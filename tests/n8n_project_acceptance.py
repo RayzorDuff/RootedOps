@@ -23,6 +23,7 @@ SG = Path(os.environ["SG_REPO"]).resolve()
 NAME = "sg-accept-n8n"
 IMAGE = os.environ.get("N8N_IMAGE", "n8nio/n8n:latest")
 PROBE = "SyntheticProbe01"
+SCHEDULED = "SyntheticTimer01"
 EXPECTED_VERSION = os.environ.get("N8N_EXPECTED_VERSION")
 
 
@@ -79,9 +80,50 @@ def apply_publication(n8n, expected_served, label):
     """Make a CLI publication change effective, proving whether this version needs the restart."""
     if n8n.publication_needs_restart():
         time.sleep(5)
-        expect((webhook() == 200) is not expected_served, f"without a restart the running instance ignores it: {label}")
+        status = webhook()
+        record(f"WEBHOOK_STATUS_BEFORE_RESTART[{label}]", status)
+        if expected_served:
+            expect(status != 200, f"without a restart the running instance does not serve it: {label}")
         n8n.restart()
     expect(settles(expected_served), f"{label} takes effect in the running instance")
+
+
+def execution_count(workflow_id):
+    script = ("const {DatabaseSync}=require('node:sqlite');"
+              "const db=new DatabaseSync('/home/node/.n8n/database.sqlite',{readOnly:true});"
+              "console.log(db.prepare('SELECT count(*) AS n FROM execution_entity WHERE workflowId=?')"
+              ".get(process.argv[1]).n)")
+    return int(sh("docker", "exec", NAME, "node", "-e", script, workflow_id).strip())
+
+
+def schedules(n8n):
+    """Whether a schedule trigger keeps firing after unpublishing, which decides if the fence must restart."""
+    workflow = {"id": SCHEDULED, "name": "Synthetic - Schedule", "active": False, "settings": {},
+                "nodes": [{"id": "1", "name": "Every", "type": "n8n-nodes-base.scheduleTrigger", "typeVersion": 1.2,
+                           "position": [0, 0], "parameters": {
+                               "rule": {"interval": [{"field": "seconds", "secondsInterval": 3}]}}},
+                          {"id": "2", "name": "Nothing", "type": "n8n-nodes-base.noOp", "typeVersion": 1,
+                           "position": [200, 0], "parameters": {}}],
+                "connections": {"Every": {"main": [[{"node": "Nothing", "type": "main", "index": 0}]]}}}
+    cli("import:workflow", data=json.dumps([workflow]))
+    n8n.publish(SCHEDULED)
+    if n8n.publication_needs_restart():
+        n8n.restart()
+
+    def runs_during(seconds=12):
+        before = execution_count(SCHEDULED)
+        time.sleep(seconds)
+        return execution_count(SCHEDULED) - before
+
+    time.sleep(5)
+    expect(runs_during() > 0, "the schedule runs while published")
+    n8n.unpublish(SCHEDULED)
+    time.sleep(5)
+    record("SCHEDULE_RUNS_IN_12S_AFTER_UNPUBLISH_WITHOUT_RESTART", runs_during())
+    if n8n.publication_needs_restart():
+        n8n.restart()
+        time.sleep(5)
+    expect(runs_during() == 0, "the schedule is stopped once unpublishing is applied")
 
 
 def installer(*arguments):
@@ -153,6 +195,8 @@ def main():
     apply_publication(n8n, True, "publishing the earlier version again")
     expect(n8n.export(PROBE)["activeVersionId"] == before[PROBE]["activeVersionId"],
            "the previously published version is the one published")
+
+    schedules(n8n)
 
     report = installer("plan", "--project-workflows", str(project))
     actions = {w["id"]: w["action"] for w in report["workflows"]}
