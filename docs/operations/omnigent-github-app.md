@@ -197,6 +197,7 @@ After reviewing the preview, repeat the same command with `--apply`. The broker 
 Check the returned assignment and `rootedops-github list`. For an existing session that was launched without managed routing, check from inside the actual worker session using explicit managed routing (do not export personal tokens):
 
 ```bash
+ROOTEDOPS_GH_MANAGED=1 rootedops-workspace check   # DEGRADED here: the session was not launched as managed
 ROOTEDOPS_GH_MANAGED=1 rootedops-workspace status
 ROOTEDOPS_GH_MANAGED=1 gh api repos/RayzorDuff/RootedOps --jq .full_name
 ROOTEDOPS_GH_MANAGED=1 gh api repos/RayzorDuff/MushroomProcess --jq .full_name

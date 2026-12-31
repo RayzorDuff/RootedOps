@@ -104,11 +104,48 @@ Rollback restores the broker files and configuration saved before that deploymen
 
 ## Use
 
-The plan lists the account, workspace, expiry, each repository's permissions and starting commit. If a step fails, **Retry** (completed steps are not repeated and the task is never sent twice) or **Revoke access**. The task is not sent before the checks pass. Before the task is sent the session is checked for the right account and assignment, a standalone checkout at the approved commit, the managed credential helper, fetch, `gh` and, where the plan allows writing, a **dry-run push** that authenticates the push path and writes nothing. Commits use the Git identity already configured for the account; with none, the clone records the account name and a GitHub noreply address.
+The plan lists the account, workspace, expiry, each repository's permissions and starting commit. If a step fails, **Retry** (completed steps are not repeated and the task is never sent twice) or **Revoke access**. The task is not sent before the checks pass. The agent process may not exist until then, so the page checks it after sending the task and says if it could not verify it, or if it started without the connector restrictions. Before the task is sent the session is checked for the right account and assignment, a standalone checkout at the approved commit, the managed credential helper, fetch, `gh` and, where the plan allows writing, a **dry-run push** that authenticates the push path and writes nothing. Commits use the Git identity already configured for the account; with none, the clone records the account name and a GitHub noreply address.
 
 A clone left half-finished is never overwritten: revoke and start again. Keep the tab open until "Ready"; a closed tab leaves an assignment that expires by itself. **Renew** needs another approval, keeps the repositories, permissions, workspace and session, and is offered in the tab that started the worker. Expired assignments are not revived.
 
 A maintenance `ai_worker_orchestration.py hold` (including the one `deploy` takes) also holds new launches and renewals until `resume-work`; its output says `launch_page: updated`, or why not. Running sessions are not touched.
+
+## Check a worker session
+
+In the checkout, in any managed session, including one started by hand, run `rootedops-workspace check`.
+
+Each line is `OK` (verified), `UNKNOWN` (could not be verified), `FAIL`, `WARN` or `NOTE`, and the last line is the verdict:
+
+| Verdict (exit) | Meaning |
+| --- | --- |
+| `READY` (0) | Verified: managed environment, current launcher, connector settings in the shell and in this session's running Claude process, active assignment bound to this session, approved checkouts, commit identity, broker-issued Git credential, fetch and `gh` read |
+| `UNVERIFIED` (4) | Nothing failed, but something could not be established, such as an assignment opened by hand, no agent process found, or a harness other than Claude |
+| `DEGRADED` (3) | A condition is missing. Do not treat the session as managed |
+
+It never checks the live connector list (run `/mcp`), other MCP servers, plugin skills or write access. It is a report from inside the session, not a security boundary: anything under the same Linux account can change what it reads. It prints no credentials.
+
+## Recover by hand
+
+Use this only when the page cannot launch. It gives less than the page does: there is no identity-provider approval or approved starting commit, and nothing withholds the task until the checks pass. Its verdict is at best `UNVERIFIED`, never `READY`.
+
+1. As the operator, [grant an assignment](omnigent-github-app.md#assignments-by-hand) with `--pending-session` and `--task`, on a new folder under the worker's `omnigent-workspaces/managed/`.
+2. As that worker, prepare the checkout in that folder, then `rootedops-workspace setup . OWNER/NAME`.
+3. Start an Omnigent session on that folder, then repeat the grant with `--session-id` and `--apply`.
+4. In the session, run `rootedops-workspace check` before giving it work. Do not give work to a `DEGRADED` session. For `UNVERIFIED`, read each `UNKNOWN` line and decide.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| "could not be exchanged: … HTTP 403 without an OAuth answer" | Something in front of the provider refused the server. Check the edge's security events for the server's address. |
+| "… invalid_client" | Client ID wrong, provider not **Public**, or redirect URI differs from `redirect_uri`. |
+| "… invalid_grant" on a real approval | The code expired or was used twice: preview and approve again. If it repeats, check the server's clock. |
+| "host service runs an older launcher" | Restart `omnigent-host` for that account when idle, then start another launch. |
+| The page is not served (HTTP 200, different page) | Run `bash scripts/omnigent_rollout.sh verify`; it reports mounted files the server cannot read. |
+
+`rootedops-github check-approval` sends a deliberately invalid code to the token endpoint at any time and expects `invalid_grant`. A pass shows the endpoint is reachable from this host as AgentWorks and refuses that code. It does **not** show that authorization works: sign-in, consent, the signing key, claims and the approver are not exercised, and Authentik also answers `invalid_grant` when the authorization-code grant is not enabled. Only a real launch shows it.
+
+Change an edge rule only if the versioned request itself is refused, and review it first: allow `POST` to the provider's `/application/o/token/` from the server's public address only, skipping only the single rule that the security event names. That rule lets this address reach the token endpoint unfiltered by it; authentication, PKCE and TLS are unchanged. Verify with `check-approval`; roll back by disabling the rule.
 
 ## External connectors
 

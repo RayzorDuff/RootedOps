@@ -10,12 +10,14 @@ then drives ``agentworks_deploy.py`` exactly as an operator would. It contacts n
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import http.server
 import json
 import os
 from pathlib import Path
 import pwd
+import secrets
 import shutil
 import signal
 import socket
@@ -25,6 +27,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,7 +113,10 @@ def certificate(directory, name):
 
 def serve_tls(address, directory, handler):
     import ssl
-    server = http.server.ThreadingHTTPServer((address, 443), handler)
+    try:
+        server = http.server.ThreadingHTTPServer((address, 443), handler)
+    except OSError as exc:  # name what holds the port, so that a runner image change is not a guess
+        raise RuntimeError(f"cannot listen on {address}:443: {exc}\n{run('ss', '-ltnp', check=False).stdout}") from None
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
     server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -200,6 +206,176 @@ class ControlPlane:
         run("sh", "-c", "docker rm -f omnigent omnigent-postgres; docker volume prune -af", check=False)
 
 
+class FakeIdentityProvider:
+    """The approval provider's token endpoint, over TLS under a name pointed at this disposable host.
+
+    Like an edge filter it refuses the unnamed library default. It signs only codes this run issued.
+    """
+
+    HOST, ADDRESS = "id.acceptance.test", "127.77.0.2"
+
+    def __init__(self):
+        write_launch_settings()  # makes the signing key and the public key the broker trusts
+        LAUNCH_SETTINGS.unlink()
+        base = certificate(Path("/root/fake-identity"), self.HOST)
+        trust(base, self.HOST, self.ADDRESS, "agentworks-identity")
+        self.codes = codes = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode()))
+                if self.headers["User-Agent"].startswith("Python-urllib"):
+                    status, data = 403, b"<html>blocked</html>"
+                else:
+                    asked = codes.pop(form.get("code"), None)
+                    challenge = b64(hashlib.sha256(form.get("code_verifier", "").encode()).digest())
+                    if asked and challenge == asked["code_challenge"] and form["redirect_uri"] == asked["redirect_uri"]:
+                        status, data = 200, json.dumps({"id_token": signed(asked["nonce"])}).encode()
+                    else:
+                        status, data = 400, b'{"error": "invalid_grant"}'
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = serve_tls(self.ADDRESS, base, Handler)
+
+    def consent(self, pending):
+        """The operator approving exactly what the broker asked for."""
+        asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(pending["authorize_url"]).query))
+        code = secrets.token_hex(8)
+        self.codes[code] = asked
+        return launch("approve", state=asked["state"], code=code)
+
+
+def b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def signed(nonce):
+    now = int(time.time())
+    claims = {"iss": "https://id.acceptance.test/o/approval/", "aud": "approval", "iat": now, "exp": now + 300,
+              "auth_time": now - 5, "nonce": nonce, "sub": "acceptance-operator"}
+    body = f"{b64(json.dumps({'alg': 'RS256'}).encode())}.{b64(json.dumps(claims).encode())}"
+    signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", "/root/approval.key"], input=body.encode(),
+                               capture_output=True, check=True).stdout
+    return f"{body}.{b64(signature)}"
+
+
+def trust(directory, name, address, label):
+    shutil.copy(directory / "ca.pem", f"/usr/local/share/ca-certificates/{label}.crt")
+    run("update-ca-certificates")
+    with open("/etc/hosts", "a") as hosts:
+        hosts.write(f"{address} {name}\n")
+
+
+def launch(op, **args):
+    """What the launch page sends to the broker's launcher socket."""
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(120)
+        conn.connect(LAUNCH_SOCKET)
+        conn.sendall(json.dumps({"op": "launch-" + op, "args": args}).encode() + b"\n")
+        reply = json.loads(conn.makefile("rb").readline())
+    if not reply.get("ok"):
+        raise RuntimeError(f"launch-{op}: {reply.get('error')}")
+    return reply["result"]
+
+
+class FakeGit:
+    """github.com on this disposable host: two real repositories behind the broker's live tokens."""
+
+    def __init__(self, github, fixtures):
+        self.root = Path("/srv/agentworks-github")
+        self.heads = {}
+        seed = Path("/root/seed")
+        run("git", "init", "-q", "-b", "main", str(seed))
+        (seed / "README.md").write_text("synthetic\n")
+        run("git", "-C", str(seed), "add", "-A")
+        run("git", "-C", str(seed), "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "seed")
+        for name in github.repos:
+            bare = self.root / f"{name}.git"
+            run("git", "clone", "-q", "--bare", str(seed), str(bare))
+            run("git", "-C", str(bare), "config", "http.receivepack", "true")
+            self.heads[name] = run("git", "-C", str(bare), "rev-parse", "HEAD").stdout.strip()
+        base = certificate(Path("/root/fake-git"), "github.com")
+        trust(base, "github.com", "127.77.0.3", "agentworks-git-host")
+        self.server = serve_tls("127.77.0.3", base, fixtures.GitHandler)
+        self.server.github, self.server.root = github, str(self.root)
+
+
+def worker_launches(expect, deploy, sha, home, git_host, identity, sessions):
+    """A browser launch's steps on each real worker account, through the installed launcher (#212, #380)."""
+    one, two = list(git_host.heads)[:2]
+    hosts = {account: sessions.host(account) for account in home if account != OPERATOR}
+    write_launch_settings(hosts={host: account for account, host in hosts.items()})
+    code, out = deploy(sha)
+    expect("the token endpoint is tested before the launch page is accepted",
+           code == 0 and out["checks"].get("token_endpoint_refuses_invalid_code"), out)
+    code, out = deploy(sha)
+    expect("hosts running the installed launcher need no restart", code == 0 and out["restart_when_idle"] == [], out)
+
+    for account, host in hosts.items():
+        access = ["read"] if account == "ai-edanks" else ["develop"]
+        wanted = {"host_id": host, "repositories": {one: access}, "primary": one}
+        pending = launch("plan", **wanted)
+        if pending["plan"]["action"] == "authorize":
+            identity.consent(pending)
+            pending = launch("plan", **wanted)
+        plan = pending["plan"]
+        approved = identity.consent(pending)
+        path = plan["repositories"][one]["path"]
+        sessions.api.call("POST", f"/hosts/{host}/directories", {"path": plan["workspace"]})
+        request = {"url": f"https://github.com/{one}.git", "branch": "main", "path": path}
+        sessions.api.call("POST", f"/hosts/{host}/repositories/clone", request)
+        sessions.api.call("POST", f"/hosts/{host}/repositories/clone", request)  # a retry changes nothing
+        session = fake.start_session(sessions.api, host, path)
+        launch("bind", id=plan["launch_id"], bind_token=approved["bind_token"], session_id=session)
+
+        def shell(command):
+            def attempt():
+                return sessions.api.call("POST", f"/sessions/{session}/resources/environments/default/shell",
+                                         {"command": command, "timeout": 90})
+            return fake.wait(attempt) or {"exit_code": None, "stdout": "", "stderr": "no runner"}
+
+        shell("true")
+        report = shell(f"cd {path} && rootedops-workspace check")
+        unknown = [line for line in report["stdout"].splitlines() if line.startswith("UNKNOWN")]
+        expect(f"{account}: before an agent process exists, only that is unverified", report["exit_code"] == 4
+               and "\nFAIL" not in report["stdout"] and len(unknown) == 1
+               and unknown[0].startswith("UNKNOWN harness process"), report)
+        # A stand-in named claude that inherits the session's environment, as the real harness does.
+        report = shell(f"cd {path} && {{ (exec -a claude sleep 60) >/dev/null 2>&1 & pid=$!; sleep 1; "
+                       "rootedops-workspace check; code=$?; kill $pid; exit $code; }")
+        expect(f"{account}: the session is ready once its agent process is verified", report["exit_code"] == 0
+               and report["stdout"].strip().endswith("READY"), report)
+        # Omnigent probes Git's untracked cache in the background when a session starts (mtime-test-*, index.lock).
+        fake.wait(lambda: shell(f'cd {path} && test -z "$(git status --porcelain)" && test ! -e .git/index.lock')
+                  ["exit_code"] == 0, 60)
+        state = shell(f"cd {path} && id -un && git rev-parse HEAD && git status --porcelain && "
+                      "git config --local user.email")["stdout"].split()
+        # An identity the account already configured (an earlier phase does for two of them) is kept.
+        email = as_user(account, "git", "config", "--global", "--get", "user.email", check=False).stdout.strip()
+        expect(f"{account}: own account, exact clean commit and its own commit identity", state == [
+            account, git_host.heads[one], email or f"{account}@users.noreply.github.com"], state)
+        wrote = shell(f"cd {path} && git commit -q --allow-empty -m synthetic && "
+                      f"git push -q origin HEAD:refs/heads/acceptance-{account}")
+        expect(f"{account}: writes are {'refused' if access == ['read'] else 'accepted'} as approved",
+               (wrote["exit_code"] != 0) == (access == ["read"]), wrote)
+        outside = shell(f"cd {path} && git ls-remote https://github.com/{two}.git")
+        expect(f"{account}: a repository outside the plan is refused", outside["exit_code"] != 0, outside)
+        launch("revoke", id=plan["launch_id"], bind_token=approved["bind_token"])
+        after = shell(f"cd {path} && git fetch origin")
+        expect(f"{account}: revocation stops access and keeps the work", after["exit_code"] != 0
+               and as_user(account, "test", "-d", path + "/.git", check=False).returncode == 0, after)
+
+    code, out = deploy(None, command="rollback")
+    expect("the launch page is rolled back again", code == 0 and launch_options() is None, out)
+    LAUNCH_SETTINGS.unlink()
+
+
 def launch_deployment(expect, deploy, sha, home, repository, held, journal, sessions=None):
     """Enabling the launch page, interrupted, failed and rolled back: nothing in use is lost (#368)."""
     workspace = home["ai-rooted"] / "kept-assignment"
@@ -278,9 +454,13 @@ def launch_control_plane(expect, deploy, sha, plane, held):
            and not held() and not served(), out)
 
     rollout.write_text(json.dumps(listed))
+    as_user(OPERATOR, "chmod", "-R", "go-rwx", str(plane.checkout / "docker/omnigent"))  # as under umask 077
     code, out = deploy(sha, fault="ready")
     expect("a failure after the launch page is up is reported", code != 0 and held() and served() and preserved(),
            out)
+    gate = plane.checkout / "docker/omnigent/enforcement/rootedops_launch.py"
+    expect("mounted source from a private checkout was made readable, and only read", gate.stat().st_mode & 0o777
+           == 0o644, oct(gate.stat().st_mode))
     rollout.write_text(without)
     code, out = deploy(None, command="rollback")
     expect("removing the override and rolling back restores the server and configuration", code == 0
@@ -378,7 +558,19 @@ class FakeGitHubHost:
                                                       ROOT / "tests/test_omnigent_github_broker.py")
         fixtures = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fixtures)
-        self.github, self.repository = fixtures.FakeGitHub(), fixtures.ONE
+        self.heads = heads = {}
+
+        class Repositories(fixtures.FakeGitHub):
+            def __call__(self, path, token, method="GET", payload=None):
+                name = "/".join(path.split("?")[0].split("/")[2:4])
+                if method == "GET" and path.startswith("/repos/") and name in heads:
+                    if "/commits/" in path:
+                        return {"sha": heads[name]}
+                    return {"full_name": name, "default_branch": "main"}
+                return super().__call__(path, token, method, payload)
+
+        self.fixtures = fixtures
+        self.github, self.repository = Repositories(), fixtures.ONE
         base = certificate(Path("/root/fake-github"), "api.github.com")
         shutil.copy(base / "ca.pem", "/usr/local/share/ca-certificates/agentworks-acceptance.crt")
         run("update-ca-certificates")
@@ -436,6 +628,8 @@ class Sessions:
         self.log = self.base / "model.log"
         self.processes, self.connected = [], {}
         agent = fake.write_agent(self.base / "agents")
+        with open(agent / "config.yaml", "a") as spec:  # the shell route needs an OS environment, as native agents have
+            spec.write("os_env:\n  type: caller_process\n  cwd: .\n  sandbox:\n    type: none\n")
         env = {"PATH": f"{self.omnigent.parent}:/usr/bin:/bin", "HOME": str(self.base / "home"),
                "OMNIGENT_DATA_DIR": str(self.base / "data"), "OMNIGENT_CONFIG_HOME": str(self.base / "config"),
                "OMNIGENT_BUILTIN_AGENT_DIRS": str(agent)}
@@ -731,9 +925,14 @@ def main(argv=None):
                 as_user(worker, "test", "-r", str(p), check=False).returncode != 0
                 for p in (Path("/var/lib/rootedops-github-broker"), store, key)))
         app_permissions(expect, deploy, second, github)
+        identity = FakeIdentityProvider()
         sessions = Sessions(args.omnigent, home) if args.omnigent else None
         try:
             reassignment(expect, home, sessions)
+            if sessions:
+                git_host = FakeGit(github.github, github.fixtures)
+                github.heads.update(git_host.heads)
+                worker_launches(expect, deploy, second, home, git_host, identity, sessions)
             launch_deployment(expect, deploy, second, home, github.repository, held, journal, sessions)
         finally:
             if sessions:

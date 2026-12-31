@@ -63,7 +63,8 @@ MAX_HOURS = 72
 RENEW_MARGIN = 600          # hand out only tokens with more than ten minutes left
 ADMIN_OPS = ("authorize-repo", "withdraw-repo", "deauthorize-repo", "assign", "grant", "bind", "suspend", "resume",
              "revoke", "list",
-             "leases", "health", "export-policy", "import-policy", "audit", "hold-launches", "resume-launches")
+             "leases", "health", "export-policy", "import-policy", "audit", "hold-launches", "resume-launches",
+             "check-approval")
 WORKER_OPS = ("credential", "erase", "context")
 
 SCHEMA = """
@@ -575,6 +576,9 @@ class Broker:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('launch_hold', ?)", (reason,))
             self.audit("launches_held", operator_uid=self.actor, reason=reason)
             return {"held": reason}
+        if op == "check-approval":
+            require(self.launcher, "No launch page is configured")
+            return launching.probe(self.launcher.config, self.launcher.post)
         if op == "resume-launches":
             self.db.execute("DELETE FROM meta WHERE key='launch_hold'")
             self.audit("launches_resumed", operator_uid=self.actor)
@@ -796,6 +800,7 @@ def build_parser():
     sub.add_parser("hold-launches", help="refuse new browser launches and renewals").add_argument("--reason",
                                                                                               default="maintenance")
     sub.add_parser("resume-launches")
+    sub.add_parser("check-approval", help="test that the token endpoint is reachable and refuses an invalid code; not a live approval")
     return p
 
 
