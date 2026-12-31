@@ -12,6 +12,8 @@ Every entry that needs an operator action says so.
 
 ## [Unreleased]
 
+- AgentWorks: add a supervised operator CLI launch smoke test for a fresh read-only session, including browser-consented device-token renewal, session binding, readiness checks and targeted failure cleanup. Live acceptance remains pending.
+
 ## [0.1.2] - not yet released
 
 Corrects what the first production use of 0.1.1 found (#379, #380). Not tagged or deployed. See [release notes](releases/0.1.2.md). Operator action after deploying: restart each listed worker host when it is idle.

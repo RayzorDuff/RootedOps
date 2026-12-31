@@ -133,6 +133,46 @@ Use this only when the page cannot launch. It gives less than the page does: the
 3. Start an Omnigent session on that folder, then repeat the grant with `--session-id` and `--apply`.
 4. In the session, run `rootedops-workspace check` before giving it work. Do not give work to a `DEGRADED` session. For `UNVERIFIED`, read each `UNKNOWN` line and decide.
 
+## Operator CLI smoke test (Omnigent 0.24.0)
+
+Use the supervised [CLI smoke launcher](../../scripts/omnigent_cli_smoke.py) from the authorized Linode operator's account, not from a worker, to qualify only one fresh, read-only RootedOps session on the configured `ai-rooted` host. This is an explicitly limited manual-grant diagnostic, not the browser's Authentik-approved launch or an unattended batch dispatcher; its readiness verdict remains UNVERIFIED for the absent browser launch receipt. Do not proceed with unexpected unknowns or degraded readiness. Confirm there is no maintenance hold before applying; the manual broker grant does not enforce the browser launch hold. Sessions share the Linux UID, not a security boundary.
+
+From the checked-out reviewed revision:
+
+```bash
+sudo -v
+python3 scripts/omnigent_cli_smoke.py
+```
+
+The default is a broker grant preview and authenticated read-only discovery. On HTTP 401, the operator access token may be expired, revoked, or otherwise rejected by the server. The pinned device grant issues short-lived (one-hour) access tokens. A nonempty mode-0600 file alone is not proof of validity. If the deployment already has the device grant enabled, obtain a fresh token by explicitly initiating browser consent:
+
+```bash
+python3 scripts/omnigent_cli_smoke.py --authorize
+```
+
+Enter the configured device client secret at the hidden prompt, locally, never in a chat or on the command line. Alternatively, on the existing production operator host only, pipe the secret from the running Omnigent container directly to the launcher (no secret in arguments or terminal output):
+
+```bash
+(
+  set -o pipefail
+  sudo docker exec omnigent python -c 'import os,sys; sys.stdout.write(os.environ["OMNIGENT_DEVICE_CLIENT_SECRET"])' |
+    python3 scripts/omnigent_cli_smoke.py --authorize --client-secret-stdin
+)
+```
+
+Open the exact verification URL displayed by the launcher in your own browser and approve the matching client and code. It verifies the new token against `/v1/hosts` before atomically saving it to the operator-owned mode-0600 token file. It does not retain the refresh token, read internal Omnigent credential stores, change provider credentials, or resume/replace existing sessions. If consent is refused or the endpoint is unavailable, stop; do not disable authentication or restart services merely to run this smoke test.
+
+Repeat preview, then explicitly apply:
+
+```bash
+python3 scripts/omnigent_cli_smoke.py
+python3 scripts/omnigent_cli_smoke.py --apply
+```
+
+Review and confirm LAUNCH, SESSION and SEND individually. This creates only a one-hour read grant, independent checkout, bound session, and one no-tool Claude smoke prompt. Inspect the reply and printed lease metadata, then revoke the exact assignment using the command printed by the script. It does not automatically delete sessions or workspaces. A lost write response is not retried; on failure inspect the preserved state and verify revocation. Do not interpret the test as production development authorization or complete isolation.
+
+Run focused mock tests with `python3 -m unittest discover -s tests -p 'test_omnigent_cli_smoke.py' -v`. Actual operator consent, native session creation and process verification require the supervised live smoke test.
+
 ## Troubleshooting
 
 | What you see | What to do |

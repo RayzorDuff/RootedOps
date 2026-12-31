@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- AgentWorks: add a supervised operator CLI launch smoke test for a fresh read-only session, including browser-consented device-token renewal, session binding, readiness checks and targeted failure cleanup. Live acceptance remains pending.
+
 - Payroll and commerce acceptance no longer depend on the date they run (historical fixtures are dated in their own period, both sides of New Year are tested with a controlled clock, and fiscal years cover UTC and site dates). Adds a read-only Fiscal Year readiness check. No application behavior changes.
 - AgentWorks 0.1.2 (development increment toward 0.2.0): fix the launch approval exchange diagnostics and client identification, private-checkout mounts, stale worker hosts and missing commit identity, and add one worker readiness check (#379, #380). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - Payroll configuration and history (RootedOps #359): the Colorado UI employer account is kept only on the Company; the 2026 Company tax fields are labelled and read only; statewide FAMLI rates fill from the year's rules; a new year starts from the previous year's elections; December slips with no wages no longer block January; and payment dates of earlier slips can be previewed and recorded from their submitted payment vouchers, without changing any voucher or amount. Deploying needs a migration; see [payroll tax rules](docs/operations/payroll-tax-rules.md). Not deployed.
