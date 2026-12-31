@@ -17,7 +17,7 @@ RootedOps refuses to calculate when anything needed for the payment date is miss
 
 ## Before the first 2027 payroll
 
-Do this after [deploying the app](erpnext-deployment.md) and before preparing any payroll paid in 2027. Repeat steps 2 to 6 for **each** employer, Dank Mushrooms, LLC and the household employer.
+Do this after [deploying the app](erpnext-deployment.md) and before preparing any payroll paid in 2027. Repeat steps 2 to 6 for **each** employer; settings are never shared between employers.
 
 1. Confirm that a **Fiscal Year** covers 2027.
 2. **Record when December 2026 slips were paid.** Use the bank or payment record, not the period end. Without this, later payroll for that employee is refused. The first command only previews; nothing else on the slip or its vouchers changes.
@@ -34,19 +34,20 @@ Do this after [deploying the app](erpnext-deployment.md) and before preparing an
 3. **Add the 2027 employer setting** (search for *RootedOps Employer Tax Setting*). Effective 2027-01-01 to 2027-12-31.
    - FAMLI: participating or not; size; employee rate 0.43 %; employer rate 0.43 %, or 0 with fewer than 10 employees.
    - UI: liable or not; account; the total rate and its components from that employer's **2027 rate notice**. Do not carry the 2026 rate forward.
-   - Confirm the 2027 UI wage base against a CDLE publication and tick the box. The shipped value, $32,100, has not been checked against CDLE.
+   - The 2027 UI wage base is $32,100 ($30,600 for 2026). It comes from [Paychex](https://www.paychex.com/state-resources/colorado) and [HUB](https://hubiq.com/resources/regulatory-watch/colorado/unemployment-chargeable-wage-limit-2027); **confirmation against a CDLE publication is outstanding**. Readiness warns until the box on the setting is ticked.
    - Name who verified it, when, and which notices.
-   The 2027 notices for both employers give the same computed rate (non-construction, CHRT), effective January 1, 2027. Enter it separately for each:
 
-   | Component | Field | % |
+   Take every value from that employer's own notice. Actual rates live only in ERPNext, never in this repository. The fields and a **synthetic** example:
+
+   | Component | Field | Example % |
    |---|---|--:|
-   | Base rate | `ui_base_rate` | 2.8500 |
-   | Employment Support Fund | `ui_employment_support_rate` | 0.0352 |
-   | Benefit Recovery Fund | `ui_benefit_recovery_rate` | 0.0480 |
-   | UI Program Support Fund | `ui_program_support_rate` | 0.1728 |
-   | Workforce Development Fund | `ui_workforce_development_rate` | 0.0640 |
-   | Solvency surcharge | `ui_solvency_surcharge_rate` | not listed (0) |
-   | **Total** | `ui_rate` | **3.1700** |
+   | Base rate | `ui_base_rate` | 2.13 |
+   | Employment Support Fund | `ui_employment_support_rate` | 0.10 |
+   | Benefit Recovery Fund | `ui_benefit_recovery_rate` | 0.05 |
+   | UI Program Support Fund | `ui_program_support_rate` | 0.20 |
+   | Workforce Development Fund | `ui_workforce_development_rate` | 0.15 |
+   | Solvency surcharge | `ui_solvency_surcharge_rate` | 0 when not listed |
+   | **Total** | `ui_rate` | **2.63** |
 
    Components that do not add up to the total are refused. Instead of the form, the record can be previewed and then applied from the host; repeating it changes nothing. Type the account number only on the host, never into Git or an issue:
 
@@ -54,16 +55,16 @@ Do this after [deploying the app](erpnext-deployment.md) and before preparing an
    read -rsp 'UI account: ' ACCOUNT; echo
    VALUES="{'company': 'COMPANY NAME', 'effective_from': '2027-01-01', 'effective_to': '2027-12-31',
      'famli_participation': 'PARTICIPATION', 'ui_status': 'Liable', 'ui_employer_account': '$ACCOUNT',
-     'ui_rate_classification': 'CHRT', 'ui_rate': 3.17, 'ui_base_rate': 2.85,
-     'ui_employment_support_rate': 0.0352, 'ui_benefit_recovery_rate': 0.048,
-     'ui_program_support_rate': 0.1728, 'ui_workforce_development_rate': 0.064,
-     'ui_wage_base_confirmed': 0, 'verified_by': 'NAME', 'verified_on': 'YYYY-MM-DD',
-     'evidence': '2027 CDLE rate notice'}"
+     'ui_rate_classification': 'CLASSIFICATION', 'ui_rate': 2.63, 'ui_base_rate': 2.13,
+     'ui_employment_support_rate': 0.1, 'ui_benefit_recovery_rate': 0.05,
+     'ui_program_support_rate': 0.2, 'ui_workforce_development_rate': 0.15,
+     'verified_by': 'NAME', 'verified_on': 'YYYY-MM-DD',
+     'evidence': 'Rate notice for the year'}"
    run rootedops_payroll.services.tax_context.configure_employer_tax_setting --kwargs "{'values': $VALUES}"
    # check the preview, then repeat with 'apply': 1
    ```
 
-   Replace `PARTICIPATION` with `Participating` or `Not participating`, and add the FAMLI size and rates when participating. `ui_wage_base_confirmed` stays 0, and the record is refused, until the wage base is confirmed.
+   Replace `PARTICIPATION` with `Participating` or `Not participating`, and add the FAMLI size and rates when participating. The numbers shown are synthetic; use the employer's own notice.
 
    After each quarter, compare the premiums before filing; this reads only:
 

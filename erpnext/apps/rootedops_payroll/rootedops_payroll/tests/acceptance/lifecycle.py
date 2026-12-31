@@ -401,17 +401,16 @@ class PaymentYear(PayrollCase):
         self.assertTrue(rows)
         self.assertEqual(summary[2]["value"], 4.21)
 
-    def test_tax10_ui_notice_rate_is_configured_and_reconciled(self):
+    def test_tax10_ui_rate_is_configured_and_reconciled(self):
         firm, _person, entry = self.prepared("2027-01-04")
         values = {
             "company": firm.name, "effective_from": "2027-01-01", "effective_to": "2027-12-31",
-            "ui_status": "Liable", "ui_employer_account": "SYNTHETIC", "ui_rate": 3.17,
-            "ui_base_rate": 2.85, "ui_employment_support_rate": 0.0352, "ui_benefit_recovery_rate": 0.048,
-            "ui_program_support_rate": 0.1728, "ui_workforce_development_rate": 0.064,
-            "ui_wage_base_confirmed": 1,
+            "ui_status": "Liable", "ui_employer_account": "SYNTHETIC", "ui_rate": 2.63,
+            "ui_base_rate": 2.13, "ui_employment_support_rate": 0.1, "ui_benefit_recovery_rate": 0.05,
+            "ui_program_support_rate": 0.2, "ui_workforce_development_rate": 0.15,
         }
         with self.assertRaises(frappe.ValidationError):
-            tax_context.configure_employer_tax_setting(dict(values, ui_rate=3.05), apply=1)
+            tax_context.configure_employer_tax_setting(dict(values, ui_rate=2.5), apply=1)
         preview = tax_context.configure_employer_tax_setting(values)
         self.assertEqual((preview["action"], preview["applied"]), ("update", False))
         self.assertNotIn("SYNTHETIC", str(preview))
@@ -420,10 +419,12 @@ class PaymentYear(PayrollCase):
         frappe.db.commit()
         prepare(entry)
         record = tax_context.provenance_of(self.submitted(entry))["employer"]
-        self.assertEqual(record["colorado_ui"]["amount"], 1.74)  # 55.00 * 3.17%
-        self.assertEqual(record["ui_profile"]["components"]["ui_base_rate"], 2.85)
+        self.assertEqual(record["colorado_ui"]["amount"], 1.45)  # 55.00 * 2.63%
+        self.assertEqual(record["ui_profile"]["components"]["ui_base_rate"], 2.13)
         report = tax_context.ui_premium_reconciliation(firm.name, 2027, 1)
-        self.assertEqual(report["rates"][0]["sum_of_payment_premiums"], 1.74)
+        self.assertEqual(report["rates"][0]["sum_of_payment_premiums"], 1.45)
+        warnings = tax_context.payroll_tax_readiness(firm.name, "2027-01-04")["warnings"]
+        self.assertTrue(any("wage base" in warning for warning in warnings))
 
     def test_tax02_payment_date_is_required(self):
         firm = fixtures.company()

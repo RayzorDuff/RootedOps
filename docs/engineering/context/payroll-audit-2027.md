@@ -1,6 +1,6 @@
 # 2027 payroll readiness audit
 
-Scope: `rootedops_payroll` for two employers, a limited liability company and a household employer. Baseline revision `9fb3ae8a`. Code and published government sources only; **no production data, configuration or notices were available**. Operator steps are in [payroll tax rules](../../operations/payroll-tax-rules.md).
+Scope: `rootedops_payroll` for separately configured employers, including household-employer treatment. Baseline revision `9fb3ae8a`. Code and published government sources only; **no production data, configuration or notices were available**. Operator steps are in [payroll tax rules](../../operations/payroll-tax-rules.md).
 
 Versions exercised by payroll acceptance: recorded production `frappe/erpnext:v16.13.0` with HRMS `be4178aa04054ceece66d2c9ea157552962bd663`; new installations use the image and HRMS pins in `scripts/host_recovery.py`. The versions actually running must be read on the host with `scripts/erpnext_image_parity.py report`.
 
@@ -28,7 +28,8 @@ Severity: P0 blocks correct 2027 payroll; P1 is a compliance or accounting risk 
 
 ## Not verified
 
-- Colorado UI wage base for 2027 (CDLE refused retrieval). The operator reported both employers' 2027 rate notices (3.17% total); the notices themselves were not examined here, and the reported figures did not include the wage base.
+- Colorado UI wage base for 2027 against a primary CDLE source (CDLE refused retrieval, and the rate notices do not state it). $32,100 is used on operator-supplied secondary sources.
+- Employer rate notices were not examined here; actual rates belong only in ERPNext.
 - FAMLI employee and employer split and the small-employer exemption against a current CDLE publication.
 - 2026 values were moved from the old code unchanged and not re-checked against 2026 publications.
 - 2027 W-2/W-3 instructions were not obtained.

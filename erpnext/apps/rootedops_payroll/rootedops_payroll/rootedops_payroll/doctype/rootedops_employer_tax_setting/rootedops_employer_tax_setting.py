@@ -58,9 +58,4 @@ class RootedOpsEmployerTaxSetting(Document):
                 self.ui_rate, {name: self.get(name) for name in calc.UI_RATE_COMPONENTS})
             if problem:
                 found.append(problem)
-            if not rules["colorado_ui"].get("wage_base_verified") and not self.ui_wage_base_confirmed:
-                found.append(
-                    f"Confirm the {rules['tax_year']} UI wage base of {rules['colorado_ui']['wage_base']} "
-                    "against a CDLE notice."
-                )
         return found

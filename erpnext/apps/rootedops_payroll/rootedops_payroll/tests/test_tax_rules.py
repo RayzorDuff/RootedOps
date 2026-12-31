@@ -161,23 +161,23 @@ class Rollover(unittest.TestCase):
 
 
 class UnemploymentRate(unittest.TestCase):
-    """The 2027 computed rate components for non-construction employers."""
+    """Synthetic rate components."""
 
-    COMPONENTS = {"ui_base_rate": 2.85, "ui_employment_support_rate": 0.0352,
-                  "ui_benefit_recovery_rate": 0.048, "ui_program_support_rate": 0.1728,
-                  "ui_workforce_development_rate": 0.064, "ui_solvency_surcharge_rate": 0}
+    COMPONENTS = {"ui_base_rate": 2.13, "ui_employment_support_rate": 0.1,
+                  "ui_benefit_recovery_rate": 0.05, "ui_program_support_rate": 0.2,
+                  "ui_workforce_development_rate": 0.15, "ui_solvency_surcharge_rate": 0}
 
     def test_components_must_equal_the_total(self):
-        self.assertIsNone(calc.ui_component_problem(3.17, self.COMPONENTS))
-        self.assertIsNone(calc.ui_component_problem(3.17, {}))
-        self.assertIn("3.1700", calc.ui_component_problem(3.05, self.COMPONENTS))
+        self.assertIsNone(calc.ui_component_problem(2.63, self.COMPONENTS))
+        self.assertIsNone(calc.ui_component_problem(2.63, {}))
+        self.assertIn("2.6300", calc.ui_component_problem(2.5, self.COMPONENTS))
 
     def test_quarter_rounding_is_reported(self):
-        # 13 payments of 55.00: each 1.7435 -> 1.74 (22.62); 715.00 once -> 22.67.
-        result = calc.ui_premium_reconciliation(3.17, self.COMPONENTS, 715.0, 13 * 1.74)
-        self.assertEqual(result["premium_on_quarter_total"], 22.67)
-        self.assertEqual(result["rounding_difference"], 0.05)
-        self.assertEqual(result["components"]["ui_base_rate"], 20.38)
+        # 13 payments of 55.00: each 1.4465 -> 1.45 (18.85); 715.00 once -> 18.80.
+        result = calc.ui_premium_reconciliation(2.63, self.COMPONENTS, 715.0, 13 * 1.45)
+        self.assertEqual(result["premium_on_quarter_total"], 18.80)
+        self.assertEqual(result["rounding_difference"], -0.05)
+        self.assertEqual(result["components"]["ui_base_rate"], 15.23)
 
 
 class Imports(unittest.TestCase):

@@ -181,6 +181,7 @@
  },
  "colorado_ui": {
   "wage_base": "32100",
-  "wage_base_verified": false
+  "wage_base_verified": false,
+  "wage_base_basis": "Operator-supplied secondary sources; primary CDLE confirmation outstanding. https://www.paychex.com/state-resources/colorado https://hubiq.com/resources/regulatory-watch/colorado/unemployment-chargeable-wage-limit-2027"
  }
 }

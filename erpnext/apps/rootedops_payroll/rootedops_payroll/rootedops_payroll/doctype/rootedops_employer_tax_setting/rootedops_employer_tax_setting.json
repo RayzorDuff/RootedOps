@@ -158,7 +158,7 @@
   },
   {
    "fieldname": "ui_wage_base_confirmed",
-   "label": "Annual wage base confirmed against CDLE notice",
+   "label": "Annual wage base confirmed against a CDLE publication",
    "fieldtype": "Check",
    "default": "0"
   },

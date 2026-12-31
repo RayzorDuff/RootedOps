@@ -292,6 +292,14 @@ def payroll_tax_readiness(company, payment_date):
             frappe.clear_last_message()
             blockers.append(f"{person.name}: {exc}")
 
+    if settings and settings["ui"]["enabled"] and not rules["colorado_ui"].get("wage_base_verified", True):
+        setting = _find_setting(company, payment_date)
+        if not (setting and setting.ui_wage_base_confirmed):
+            warnings.append(
+                f"The {rules['tax_year']} UI wage base of {rules['colorado_ui']['wage_base']} has not been "
+                "confirmed against a CDLE publication."
+            )
+
     return {
         "company": company,
         "payment_date": str(payment_date),
