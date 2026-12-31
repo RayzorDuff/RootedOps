@@ -238,6 +238,31 @@ def journey(base, seed, output):
             assert call(base, token, "frappe.client.get_value", doctype="Payroll Entry", filters=entry,
                         fieldname="docstatus")["docstatus"] == 0
             print("PASS browser journey, PAY-16, PAY-19, PAY-20")
+
+            step("open the employer's tax settings from the Company")
+            close_dialogs(page)
+            page.goto(f"{base}/app/company/{urllib.parse.quote(seed['company'])}")
+            page.wait_for_function(
+                "(name) => window.cur_frm && cur_frm.doctype === 'Company' && cur_frm.doc.name === name",
+                arg=seed["company"], timeout=90000)
+            page.wait_for_load_state("networkidle")
+            fields = page.evaluate("""() => ['rootedops_colorado_ui_employer_account', 'rootedops_colorado_ui_rate']
+                .map((name) => cur_frm.fields_dict[name].df.read_only || 0)""")
+            assert fields == [0, 1], fields
+            group = page.locator(".inner-group-button:visible", has_text="RootedOps Payroll")
+            group.locator("button").first.click()
+            page.get_by_text("Prepare a Tax Year", exact=True).filter(visible=True).click()
+            prompt = page.locator(".modal.show", has=page.locator(".modal-title", has_text="Prepare a Tax Year"))
+            prompt.locator("input[data-fieldname=year]").fill("2027")
+            prompt.get_by_role("button", name="Submit").click()
+            page.wait_for_function(
+                "window.cur_frm && cur_frm.doctype === 'RootedOps Employer Tax Setting' && !cur_frm.is_new()",
+                timeout=90000)
+            shown = page.evaluate("""() => [cur_frm.fields_dict.ui_employer_account.df.hidden,
+                cur_frm.fields_dict.famli_employee_rate.df.read_only, cur_frm.doc.company]""")
+            assert shown == [1, 1, seed["company"]], shown
+            page.screenshot(path=str(output / "tax-setting.png"), full_page=True)
+            print("PASS employer tax setting navigation")
         except Exception:
             page.screenshot(path=str(output / "failure.png"), full_page=True)
             raise

@@ -46,7 +46,7 @@ These need the books and filings, which this audit did not have.
 
 ## Historical integrity
 
-The change adds fields and reads history; it rewrites no submitted slip or voucher. Slips without a recorded calculation are recalculated for reports as before, and keep their posting-date quarter until a payment date is recorded. Recording a date can therefore move a slip between quarters: check the preview against returns already filed.
+The change adds fields and reads history; it rewrites no submitted slip or voucher. Slips without a recorded calculation are recalculated for reports as before, and keep their posting-date quarter until a payment date is recorded. Recording a date can therefore move a slip between quarters: check the preview against returns already filed. Payment dates are recovered only from a single, linked, submitted and matching payment voucher; its posting date is taken as the payment date, which holds only where vouchers are submitted for the day the money was sent. A December voucher posted before the money left the bank would not be detected.
 
 ## Salary slip email
 

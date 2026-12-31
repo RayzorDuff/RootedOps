@@ -9,6 +9,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, getdate
 
+from rootedops_payroll.services.employer_registration import ui_registration
 from rootedops_payroll.tax import calc, rules as tax_rules
 
 
@@ -29,9 +30,20 @@ class RootedOpsEmployerTaxSetting(Document):
             rules = tax_rules.rules_for(start)
         except tax_rules.RulesError as exc:
             frappe.throw(str(exc))
+        self.fill_statutory_rates(rules)
         problems = self.problems(rules)
         if problems:
             frappe.throw("<br>".join(problems))
+
+    def fill_statutory_rates(self, rules):
+        """Statewide rates come from the year's rules; nobody has to type them."""
+        if self.famli_participation != "Participating":
+            return
+        famli = rules["colorado_famli"]
+        if not flt(self.famli_employee_rate):
+            self.famli_employee_rate = flt(famli["employee_rate_percent"], 4)
+        if self.famli_employer_size == "10 or more employees" and not flt(self.famli_employer_rate):
+            self.famli_employer_rate = flt(famli["employer_rate_percent"], 4)
 
     def problems(self, rules):
         """Why these settings cannot be used with ``rules``."""
@@ -52,8 +64,10 @@ class RootedOpsEmployerTaxSetting(Document):
         if self.ui_status not in ("Liable", "Not liable"):
             found.append("State whether the employer is liable for Colorado UI.")
         elif self.ui_status == "Liable":
-            if flt(self.ui_rate) <= 0 or not self.ui_employer_account:
-                found.append("Enter the UI account and the rate from this year's rate notice.")
+            if flt(self.ui_rate) <= 0:
+                found.append("Enter the UI rate from this year's rate notice.")
+            if not ui_registration(self.company):
+                found.append(f"Enter the Colorado UI Employer Account on the Company {self.company}.")
             problem = calc.ui_component_problem(
                 self.ui_rate, {name: self.get(name) for name in calc.UI_RATE_COMPONENTS})
             if problem:

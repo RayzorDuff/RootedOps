@@ -17,6 +17,7 @@
   "ui_section",
   "ui_status",
   "ui_employer_account",
+  "ui_account_reviewed",
   "ui_rate",
   "ui_rate_classification",
   "ui_base_rate",
@@ -47,14 +48,16 @@
    "fieldtype": "Date",
    "reqd": 1,
    "in_list_view": 1,
-   "set_only_once": 1
+   "set_only_once": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "effective_to",
    "label": "Effective To (payment date)",
    "fieldtype": "Date",
    "reqd": 1,
-   "in_list_view": 1
+   "in_list_view": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "famli_section",
@@ -78,13 +81,19 @@
    "fieldname": "famli_employee_rate",
    "label": "Employee Rate (%)",
    "fieldtype": "Percent",
-   "precision": "4"
+   "precision": "4",
+   "no_copy": 1,
+   "read_only": 1,
+   "description": "Filled from the year's tax rules."
   },
   {
    "fieldname": "famli_employer_rate",
    "label": "Employer Rate (%)",
    "fieldtype": "Percent",
-   "precision": "4"
+   "precision": "4",
+   "no_copy": 1,
+   "read_only_depends_on": "eval:doc.famli_employer_size!=\"Fewer than 10 employees\"",
+   "description": "Filled from the year's tax rules. With fewer than 10 employees: 0, or the statutory rate if the employer pays it voluntarily."
   },
   {
    "fieldname": "famli_employer_pays_employee_share",
@@ -102,65 +111,87 @@
    "label": "UI Liability",
    "fieldtype": "Select",
    "options": "\nLiable\nNot liable",
-   "reqd": 1
+   "reqd": 1,
+   "description": "The employer account number is kept on the Company."
   },
   {
    "fieldname": "ui_employer_account",
-   "label": "UI Employer Account",
-   "fieldtype": "Data"
+   "label": "UI Employer Account (retired copy)",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "ui_account_reviewed",
+   "label": "Retired account copy reviewed",
+   "fieldtype": "Check",
+   "default": "0",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "ui_rate",
    "label": "UI Total Rate (%)",
    "fieldtype": "Percent",
-   "precision": "4"
+   "precision": "4",
+   "no_copy": 1
   },
   {
    "fieldname": "ui_rate_classification",
    "label": "UI Rate Classification",
-   "fieldtype": "Data"
+   "fieldtype": "Data",
+   "no_copy": 1
   },
   {
    "fieldname": "ui_base_rate",
    "label": "Base Rate (%)",
    "fieldtype": "Percent",
-   "precision": "4"
+   "precision": "4",
+   "no_copy": 1
   },
   {
    "fieldname": "ui_employment_support_rate",
    "label": "Employment Support Fund (%)",
    "fieldtype": "Percent",
-   "precision": "4"
+   "precision": "4",
+   "no_copy": 1
   },
   {
    "fieldname": "ui_benefit_recovery_rate",
    "label": "Benefit Recovery Fund (%)",
    "fieldtype": "Percent",
-   "precision": "4"
+   "precision": "4",
+   "no_copy": 1
   },
   {
    "fieldname": "ui_program_support_rate",
    "label": "UI Program Support Fund (%)",
    "fieldtype": "Percent",
-   "precision": "4"
+   "precision": "4",
+   "no_copy": 1
   },
   {
    "fieldname": "ui_workforce_development_rate",
    "label": "Workforce Development Fund (%)",
    "fieldtype": "Percent",
-   "precision": "4"
+   "precision": "4",
+   "no_copy": 1
   },
   {
    "fieldname": "ui_solvency_surcharge_rate",
    "label": "Solvency Surcharge (%)",
    "fieldtype": "Percent",
-   "precision": "4"
+   "precision": "4",
+   "no_copy": 1
   },
   {
    "fieldname": "ui_wage_base_confirmed",
    "label": "Annual wage base confirmed against a CDLE publication",
    "fieldtype": "Check",
-   "default": "0"
+   "default": "0",
+   "no_copy": 1
   },
   {
    "fieldname": "evidence_section",
@@ -171,23 +202,26 @@
    "fieldname": "verified_by",
    "label": "Verified By",
    "fieldtype": "Data",
-   "reqd": 1
+   "reqd": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "verified_on",
    "label": "Verified On",
    "fieldtype": "Date",
-   "reqd": 1
+   "reqd": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "evidence",
    "label": "Source Notices",
    "fieldtype": "Small Text",
-   "reqd": 1
+   "reqd": 1,
+   "no_copy": 1
   }
  ],
  "links": [],
- "modified": "2026-12-31 00:00:00",
+ "modified": "2026-12-31 12:00:00",
  "modified_by": "Administrator",
  "module": "RootedOps Payroll",
  "name": "RootedOps Employer Tax Setting",
