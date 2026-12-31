@@ -152,10 +152,12 @@ Without the launcher, only the repository's own Git settings and the `gh` shim a
 
 ## Assignments through the issue lifecycle
 
+Replace `PROJECT` and `OWNER/REPOSITORY` in the examples with the explicitly approved project and current repository. Verify its identity before authorization.
+
 Follow [issue-bound work](omnigent-issue-lifecycle.md) with these differences:
 
 ```bash
-$L project-add BookWorks --repository RayzorDuff/BookWorks ... --git-auth github-app   # authorizes it in the broker
+$L project-add PROJECT --repository OWNER/REPOSITORY ... --git-auth github-app   # authorizes it in the broker
 # intake, submit, recommend, reserve, approve as usual
 $L provision TASK                # instead of the orchestration provision command
 ```
@@ -208,17 +210,17 @@ The two-step `assign` / `bind` commands below remain compatible with older deplo
 For a review, maintenance or an existing checkout:
 
 ```bash
-rootedops-github authorize-repo RayzorDuff/BookWorks --account ai-dank --profile develop --profile issues
+rootedops-github authorize-repo OWNER/REPOSITORY --account ai-dank --profile develop --profile issues
 rootedops-github assign bw-review-1 --account ai-dank \
   --workspace /home/ai-dank/omnigent-workspaces/managed/bw-review-1 \
-  --repository RayzorDuff/BookWorks=read --hours 4
+  --repository OWNER/REPOSITORY=read --hours 4
 ```
 
 As the worker, in that directory:
 
 ```bash
-git init && git remote add origin https://x-access-token@github.com/RayzorDuff/BookWorks.git
-rootedops-workspace setup . RayzorDuff/BookWorks
+git init && git remote add origin https://x-access-token@github.com/OWNER/REPOSITORY.git
+rootedops-workspace setup . OWNER/REPOSITORY
 git fetch && git switch main
 rootedops-workspace status
 ```
