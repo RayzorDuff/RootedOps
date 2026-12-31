@@ -144,10 +144,11 @@ class N8n:
         return lines[-1] if result.returncode == 0 and lines else None
 
     def publication_needs_restart(self, version=None):
-        """Whether the running instance ignores CLI publish and unpublish until it restarts.
+        """Whether CLI publication changes need a restart to reach the running instance.
 
-        n8n 2.16.1 only writes the database ("Changes will not take effect if n8n is
-        running"); 3.7.9 applies the change live. Releases before 3 are treated alike.
+        n8n 2.16.1 writes only the database: a newly published version is not served
+        until restarted, although webhook requests to an unpublished workflow are
+        refused at once. 3.7.9 applies both live. Releases before 3 are treated alike.
         """
         match = re.match(r'(\d+)\.', version or self.version() or '')
         if not match:
@@ -273,7 +274,8 @@ def published(installed):
 
 
 def installed_digest(installed):
-    return (installed or {}).get('meta', {}).get(DIGEST_KEY) if installed else None
+    # n8n exports ``meta: null`` for workflows that never had metadata.
+    return ((installed or {}).get('meta') or {}).get(DIGEST_KEY)
 
 
 def _load(paths):

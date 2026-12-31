@@ -8,9 +8,11 @@ remaining sessions. The rule covers every client (Appsmith, n8n, NocoDB) whateve
 its login, survives a restart, and leaves the local socket the upgrade uses.
 Resume removes the rule and publishes exactly the recorded workflow versions.
 
-n8n before 3 (production is 2.16.1) keeps serving a workflow after the CLI
-unpublishes it, so there the container is restarted after unpublishing and again
-after publishing. That needs explicit permission; without it nothing is changed.
+n8n before 3 (production is 2.16.1) needs a restart to apply publication changes:
+a republished workflow is not served until then, and schedules and other triggers
+are not assumed stopped by unpublishing alone. So there the container is restarted
+after unpublishing and again after publishing. That needs explicit permission;
+without it nothing is changed.
 
 The record in the deployment state directory is written before anything changes.
 
@@ -165,7 +167,7 @@ class Fence:
             self._wait(lambda: not client.running_executions(ids),
                        'SignatureGate workflow executions are still running; writers stay fenced')
             if client.publication_needs_restart():
-                # Only now does the instance stop serving them; anything admitted meanwhile finishes first.
+                # Drops timers and triggers still held in memory; anything they started finishes first.
                 client.restart()
                 self._wait(lambda: not client.running_executions(ids),
                            'SignatureGate workflow executions are still running; writers stay fenced')

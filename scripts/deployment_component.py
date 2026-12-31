@@ -1017,7 +1017,7 @@ class SignatureGateDbComponent(DeploymentComponent):
         if writers["n8n_restart_required"] and not ctx.options.get("sg_n8n_restart"):
             return ComponentResult(
                 ok=False, status="n8n_restart_required", state_digest=digest, readback=readback, changes=files,
-                error=("This n8n keeps serving unpublished workflows until it restarts. Plan again with "
+                error=("This n8n applies publication changes only after a restart. Plan again with "
                        "--sg-n8n-restart to allow restarting n8n inside the approved window."))
         return ComponentResult(
             ok=True, status="needs_forward_migration", state_digest=digest, readback={**readback, "writers": writers},
