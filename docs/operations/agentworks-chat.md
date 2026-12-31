@@ -125,7 +125,7 @@ for f in rootedops_chat_claude rootedops_chat_lock rootedops_launch rootedops_au
 done
 ```
 
-The chat account's host service needs `PYTHONPATH` set to that folder ([host drop-ins](omnigent.md#launch-authorization)); restart it while it has no active session. The chat folder needs no authorization record. Claude agents are offered only on hosts you name with `--claude-host` (the `host_id` in that account's `~/.omnigent/config.yaml`). Sending a private scope to a hosted provider needs `--approve-context claude:SCOPE`.
+The chat account's host service needs `PYTHONPATH` set to that folder ([host drop-ins](omnigent.md#launch-authorization-browser-and-programmatic-sessions)); restart it while it has no active session. The chat folder needs no authorization record. Claude agents are offered only on hosts you name with `--claude-host` (the `host_id` in that account's `~/.omnigent/config.yaml`). Sending a private scope to a hosted provider needs `--approve-context claude:SCOPE`.
 
 Render the agents as the operator, from the deployment checkout:
 
