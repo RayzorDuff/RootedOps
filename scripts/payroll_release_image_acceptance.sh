@@ -69,6 +69,8 @@ acceptance "identity $SITE $expected"
 
 # The fault-injection suite drives notification jobs itself; no worker may take them.
 "${compose[@]}" stop "${WORKERS[@]}"
+# Tests set the date. Installed in this throwaway container only, after the image was verified.
+backend $BENCH/env/bin/pip install --quiet freezegun==1.5.1
 acceptance "lifecycle $SITE" 2>&1 | tee "$results/lifecycle.log"
 "${compose[@]}" start "${WORKERS[@]}"
 
