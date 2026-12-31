@@ -163,6 +163,95 @@ class ConfigurationTests(unittest.TestCase):
                           dict(values, REMOTE='x"\nExecStart=/bin/sh'))
 
 
+class AdministrationTests(unittest.TestCase):
+    """install, deploy and rollback against temporary directories; no host command runs."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for name in ('units', 'lib/external-mounts', 'saved', 'home/.config/rclone'):
+            (self.root / name).mkdir(parents=True)
+        config = self.root / 'home/.config/rclone/rclone.conf'
+        config.write_text('[gdrive2]\n')
+        config.chmod(0o600)
+        self.commands = []
+        account = mock.Mock(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_dir=str(self.root / 'home'))
+        real_read = Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            return 'user_allow_other\n' if str(path) == '/etc/fuse.conf' else real_read(path, *args, **kwargs)
+
+        for patch in (
+                mock.patch.object(mounts, 'UNIT_DIR', self.root / 'units'),
+                mock.patch.object(mounts, 'LIB_DIR', self.root / 'lib/external-mounts'),
+                mock.patch.object(mounts, 'BACKUP_DIR', self.root / 'saved'),
+                mock.patch.object(mounts, 'require_root'),
+                mock.patch.object(mounts, 'resolve_identities', return_value=(account, 33, 33)),
+                mock.patch.object(mounts, 'check_group'),
+                mock.patch.object(mounts, 'check_mountpoint'),
+                mock.patch.object(mounts, 'validate'),
+                mock.patch.object(mounts, 'bounded', return_value=(0, 'gdrive2:\n', '')),
+                mock.patch.object(mounts, 'run', side_effect=lambda c, **k: self.commands.append(c)),
+                mock.patch.object(mounts.subprocess, 'run', return_value=mock.Mock(returncode=0)),
+                mock.patch.object(mounts.grp, 'getgrgid', return_value=mock.Mock(gr_name='operator')),
+                mock.patch.object(Path, 'read_text', read_text)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.unit = self.root / 'units/rclone-rootedpsyche-board.service'
+
+    def install(self, *extra):
+        self.commands.clear()
+        with mock.patch('builtins.print') as output:
+            code = mounts.main(['install', '--operator', 'operator', '--env-file', str(self.root / 'none'), *extra])
+        self.assertEqual(code, 0, output.call_args_list)
+        return ' '.join(str(c.args[0]) for c in output.call_args_list)
+
+    def restarted(self):
+        return ['systemctl', 'restart', 'rclone-rootedpsyche-board.service'] in self.commands
+
+    def test_adoption_defers_the_restart_until_it_is_requested(self):
+        self.unit.write_text('manual unit\n')
+        self.assertIn('RESTART_PENDING', self.install())
+        self.assertFalse(self.restarted())
+        self.install('--restart')
+        self.assertTrue(self.restarted())
+        self.assertNotIn('RESTART_PENDING', self.install('--restart'))
+        self.assertFalse(self.restarted())
+        self.assertEqual(len(list((self.root / 'saved').iterdir())), 1)
+
+    def test_rollback_restores_the_adopted_unit_and_removes_new_ones(self):
+        self.unit.write_text('manual unit\n')
+        self.install()
+        with mock.patch('builtins.print'):
+            self.assertEqual(mounts.main(['rollback']), 0)
+        self.assertEqual(self.unit.read_text(), 'manual unit\n')
+        self.assertFalse((self.root / 'units/rootedops-board-consumer.service').exists())
+        self.assertFalse(list((self.root / 'lib/external-mounts').glob('*.restart-pending')))
+
+    def test_deploy_recreates_only_wordpress_and_never_removes_orphans(self):
+        env = self.root / '.env'
+        env.write_text('ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH="%s/Meeting Minutes"\n'
+                       'ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH="%s"\n' % (POINT, POINT))
+        record = {'Image': 'sha256:same', 'Config': {'Labels': {'com.docker.compose.project': 'docker'}}}
+        answers = [(0, '{"services":{"rootedpsyche-wordpress":{"image":"wp"}}}', ''), (0, 'sha256:same\n', '')]
+        with mock.patch.object(mounts, 'consumer_container', return_value='wp'), \
+                mock.patch.object(mounts, 'inspect', return_value=[record]), \
+                mock.patch.object(mounts, 'check_container'), \
+                mock.patch.object(mounts, 'bounded', side_effect=answers):
+            mounts.deploy(spec(), env)
+        command = self.commands[-1]
+        self.assertEqual(command[command.index('up'):],
+                         ['up', '-d', '--no-deps', '--pull', 'never', 'rootedpsyche-wordpress'])
+        self.assertNotIn('--remove-orphans', command)
+        with mock.patch.object(mounts, 'consumer_container', return_value='wp'), \
+                mock.patch.object(mounts, 'inspect', return_value=[record]), \
+                mock.patch.object(mounts, 'bounded', side_effect=[answers[0], (0, 'sha256:other\n', '')]):
+            with self.assertRaises(mounts.MountError) as caught:
+                mounts.deploy(spec(), env)
+        self.assertEqual(caught.exception.code, 'image-change')
+
+
 class OutageTests(unittest.TestCase):
     def reason(self, policy='unless-stopped', **state):
         return backup_health.outage(backup_health.summary(

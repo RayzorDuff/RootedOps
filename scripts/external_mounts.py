@@ -552,14 +552,20 @@ def install(spec, args):
     run(['systemctl', 'daemon-reload'])
     run(['systemctl', 'enable', spec['unit'], spec['consumer_unit']])
     active = subprocess.run(['systemctl', 'is-active', '--quiet', spec['unit']]).returncode == 0
+    # Remembered across runs: by the next run the unit file no longer differs.
+    pending = LIB_DIR / (spec['name'] + '.restart-pending')
+    if active and spec['unit'] in changed:
+        pending.touch()
     if not active:
         run(['systemctl', 'start', spec['unit']])
-    elif spec['unit'] in changed:
+        pending.unlink(missing_ok=True)
+    elif pending.exists():
         if not args.restart:
             print('RESTART_PENDING: the running mount predates this unit; rerun with --restart '
                   'in a maintenance window (restarts the mount, then WordPress)')
         else:
             run(['systemctl', 'restart', spec['unit']])
+            pending.unlink()
     retried(lambda: validate(spec, remote=True))
     print('MOUNT_OK: %s uid=%d gid=%d' % (spec['mountpoint'], uid, gid))
 
@@ -656,6 +662,7 @@ def rollback(spec, env_backup=None, env_file=None):
             print('Removed ' + name)
     run(['systemctl', 'daemon-reload'])
     latest.rename(latest.with_name(latest.name + '.restored'))
+    (LIB_DIR / (spec['name'] + '.restart-pending')).unlink(missing_ok=True)
     if env_backup:
         shutil.copyfile(env_backup, Path(env_file).resolve())
         print('Restored the environment file; recreate WordPress only after checking those paths are usable')
