@@ -172,6 +172,10 @@ doc_events = {
         ),
     },
     "Journal Entry": {
+        "before_submit": (
+            "rootedops_payroll.services.tax_context."
+            "block_payment_in_another_tax_year"
+        ),
         "on_cancel": (
             "rootedops_payroll.services.tax_compliance."
             "release_tax_payment_key_on_cancel"

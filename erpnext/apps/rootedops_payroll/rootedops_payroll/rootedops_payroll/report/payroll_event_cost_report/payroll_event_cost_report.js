@@ -31,5 +31,10 @@ frappe.query_reports["Payroll Event Cost Report"] = {
       fieldtype: "Datetime",
       reqd: 1,
     },
+    {
+      fieldname: "payment_date",
+      label: __("Payment Date (default: event end)"),
+      fieldtype: "Date",
+    },
   ],
 };

@@ -4,22 +4,14 @@ import frappe
 from frappe import _
 from frappe.utils import flt, get_datetime, getdate
 
+from rootedops_payroll.services import tax_context
 from rootedops_payroll.services.payroll_engine import (
-    MEDICARE_RATE,
     PAY_MODEL_HYBRID_OVERNIGHT,
     PAY_MODEL_STANDARD_HOURLY,
-    SS_RATE,
-    calculate_colorado_famli_premium,
-    colorado_ui_amount,
-    colorado_ui_company_profile,
     get_checkin_sessions,
     get_employee_payroll_context,
     get_employee_tax_profile,
-    medicare_employer_amount,
     split_session_into_hybrid_segments,
-    ss_employer_amount,
-    ytd_gross_before_period,
-    ytd_ui_gross_before_period,
 )
 
 
@@ -49,11 +41,11 @@ def execute(filters=None):
         )
 
     gross_wages = flt(sum(row["amount"] for row in compensation_rows), 2)
+    payment_date = getdate(filters.get("payment_date") or window_end)
     employer_tax = _employer_tax_detail(
         company=company,
         employee=employee,
-        event_date=getdate(window_start),
-        payroll_date=getdate(window_end),
+        payment_date=payment_date,
         gross_wages=gross_wages,
     )
 
@@ -72,9 +64,9 @@ def execute(filters=None):
     compensated_hours = flt(sum(row.get("hours") or 0 for row in compensation_rows), 2)
     message = _(
         "This report is a read-only event-cost allocation from Employee Checkin records and "
-        "RootedOps employer-tax rules. Federal and Colorado income-tax withholding are not "
+        "RootedOps employer-tax rules for wages paid on {0}. Federal and Colorado income-tax withholding are not "
         "allocated to an event because they are employee deductions calculated for the full payroll period."
-    )
+    ).format(payment_date)
 
     return (
         _get_columns(),
@@ -222,42 +214,23 @@ def _compensation_row(session, description, start, end, hours, rate, basis, amou
     }
 
 
-def _employer_tax_detail(company, employee, event_date, payroll_date, gross_wages):
-    ytd_before = ytd_gross_before_period(employee, event_date)
-    ss_employer = ss_employer_amount(gross_wages, ytd_before)
-    medicare_employer = medicare_employer_amount(gross_wages)
-
-    ui_profile = colorado_ui_company_profile(company, payroll_date)
-    ui_ytd_before = ytd_ui_gross_before_period(employee, event_date)
-    ui_detail = colorado_ui_amount(
-        gross_wages,
-        ui_ytd_before,
-        ui_profile["rate_percent"] if ui_profile["enabled"] else 0.0,
-        ui_profile["wage_base"],
-    )
-
-    famli = calculate_colorado_famli_premium(
-        company,
-        gross_wages,
-        ytd_before,
-        payroll_date,
-    )
-
-    employer_tax_total = flt(
-        ss_employer
-        + medicare_employer
-        + ui_detail["amount"]
-        + famli["employer_expense"],
-        2,
-    )
-
+def _employer_tax_detail(company, employee, payment_date, gross_wages):
+    """An estimate: event wages treated as one payment made on ``payment_date``."""
+    ytd_before = tax_context.ytd_gross_paid(employee, payment_date)
+    amounts = tax_context.employer_amounts(company, gross_wages, ytd_before, payment_date)
+    rules = tax_context.rules_for(payment_date)
+    famli = amounts["colorado_famli"]
     return {
-        "social_security": ss_employer,
-        "medicare": medicare_employer,
-        "colorado_ui": ui_detail,
-        "colorado_ui_profile": ui_profile,
+        "social_security": amounts["social_security"],
+        "social_security_rate": flt(rules["social_security"]["rate"]),
+        "medicare": amounts["medicare"],
+        "medicare_rate": flt(rules["medicare"]["rate"]),
+        "colorado_ui": amounts["colorado_ui"],
+        "colorado_ui_profile": amounts["ui_profile"],
         "colorado_famli": famli,
-        "employer_tax_total": employer_tax_total,
+        "employer_tax_total": flt(
+            amounts["social_security"] + amounts["medicare"]
+            + amounts["colorado_ui"]["amount"] + famli["employer_expense"], 2),
     }
 
 
@@ -271,13 +244,13 @@ def _employer_tax_rows(detail):
         {
             "category": _("Employer Tax"),
             "description": _("Employer Social Security"),
-            "basis": _('{0:.2f}% of applicable Social Security taxable wages').format(SS_RATE * 100),
+            "basis": _('{0:.2f}% of applicable Social Security taxable wages').format(detail["social_security_rate"] * 100),
             "amount": detail["social_security"],
         },
         {
             "category": _("Employer Tax"),
             "description": _("Employer Medicare"),
-            "basis": _('{0:.2f}% of gross wages').format(MEDICARE_RATE * 100),
+            "basis": _('{0:.2f}% of gross wages').format(detail["medicare_rate"] * 100),
             "amount": detail["medicare"],
         },
         {

@@ -16,6 +16,10 @@ import frappe
 
 from rootedops_payroll.api import payroll_entry_actions as actions
 from rootedops_payroll.services import payroll_engine as engine
+try:
+    from rootedops_payroll.services import tax_context
+except ImportError:  # the earlier release, run by the regression stage
+    tax_context = None
 from rootedops_payroll.tests.acceptance import fixtures
 
 FINANCIAL_FIELDS = (
@@ -103,6 +107,14 @@ def journals(firm):
 def lines(doc):
     return sorted((row.account, round(row.debit_in_account_currency, 2), round(row.credit_in_account_currency, 2))
                   for row in doc.accounts)
+
+
+def quarter_totals(company, year, quarter):
+    from rootedops_payroll.rootedops_payroll.report.quarterly_payroll_tax_report import (
+        quarterly_payroll_tax_report as report,
+    )
+
+    return report.get_quarter_tax_totals(company, year, quarter)
 
 
 class PayrollCase(unittest.TestCase):
@@ -304,11 +316,13 @@ class Lifecycle(PayrollCase):
         firm = fixtures.company()
         person = fixtures.employee(firm, "Overnight", pay_model="hybrid_overnight")
         results = []
-        for period in (("2026-12-21", "2026-12-27"), ("2026-12-28", "2027-01-03"), ("2027-01-04", "2027-01-10")):
+        for period, paid in ((("2026-12-21", "2026-12-27"), "2026-12-28"),
+                             (("2026-12-28", "2027-01-03"), "2027-01-04"),
+                             (("2027-01-04", "2027-01-10"), "2027-01-11")):
             fixtures.work(person, period[0], "21:00:00", "07:00:00",
                           end_day=str(frappe.utils.add_days(period[0], 1)))
             expected = engine.hybrid_overnight_summary(person, period[0], period[1], fixtures.HOURLY_RATE, 100.0)
-            entry = fixtures.payroll_entry(firm, [person], period)
+            entry = fixtures.payroll_entry(firm, [person], period, payment_date=paid)
             prepare(entry)
             request(actions.submit_draft_salary_slips, entry)
             slip = frappe.get_doc("Salary Slip", slips(entry)[0].name)
@@ -330,8 +344,162 @@ class Lifecycle(PayrollCase):
             self.assertEqual(by_component(second, "year_to_date")[component],
                              round(by_component(first, "amount")[component] + amount, 2))
         self.assertEqual(december.gross_year_to_date, december.gross_pay)
-        self.assertEqual(engine.ytd_gross_before_period(person, "2026-12-28", end_date="2027-01-03"), 0)
-        self.assertEqual(engine.ytd_gross_before_period(person, "2027-01-04", end_date="2027-01-10"), first.gross_pay)
+        self.assertEqual(tax_context.ytd_gross_paid(person, "2027-01-04", first.name), 0)
+        self.assertEqual(tax_context.ytd_gross_paid(person, "2027-01-11", second.name), first.gross_pay)
+        self.assertEqual([tax_context.provenance_of(slip)["rules"] for slip in results],
+                         ["US-CO-2026.r1", "US-CO-2027.r1", "US-CO-2027.r1"])
+
+
+class PaymentYear(PayrollCase):
+    """Taxes follow the date wages are paid. Weekly gross 55.00 unless stated."""
+
+    WORKED = ("2026-12-28", "2027-01-03")
+
+    def prepared(self, paid, firm=None, person=None, period=None, hourly=20.0):
+        period = period or self.WORKED
+        firm = firm or fixtures.company()
+        if not person:
+            person = fixtures.employee(firm, "Year", rate=hourly)
+        fixtures.work(person, period[0])
+        entry = fixtures.payroll_entry(firm, [person], period, payment_date=paid)
+        prepare(entry)
+        return firm, person, entry
+
+    def submitted(self, entry):
+        request(actions.submit_draft_salary_slips, entry)
+        return frappe.get_doc("Salary Slip", slips(entry)[0].name)
+
+    def amounts(self, slip):
+        return {row.salary_component: round(row.amount, 2) for row in slip.deductions}
+
+    def test_tax01_one_week_across_the_year_is_taxed_when_paid(self):
+        firm, _person, entry = self.prepared("2027-01-04")
+        fixtures.employer_setting(
+            firm.name, famli_participation="Participating", famli_employer_size="10 or more employees",
+            famli_employee_rate=0.43, famli_employer_rate=0.43)
+        frappe.db.commit()
+        prepare(entry)
+        slip = self.submitted(entry)
+        # 55.00: SS 3.41, Medicare 0.80, FAMLI 0.43% = 0.24; income tax is zero at this wage.
+        self.assertEqual(self.amounts(slip), {"Social Security": 3.41, "Medicare": 0.80, "Colorado FAMLI": 0.24})
+        record = tax_context.provenance_of(slip)
+        self.assertEqual((record["rules"], record["payment_date"]), ("US-CO-2027.r1", "2027-01-04"))
+        self.assertEqual(record["employer"]["colorado_famli"]["employer_expense"], 0.24)
+
+    def test_tax09_event_cost_report_uses_the_payment_year(self):
+        from rootedops_payroll.rootedops_payroll.report.payroll_event_cost_report import (
+            payroll_event_cost_report as report,
+        )
+
+        firm = fixtures.company()
+        person = fixtures.employee(firm, "Event")
+        fixtures.work(person, fixtures.WEEK[0])
+        _columns, rows, message, _chart, summary = report.execute({
+            "company": firm.name, "employee": person, "payment_date": "2027-01-04",
+            "window_start": f"{fixtures.WEEK[0]} 00:00:00", "window_end": f"{fixtures.WEEK[1]} 23:59:59"})
+        self.assertIn("2027-01-04", message)
+        self.assertTrue(rows)
+        self.assertEqual(summary[2]["value"], 4.21)
+
+    def test_tax10_ui_rate_is_configured_and_reconciled(self):
+        firm, _person, entry = self.prepared("2027-01-04")
+        values = {
+            "company": firm.name, "effective_from": "2027-01-01", "effective_to": "2027-12-31",
+            "ui_status": "Liable", "ui_employer_account": "SYNTHETIC", "ui_rate": 2.63,
+            "ui_base_rate": 2.13, "ui_employment_support_rate": 0.1, "ui_benefit_recovery_rate": 0.05,
+            "ui_program_support_rate": 0.2, "ui_workforce_development_rate": 0.15,
+        }
+        with self.assertRaises(frappe.ValidationError):
+            tax_context.configure_employer_tax_setting(dict(values, ui_rate=2.5), apply=1)
+        preview = tax_context.configure_employer_tax_setting(values)
+        self.assertEqual((preview["action"], preview["applied"]), ("update", False))
+        self.assertNotIn("SYNTHETIC", str(preview))
+        self.assertTrue(tax_context.configure_employer_tax_setting(values, apply=1)["applied"])
+        self.assertEqual(tax_context.configure_employer_tax_setting(values, apply=1)["action"], "unchanged")
+        frappe.db.commit()
+        prepare(entry)
+        record = tax_context.provenance_of(self.submitted(entry))["employer"]
+        self.assertEqual(record["colorado_ui"]["amount"], 1.45)  # 55.00 * 2.63%
+        self.assertEqual(record["ui_profile"]["components"]["ui_base_rate"], 2.13)
+        report = tax_context.ui_premium_reconciliation(firm.name, 2027, 1)
+        self.assertEqual(report["rates"][0]["sum_of_payment_premiums"], 1.45)
+        warnings = tax_context.payroll_tax_readiness(firm.name, "2027-01-04")["warnings"]
+        self.assertTrue(any("wage base" in warning for warning in warnings))
+
+    def test_tax02_payment_date_is_required(self):
+        firm = fixtures.company()
+        person = fixtures.employee(firm, "Undated")
+        fixtures.work(person, fixtures.WEEK[0])
+        entry = fixtures.payroll_entry(firm, [person])
+        frappe.db.set_value("Payroll Entry", entry, "rootedops_payment_date", None)
+        frappe.db.commit()
+        with self.assertRaises(frappe.ValidationError):
+            prepare(entry)
+        self.assertEqual(slips(entry), [])
+
+    def test_tax03_missing_rules_or_employer_settings_stop_payroll(self):
+        for paid in ("2028-01-07", "2027-01-04"):
+            with self.subTest(paid=paid):
+                firm = fixtures.company()
+                frappe.db.delete("RootedOps Employer Tax Setting", {"company": firm.name})
+                person = fixtures.employee(firm, "Unsupported")
+                fixtures.work(person, self.WORKED[0])
+                entry = fixtures.payroll_entry(firm, [person], self.WORKED, payment_date=paid)
+                with self.assertRaises(frappe.ValidationError):
+                    prepare(entry)
+                self.assertEqual(slips(entry), [])
+        self.assertFalse(tax_context.payroll_tax_readiness(firm.name, "2027-01-04")["ready"])
+
+    def test_tax04_social_security_limit_and_new_year_reset(self):
+        # 2.75 hours at 72000.00 an hour is 198000.00 a week.
+        firm, person, entry = self.prepared("2026-12-28", period=("2026-12-21", "2026-12-27"), hourly=72000.0)
+        december = self.submitted(entry)
+        self.assertEqual(self.amounts(december)["Social Security"], 11439.00)  # 184500 * 6.2%
+        _firm, _person, entry = self.prepared("2027-01-04", firm, person)
+        january = self.submitted(entry)
+        self.assertEqual(self.amounts(january)["Social Security"], 11922.60)  # 192300 * 6.2%
+
+    def test_tax05_payment_recorded_in_another_year_is_refused(self):
+        _firm, _person, entry = self.prepared("2026-12-28", period=("2026-12-21", "2026-12-27"))
+        result = finalize(entry)
+        payment = frappe.get_doc("Journal Entry", journals(_firm)["payment"][0].name)
+        self.assertEqual(str(payment.posting_date), "2026-12-28")
+        payment.posting_date = "2027-01-04"
+        with self.assertRaises(frappe.ValidationError):
+            payment.submit()
+        frappe.db.rollback()
+
+    def test_tax06_wages_paid_since_preparation_require_a_refresh(self):
+        firm, person, later = self.prepared("2027-01-11", period=("2027-01-04", "2027-01-10"))
+        _firm, _person, earlier = self.prepared("2027-01-04", firm, person)
+        self.submitted(earlier)
+        with self.assertRaises(frappe.ValidationError):
+            request(actions.submit_draft_salary_slips, later)
+        prepare(later)
+        self.assertEqual(self.submitted(later).gross_year_to_date, 110.0)
+
+    def test_tax07_later_settings_do_not_restate_an_earlier_quarter(self):
+        firm, _person, entry = self.prepared("2026-12-28", period=("2026-12-21", "2026-12-27"))
+        self.submitted(entry)
+        before = quarter_totals(firm.name, 2026, "Q4")
+        self.assertEqual(before["gross_pay"], 55.0)
+        frappe.db.set_value("Company", firm.name, {
+            "rootedops_colorado_famli_enabled": 1, "rootedops_colorado_famli_employer_rate": 0.5})
+        frappe.db.commit()
+        self.assertEqual(quarter_totals(firm.name, 2026, "Q4"), before)
+
+    def test_tax08_historical_payment_date_is_previewed_then_recorded(self):
+        _firm, person, entry = self.prepared("2026-12-28", period=("2026-12-21", "2026-12-27"))
+        slip = self.submitted(entry)
+        frappe.db.set_value("Salary Slip", slip.name, "rootedops_payment_date", None)
+        frappe.db.commit()
+        with self.assertRaises(frappe.ValidationError):
+            tax_context.ytd_gross_paid(person, "2027-01-04")
+        tax_context.record_historical_payment_date(slip.name, "2026-12-28", "synthetic bank record")
+        self.assertIsNone(frappe.db.get_value("Salary Slip", slip.name, "rootedops_payment_date"))
+        tax_context.record_historical_payment_date(slip.name, "2026-12-28", "synthetic bank record", apply=1)
+        frappe.db.commit()
+        self.assertEqual(tax_context.ytd_gross_paid(person, "2027-01-04"), 0)
 
 
 class Notifications(PayrollCase):
@@ -479,6 +647,9 @@ class Upgraded(PayrollCase):
                              ("reserve", "Synthetic Withholding Savings")):
             firm[label] = frappe.db.get_value("Account", {"company": company, "account_name": field})
         before = snapshot(submitted)
+        # The draft was calculated by the earlier release; record when it is being paid.
+        frappe.db.set_value("Payroll Entry", entry, "rootedops_payment_date", fixtures.WEEK[1])
+        frappe.db.commit()
         result = finalize(entry)
         self.assertEqual(result["slips"]["already_submitted_salary_slip_names"], [submitted])
         self.assertEqual(snapshot(submitted), before)
