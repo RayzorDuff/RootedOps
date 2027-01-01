@@ -1,13 +1,19 @@
 name: Commerce foundation
 on:
-  push:
-    paths: ['erpnext/apps/rootedops_commerce/**', 'integrations/commerce/**', 'wordpress/rootedops-commerce/**', 'wordpress/dank-mu-plugins/**', 'scripts/commerce*', 'scripts/provision_erpnext_integration_user.py', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', 'tests/test_provision_erpnext_integration_user.py', 'linode_bootstrap.sh', 'nginx/**', 'tests/test_commerce*.py', 'backup/**', 'docker/**', 'scripts/deploy_commerce_release_b.py', 'scripts/deploy_commerce.sh', 'tests/php/commerce-customer-emails.php', 'tests/php/commerce-jurisdiction.php', 'scripts/install_n8n_workflows.py', 'scripts/render_catalog_n8n_workflows.py', 'n8n/RootedOps - Catalog*.json', 'n8n/RootedOps - Colorado Tax Metadata.json', 'config/systemd/**', 'tests/test_n8n_catalog_workflows.py', 'tests/test_catalog_projection_authorization.py', '.github/workflows/commerce-foundation.yml']
   pull_request:
-    paths: ['erpnext/apps/rootedops_commerce/**', 'integrations/commerce/**', 'wordpress/rootedops-commerce/**', 'wordpress/dank-mu-plugins/**', 'scripts/commerce*', 'scripts/provision_erpnext_integration_user.py', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', 'tests/test_provision_erpnext_integration_user.py', 'linode_bootstrap.sh', 'nginx/**', 'tests/test_commerce*.py', 'backup/**', 'docker/**', 'scripts/deploy_commerce_release_b.py', 'scripts/deploy_commerce.sh', 'tests/php/commerce-customer-emails.php', 'tests/php/commerce-jurisdiction.php', 'scripts/install_n8n_workflows.py', 'scripts/render_catalog_n8n_workflows.py', 'n8n/RootedOps - Catalog*.json', 'n8n/RootedOps - Colorado Tax Metadata.json', 'config/systemd/**', 'tests/test_n8n_catalog_workflows.py', 'tests/test_catalog_projection_authorization.py', '.github/workflows/commerce-foundation.yml']
+  push:
+    branches: [main, 'release/**']
+  schedule:
+    - cron: '7 8 * * 1'  # weekly full run
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  impact:
+    uses: ./.github/workflows/change-impact.yml
   foundation:
+    needs: impact
+    if: needs.impact.outputs.commerce_foundation == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +42,8 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_n8n_catalog_workflows.py' -v
       - run: python -m unittest discover -s tests -p 'test_catalog_projection_authorization.py' -v
   native-restore:
+    needs: impact
+    if: needs.impact.outputs.commerce_foundation == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +53,8 @@ jobs:
       - run: python -m pip install PyYAML==6.0.2
       - run: bash scripts/commerce_restore_smoke.sh
   systemd-loadcredential:
+    needs: impact
+    if: needs.impact.outputs.commerce_foundation == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -90,3 +100,21 @@ jobs:
           assert "Explicit production opt-in and private config required" not in res.stderr, res.stderr
           print("SYSTEMD_LOADCREDENTIAL_PRODUCTION_ORDER_VERIFIED")
           '
+  result:
+    # One stable name. It passes only when the selection succeeded and every job did what the selection asked:
+    # succeeded when the suite is affected, was skipped when it is not.
+    name: Commerce Foundation Acceptance
+    needs: [impact, foundation, native-restore, systemd-loadcredential]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          test '${{ needs.impact.result }}' = success
+          case '${{ needs.impact.outputs.commerce_foundation }}' in
+            true) want=success ;;
+            false) want=skipped ;;
+            *) echo '::error::no selection'; exit 1 ;;
+          esac
+          for result in '${{ needs.foundation.result }}' '${{ needs.native-restore.result }}' '${{ needs.systemd-loadcredential.result }}'; do
+            test "$result" = "$want" || { echo "::error::a job ended $result, expected $want"; exit 1; }
+          done

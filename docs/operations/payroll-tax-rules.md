@@ -71,11 +71,24 @@ run rootedops_payroll.services.tax_context.record_historical_payment_date \
 
 A recorded date decides which quarter's reports include the slip. Compare with returns already filed.
 
+## Fiscal Years
+
+ERPNext refuses to record a document whose date no Fiscal Year covers. Its daily scheduler creates next year's only on the day exactly three days before the current one ends (28 December for a calendar year), in the site's time zone. If the scheduler is stopped that day, nothing creates it later. Commerce dates orders and cash receipts in UTC, so from the evening of 31 December in Colorado they already need the new year.
+
+Check in early December, and again before New Year. This reads only:
+
+```bash
+docker compose -f docker/docker-compose.yml exec -T erpnext-backend \
+  bash -c 'cd sites && ../env/bin/python - "$@"' _ SITE < scripts/check_fiscal_year_readiness.py
+```
+
+It exits non-zero and lists each company and date without an enabled Fiscal Year in the next 60 days. Creating one is an accounting change: in ERPNext, add a **Fiscal Year** for 1 January to 31 December, with the same companies as the current one.
+
 ## Before the first 2027 payroll
 
 Do this after [deploying the app](erpnext-deployment.md) and before preparing any payroll paid in 2027. Repeat steps 2 to 6 for **each** employer; settings are never shared between employers.
 
-1. Confirm that a **Fiscal Year** covers 2027.
+1. Confirm that a **Fiscal Year** covers 2027: see [Fiscal Years](#fiscal-years).
 2. Record [payment dates of earlier salary slips](#payment-dates-of-earlier-salary-slips).
 3. **Add the 2027 employer setting** (search for *RootedOps Employer Tax Setting*). Effective 2027-01-01 to 2027-12-31.
    - FAMLI: participating or not, and size. The statewide rates fill from the year's rules; with fewer than 10 employees the employer rate is 0 unless paid voluntarily.
