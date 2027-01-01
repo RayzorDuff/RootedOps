@@ -66,6 +66,7 @@ User=boardop
 ExecStart=/usr/bin/rclone mount $REMOTE $POINT --devname=$REMOTE --config=/home/boardop/.config/rclone/rclone.conf --read-only --allow-other --default-permissions --uid=$(id -u boardop) --gid=33 --dir-perms=0550 --file-perms=0440 --umask=000
 ExecStop=/bin/fusermount -u $POINT
 MANUAL
+cp /etc/systemd/system/$UNIT "$WORK/manual.service"
 sudo systemctl daemon-reload
 sudo systemctl start $UNIT
 findmnt -no SOURCE,FSTYPE,OPTIONS "$POINT"
@@ -144,8 +145,14 @@ sleep 20
 ! running || fail "a deliberately stopped consumer was started"
 sudo docker start "$(wordpress)" >/dev/null
 
-step "Rollback restores the previous units"
+step "Rollback restores the hand-made unit and it serves the documents again"
 mounts rollback
-sudo systemctl is-enabled $UNIT >/dev/null 2>&1 || echo "mount unit returned to its previous enablement"
+cmp "$WORK/manual.service" /etc/systemd/system/$UNIT || fail "the hand-made unit was not restored"
+[[ ! -e /etc/systemd/system/rootedops-board-consumer.service ]] || fail "the consumer unit was left behind"
+# The runbook's commands after a rollback.
+sudo systemctl restart $UNIT
+sudo docker restart "$(wordpress)" >/dev/null
+eventually reads || fail "documents unavailable after rollback"
+! sudo -u ai-acceptance ls "$POINT" 2>/dev/null || fail "unrelated account can list the mount after rollback"
 echo
 echo "EXTERNAL_MOUNT_ACCEPTANCE_OK"

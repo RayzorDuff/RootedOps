@@ -50,7 +50,7 @@ To recover, check `systemctl status rclone-rootedpsyche-board.service rootedops-
 
 ### Roll back
 
-`sudo python3 scripts/external_mounts.py rollback` restores the units saved by the last install that changed them, or removes them if there were none. Keep the dedicated mount in use: the old whole-Drive paths are not a working fallback on a host where those mounts are owner-only.
+`sudo python3 scripts/external_mounts.py rollback` restores the units saved by the last install that changed them, or removes them if there were none. It does not restart anything: restart `rclone-rootedpsyche-board.service`, then restart the WordPress container. Keep the dedicated mount in use: the old whole-Drive paths are not a working fallback on a host where those mounts are owner-only.
 
 ## Publish BookWorks content
 
