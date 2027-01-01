@@ -36,6 +36,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Retiring legacy workspaces and Mac-AI](operations/agentworks-workspace-retirement.md)
 - [Moving work to another worker, and finding earlier work](operations/agentworks-reassignment.md)
 - [Exact-revision pull request check monitor](operations/agentworks-ci-monitor.md)
+- [Check branch rules and required checks](operations/agentworks-ci-governance.md)
 - [Retiring personal GitHub credentials from workers](operations/omnigent-github-credential-retirement.md)
 - [Worker GitHub repository access (SSH deploy keys)](operations/omnigent-github-access.md)
 - [Dell inference qualification](operations/dell-inference-qualification.md)
