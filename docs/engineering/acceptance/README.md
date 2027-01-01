@@ -18,6 +18,7 @@ Additional focused acceptance records:
 - [Commerce tax hardening](commerce-tax-hardening.md) covers the installation baseline, finance retry checks and outstanding checkout gates.
 - [Inventory & Commerce Mapping acceptance (Assignment A)](inventory-commerce-mapping.md)
 - [Recurring Commercial Catalog Publication acceptance & capacity benchmarks (Work Package B)](recurring-catalog-publication.md)
+- [ERPNext image recovery and platform upgrade](erpnext-platform-recovery.md) separates isolated evidence from the host and operator gates (#369).
 - [Commerce reboot acceptance](commerce-reboot.md) covers reboots, pauses, interrupted upgrades, restores and copied hosts on a disposable machine.
 - [Omnigent manual task recovery](omnigent-manual-task-recovery.md) separates the observed cross-account recovery from synthetic coverage.
 - [Omnigent ChatGPT migration and shared context retrieval](omnigent-chatgpt-migration.md) records isolated synthetic `v0.24.0` API acceptance, backup/restore verification, multi-scale search benchmarks, seven-scenario retrieval qualification, and explicit real-vs-mock component coverage (#208).
