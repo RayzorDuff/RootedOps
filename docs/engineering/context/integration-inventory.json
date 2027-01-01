@@ -3,14 +3,14 @@
   "tracking_issue": "#293",
   "audit": {
     "date": "2027-01-01",
-    "scope": "source, and systemd unit states on the production host",
+    "scope": "source, systemd unit states, containers and n8n publication on the production host",
     "revisions": {
       "RootedOps": "51e4a17810d204bc188ece892c7e062a401796ab",
       "MushroomProcess": "b8ec1414552e5a53bff75c610b4719d1f5432437",
       "SignatureGate": "503a8cf4b4ff2224bf2bbfd38ac0de0e6c86931a",
       "SignatureGate-Appsmith": "32053d4fbe4f96bbe80383fec35b76c78e97af57"
     },
-    "runtime_evidence": "Systemd unit names and states were read on 2027-01-01. Containers, published workflows, webhook authentication and bindings are not collected yet (#403).",
+    "runtime_evidence": "Systemd unit states, container names and states, and n8n publication states were read on 2027-01-01. Findings about inbound authentication were reported to the operator privately and are not recorded here.",
     "units_2027_01_01": {
       "running": [
         "dank-customer-inbox.service",
@@ -39,7 +39,15 @@
         "rootedops-postage-reconciliation.timer",
         "rootedops-woo-scheduler.timer"
       ]
-    }
+    },
+    "published_workflows_2027_01_01": [
+      "RootedOps - Catalog Requests",
+      "RootedOps - Catalog Item Groups",
+      "RootedOps - Catalog Run Outcomes",
+      "RootedOps - Colorado Tax Metadata",
+      "SignatureGate - Cash Deposit to ERPNext",
+      "SignatureGate - ERP Bank Accounts"
+    ]
   },
   "infrastructure_paths": [
     {
@@ -55,13 +63,7 @@
       "reason": "Host mounts for backup and board documents (#394)"
     }
   ],
-  "open_gates": [
-    {
-      "id": "runtime-evidence",
-      "issue": "#403",
-      "description": "Read-only comparison of containers, published workflows and webhook authentication with this inventory; unit states are done"
-    }
-  ],
+  "open_gates": [],
   "integrations": [
     {
       "id": "order-receiver",
@@ -142,8 +144,7 @@
       "issue": "#408",
       "depends_on": [
         "order-receiver",
-        "order-operator",
-        "runtime-evidence"
+        "order-operator"
       ],
       "drift": "Cross-application business schedule outside n8n. The code pins https://erp.danks.store and connects directly to MushroomProcess PostgreSQL.",
       "credentials": [
@@ -432,8 +433,7 @@
       "issue": "#407",
       "depends_on": [
         "legacy-host-units",
-        "mp-commercial-inventory-sync",
-        "runtime-evidence"
+        "mp-commercial-inventory-sync"
       ],
       "drift": "Business schedule outside n8n. Runs as root and needs the WordPress container on the same host, so WooCommerce cannot be hosted separately.",
       "credentials": [
@@ -517,9 +517,6 @@
       "target": "First migration. n8n schedules one bounded run of the unchanged code through an authenticated endpoint and shows failed and held events. The ledger stays authoritative and is not replayed.",
       "phase": 2,
       "issue": "#405",
-      "depends_on": [
-        "runtime-evidence"
-      ],
       "drift": "Notifications and a business schedule outside n8n; failures are not visible remotely.",
       "credentials": [
         "COMMERCE_LIVE_MP_DSN",
@@ -718,10 +715,7 @@
       "target": "Put the units under version control first. Then n8n schedules the inbound worker; ERPNext keeps validation and requests projection through n8n.",
       "phase": 2,
       "issue": "#406",
-      "depends_on": [
-        "runtime-evidence"
-      ],
-      "drift": "The installed units exist only in an archived guide. Backup fencing and ERPNext upgrades name the timer, and fencing refuses a host without it, so a rebuilt host is incomplete. ERPNext calls WooCommerce from its own scheduler.",
+      "drift": "The installed units match an archived guide and have no maintained source. Backup fencing and ERPNext upgrades name the timer, and fencing refuses a host without it, so a rebuilt host is incomplete. ERPNext calls WooCommerce from its own scheduler.",
       "scheduler_events": [
         "rootedops_commerce.customer_sync.queue_projections"
       ]
@@ -756,9 +750,6 @@
       "target": "Replace the running order inbox receiver with the maintained one first: confirm one receiver, the same inbox and no pending work. Then remove both old units in an approved change.",
       "phase": 1,
       "issue": "#403",
-      "depends_on": [
-        "runtime-evidence"
-      ],
       "drift": "No unit source in Git. On 2027-01-01 the order inbox receiver was running, the stock timer was disabled, and no publication unit was installed."
     },
     {
@@ -1186,7 +1177,7 @@
       "target": "Separate the destinations. The WooCommerce part must stay off while the RootedOps publisher is the writer; remove the Ecwid part when Ecwid is retired.",
       "phase": 4,
       "issue": "#407",
-      "drift": "A second possible WooCommerce stock writer."
+      "drift": "A second possible WooCommerce stock writer. Not published on 2027-01-01."
     },
     {
       "id": "mp-ecwid",

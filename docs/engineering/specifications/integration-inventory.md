@@ -2,13 +2,13 @@
 
 This guide lists every integration between applications, says where each one should run, and gives the order of the changes. The rules are in the [integration architecture](integration-architecture.md). The source is the machine-readable [inventory](../context/integration-inventory.json), which also records authority, durable state, idempotency, diagnostics and credentials for each entry.
 
-**Scope of the evidence.** The entries come from source at the revisions named in the inventory. Systemd unit names and states were read on the production host on 2027-01-01. Containers, published workflows and webhook authentication are still unknown ([#403](https://github.com/RayzorDuff/RootedOps/issues/403)). Nothing here authorizes a deployment or migration.
+**Scope of the evidence.** The entries come from source at the revisions named in the inventory. Systemd unit states, containers and n8n publication states were read on the production host on 2027-01-01 ([#403](https://github.com/RayzorDuff/RootedOps/issues/403)). Findings about inbound authentication went to the operator privately. Nothing here authorizes a deployment or migration.
 
 ## Findings
 
 1. **Seven host timers run business schedules:** order admission, stock publication, customer notifications, postage accounting, USPS tracking, catalog tax and the WooCommerce scheduler. An eighth buys postage and should stay a restricted worker. Apart from a status on some pages, failures are visible only in the host journal.
 2. **Some installed units have no maintained source.** The customer sync service and timer exist only in an archived guide, yet backup fencing and ERPNext upgrades depend on the timer.
-3. **Stock publication has more than one possible writer** and needs the WordPress container on the same host.
+3. **Stock publication needs the WordPress container on the same host.** Source allows a second writer, but only one was active on 2027-01-01.
 4. **The replacement pattern already exists.** Catalog requests and Colorado tax metadata use an n8n schedule and a socket-activated endpoint. The ERPNext bank account list shows the pattern for selection lists: read on demand, keep no copy.
 5. **SignatureGate writes MushroomProcess tables directly** from its workflows instead of calling an interface that MushroomProcess owns.
 6. **Legacy workflows remain** from Airtable, Ecwid and Clover. Some are still marked active in their exports.
@@ -24,6 +24,13 @@ This guide lists every integration between applications, says where each one sho
 | Installed, not active | `rootedops-order-receiver`, `dank-woo-stock`, postage reconciliation, WooCommerce scheduler, catalog tax and its four participants |
 
 Three differences from the source matter. The older order inbox receiver serves orders while the maintained receiver is off. Postage accounting is installed but does not run, so its migration in #405 has no active timer to replace. The WooCommerce scheduler, which also redelivers missed order webhooks, does not run either. These are states at one moment, not proof of correct operation.
+
+In n8n:
+
+- The RootedOps catalog, tax metadata, cash deposit and bank account workflows are published. The bank CSV import is not.
+- Stock has one writer: the n8n Commercial Inventory Sync is unpublished and the older stock timer is disabled, so only the RootedOps publisher runs.
+- The Ecwid workflows, the Clover payment poller and the Airtable workflows are not published. The daily reconciliation report is, so check whether its payment data is still current.
+- Some published workflows have another ID than the export in Git. Compare IDs before an import, or the import creates or changes a different copy.
 
 ## Current structure
 
@@ -140,7 +147,7 @@ The migration moves the schedules of **Host timers and services** to n8n and kee
 
 | Phase | Goal | Starts when |
 | --- | --- | --- |
-| 1 | Finish the installed evidence | The operator runs the container and workflow collection |
+| 1 | Replace the older order receiver; act on the installed evidence | The evidence is collected; each change needs its own approval |
 | 2 | Customer notifications, customer sync, on-demand selection lists | Phase 1 evidence for the affected units |
 | 3 | Postage accounting, USPS tracking, catalog tax, cross-repository fixes | Notifications accepted in n8n |
 | 4 | Stock publication, then order admission | Phase 3 accepted; commerce acceptance work closed |
@@ -152,10 +159,10 @@ Risk and remote visibility set the order: notifications change no money or stock
 
 | Phase | Integration | Drift | Depends on | Issue |
 | --- | --- | --- | --- | --- |
-| 1 | Hand-installed legacy commerce units | No unit source in Git. On 2027-01-01 the order inbox receiver was running, the stock timer was disabled, and no publication unit was installed. | `runtime-evidence` | [#403](https://github.com/RayzorDuff/RootedOps/issues/403) |
+| 1 | Hand-installed legacy commerce units | No unit source in Git. On 2027-01-01 the order inbox receiver was running, the stock timer was disabled, and no publication unit was installed. | none | [#403](https://github.com/RayzorDuff/RootedOps/issues/403) |
 | 2 | ERPNext Item Group refresh | A schedule, endpoint and stored copy only to fill a selection list. | none | [MushroomProcess#217](https://github.com/RayzorDuff/MushroomProcess/issues/217) |
-| 2 | Customer fulfillment and shipment notifications | Notifications and a business schedule outside n8n; failures are not visible remotely. | `runtime-evidence` | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
-| 2 | Customer profile sync between WooCommerce and ERPNext | The installed units exist only in an archived guide. Backup fencing and ERPNext upgrades name the timer, and fencing refuses a host without it, so a rebuilt host is incomplete. ERPNext calls WooCommerce from its own scheduler. | `runtime-evidence` | [#406](https://github.com/RayzorDuff/RootedOps/issues/406) |
+| 2 | Customer fulfillment and shipment notifications | Notifications and a business schedule outside n8n; failures are not visible remotely. | none | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
+| 2 | Customer profile sync between WooCommerce and ERPNext | The installed units match an archived guide and have no maintained source. Backup fencing and ERPNext upgrades name the timer, and fencing refuses a host without it, so a rebuilt host is incomplete. ERPNext calls WooCommerce from its own scheduler. | none | [#406](https://github.com/RayzorDuff/RootedOps/issues/406) |
 | 3 | Catalog tax reconciliation and four participant services | One timer and up to four resident services distribute data that changes rarely. Release 1.8.0 does not enable the four-participant path. | `checkout-tax` | [#252](https://github.com/RayzorDuff/RootedOps/issues/252) |
 | 3 | Actual postage accounting to ERPNext | Business schedule outside n8n. The unit and the code pin the ERPNext origin. | `commerce-notifications` | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
 | 3 | USPS tracking poll | Read-only carrier polling needs neither purchase authority nor a host timer. | `commerce-notifications` | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
@@ -170,10 +177,10 @@ Risk and remote visibility set the order: notifications change no money or stock
 | 3 | SignatureGate access to MushroomProcess products | Writes another application's tables directly, without a request key. | none | [#409](https://github.com/RayzorDuff/RootedOps/issues/409) |
 | 3 | Paper agreement and evidence upload | Two Appsmith actions reach NocoDB storage without n8n. | none | [#409](https://github.com/RayzorDuff/RootedOps/issues/409) |
 | 3 | Airtable product workflows | Exports are still marked active. | none | [#409](https://github.com/RayzorDuff/RootedOps/issues/409) |
-| 4 | Routine order admission cycle | Cross-application business schedule outside n8n. The code pins https://erp.danks.store and connects directly to MushroomProcess PostgreSQL. | `order-receiver`, `order-operator`, `runtime-evidence` | [#408](https://github.com/RayzorDuff/RootedOps/issues/408) |
-| 4 | MushroomProcess stock publication to WooCommerce | Business schedule outside n8n. Runs as root and needs the WordPress container on the same host, so WooCommerce cannot be hosted separately. | `legacy-host-units`, `mp-commercial-inventory-sync`, `runtime-evidence` | [#407](https://github.com/RayzorDuff/RootedOps/issues/407) |
+| 4 | Routine order admission cycle | Cross-application business schedule outside n8n. The code pins https://erp.danks.store and connects directly to MushroomProcess PostgreSQL. | `order-receiver`, `order-operator` | [#408](https://github.com/RayzorDuff/RootedOps/issues/408) |
+| 4 | MushroomProcess stock publication to WooCommerce | Business schedule outside n8n. Runs as root and needs the WordPress container on the same host, so WooCommerce cannot be hosted separately. | `legacy-host-units`, `mp-commercial-inventory-sync` | [#407](https://github.com/RayzorDuff/RootedOps/issues/407) |
 | 4 | WooCommerce background work and missed webhook redelivery | The redelivery half is cross-application reconciliation. Uses docker exec as root. | `order-receiver` | [#408](https://github.com/RayzorDuff/RootedOps/issues/408) |
-| 4 | Commercial inventory sync to Ecwid, ERPNext and WooCommerce | A second possible WooCommerce stock writer. | none | [#407](https://github.com/RayzorDuff/RootedOps/issues/407) |
+| 4 | Commercial inventory sync to Ecwid, ERPNext and WooCommerce | A second possible WooCommerce stock writer. Not published on 2027-01-01. | none | [#407](https://github.com/RayzorDuff/RootedOps/issues/407) |
 | 5 | Google and Meta replacement feeds | None; lifecycle change only. | none | [#155](https://github.com/RayzorDuff/RootedOps/issues/155) |
 | 5 | Ecwid catalog and orders | None; lifecycle change only. | none | [#155](https://github.com/RayzorDuff/RootedOps/issues/155) |
 | 5 | Clover payment matching and daily report | None; lifecycle change only. | none | [#375](https://github.com/RayzorDuff/RootedOps/issues/375) |
