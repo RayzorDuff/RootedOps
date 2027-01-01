@@ -45,6 +45,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - AgentWorks 0.1.1 (development increment toward 0.2.0): add an opt-in browser launch for workers, approved at the identity provider for the exact repositories, permissions and commits (#368, #317, #318, #212). Managed sessions also stop loading claude.ai connectors. Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - Expose customer shipping, returns, terms and privacy policies in the Dank storefront footer and preserve the previous privacy policy URL with a permanent redirect.
 - Verify matched MailFlow custom image builds, isolated upgrade and recovery, and immutable image-pair deployment preflight (#144). Not deployed.
+- Add OrgWorks email and authentication provisioning for isolated evaluation (#178): native Appsmith controls behind Authentik admission, organization-scoped approvals, a PostgreSQL lifecycle ledger, n8n workflows, private credential delivery to MailFlow and encrypted recovery. Browser sessions check Authentik token revocation. Not deployed.
 
 ## [1.8.0] - 2026-12-28
 
