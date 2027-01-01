@@ -310,7 +310,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         # Journal line without headers or bodies.
-        sys.stderr.write('catalog-%s %s\n' % (self.server.endpoint.service, fmt % args))
+        endpoint = self.server.endpoint
+        sys.stderr.write('%s %s\n' % (getattr(endpoint, 'log_name', 'catalog-' + endpoint.service), fmt % args))
 
 
 class _Server:

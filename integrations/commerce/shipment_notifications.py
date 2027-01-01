@@ -1696,6 +1696,15 @@ def _main():
     standing = bool(args.authorization) and isolated is None and cfg.get('site_key') == 'danks.store'
     standing_paid = paid_policy if standing else None
     standing_cash = cash_policy if standing else None
+    # One run at a time, whether the timer or the n8n endpoint started it. The lock ends with the process.
+    import fcntl
+    lock = open(args.ledger.with_name(args.ledger.name + '.lock'), 'a')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        print(json.dumps({'ok': True, 'enabled': True, 'busy': True, 'dispatched': []}))
+        return
     conn = sqlite3.connect(str(args.ledger))
     try:
         init_ledger(conn)
@@ -1762,6 +1771,7 @@ def _main():
         print(json.dumps({'ok': True, 'enabled': True, 'transport': 'woocommerce_native', 'dispatched': summary}, default=str))
     finally:
         conn.close()
+        lock.close()
 
 
 if __name__ == '__main__':
