@@ -26,6 +26,7 @@ Added: `rootedops-github capacity`, a read-only reconciliation report, routing t
 
 Opt-in: capacity admission for the launch page and supervised waves, with deferral and `--resume`; the Dell readiness configuration.
 - AgentWorks: a read-only check that branch rules and required checks match a reviewed contract ([guide](../operations/agentworks-ci-governance.md), [#370](https://github.com/RayzorDuff/RootedOps/issues/370)). It changes no rule.
+- AgentWorks: worker isolation threat model, with what must be shown before worker containers are used ([#335](https://github.com/RayzorDuff/RootedOps/issues/335)).
 
 - AgentWorks: allow an explicit native Claude Auto permission-mode selection for supervised manifest launches; retain Accept Edits by default and record the requested mode in the approved wave receipt. A live supervised batch launched with native Auto requested; effective mode remains an operator UI check.
 
