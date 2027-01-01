@@ -21,8 +21,16 @@ The versions production runs now must be read on the host with `scripts/erpnext_
 | Imports and jobs | Same suite: app imports and a finished job on the `short` and `long` queues | A scheduled job observed to run; only the scheduler service is checked |
 | Payroll | Payroll acceptance on the release image after recreation: lifecycle, worker and browser finalization | Restored historical payroll |
 | Commerce | `rootedops_commerce` tests on the services with the rebuilt apps volume | Restored receipts and orders |
-| Assets and websocket | Image parity requests a public file of each of the six apps, and a websocket handshake, through the frontend | A browser session |
+| Assets and websocket | Image parity requires Frappe and ERPNext files and a websocket handshake through the frontend, and reports the other four apps | **Gap, below.** A browser session |
 | Every persistent volume and image captured | Capture refuses a mount it cannot place. `tests/test_host_recovery.py` checks every volume declared in `docker/docker-compose.yml` and the image identity of every ERPNext service | Volumes that exist only on the host; an independent restore |
+
+### Gap: app assets on the recorded platform
+
+On `frappe/erpnext:v16.13.0`, recreated services have no `sites/assets/hrms` ([run 53117825440](https://github.com/RayzorDuff/RootedOps/actions/runs/53117825440)). HRMS loads `hrms.bundle.js` and `hrms.bundle.css` on every desk page.
+
+That image declares `sites/assets` as a volume, so each container gets its own. The links `erpnext-configurator` and the bootstrap create stay in their own containers' volumes, and they never covered HRMS or Employee Self Service. Newer images keep assets in the image instead, which is why runs on the floating tag did not show it. Production can differ: Compose keeps these volumes when it recreates a container, but not when the container is removed first. Check on the host, read-only, before removing any ERPNext container.
+
+Choosing the remedy belongs to the platform work: assets built into the image for all six apps, or a shared volume, which [#239](https://github.com/RayzorDuff/RootedOps/issues/239) deliberately did not introduce over live mounts.
 
 Minecraft is a bind-mounted snapshot outside full recovery, as the recovery manifest states.
 
