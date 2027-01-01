@@ -225,6 +225,92 @@ ADMIN_EXPLANATIONS = {
         'ERPNext authoritative item tax classification is missing or mismatched',
         'Update the approved ERPNext item tax classification before retrying.',
     ),
+    'owner_distribution_decision_required': (
+        'This order looks like an owner gift, but no enabled owner-gift policy covers it',
+        'Ask the owner or accounting to review the gift policy: coupon, items, amount and dates. '
+        'Once a policy covers the order, the decision appears here.',
+    ),
+    'owner_distribution_review': (
+        'The order does not meet the conditions of the approved owner-gift policy',
+        'Compare the order with the policy: approved gift coupon, zero merchandise, shipping and tax, and no payment.',
+    ),
+    'promotional_distribution_decision_required': (
+        'This free order needs a promotion decision, but no enabled promotion policy covers it',
+        'Ask accounting to review the promotion policy: coupon, items, amount and dates. '
+        'Once a policy covers the order, the decision appears here.',
+    ),
+    'shipping_discrepancy_decision_required': (
+        'The shipping charge or method differs from policy, and no enabled exception policy covers it',
+        'Compare the shipping method and charge in WooCommerce with the approved shipping policy. '
+        'Ask accounting to review the policy or correct the order.',
+    ),
+    'tax_collection_scope_review': (
+        'It is not confirmed whether sales tax must be collected for this destination',
+        'Ask accounting to confirm registration and collection for the destination, then retry admission.',
+    ),
+    'tax_remittance_readiness_review': (
+        'Tax was calculated, but paying it to this jurisdiction is not set up',
+        'Ask accounting to complete the remittance setup for the jurisdiction, then retry admission.',
+    ),
+    'mapping_review': (
+        'An ordered product could not be matched to its approved catalog mapping',
+        'Check the SKU and WooCommerce product/variation ID in Inventory & Commerce Mapping, then retry admission.',
+    ),
+    'target_error': (
+        'Admission stopped after repeated unexpected errors',
+        'Ask an administrator to check the order worker log and the MushroomProcess and ERPNext connections. '
+        'Retry only after checking which documents already exist.',
+    ),
+    'erp_preflight:transport': (
+        'ERPNext could not be reached while checking the order',
+        'Ask an administrator to check that ERPNext is running and reachable, then retry admission.',
+    ),
+    'erp_staging:transport': (
+        'The connection to ERPNext was lost while creating the order',
+        'Check whether ERPNext already has a Sales Order for this WooCommerce order, then retry admission.',
+    ),
+    'erp_preflight:http_error': (
+        'ERPNext returned an error while checking the order',
+        'Ask an administrator to check the ERPNext error log for this order, then retry admission.',
+    ),
+    'erp_staging:http_error': (
+        'ERPNext returned an error while creating the order',
+        'Check the ERPNext error log and whether a Sales Order already exists, then retry admission.',
+    ),
+    'erp_preflight:invalid_response': (
+        'ERPNext answered the order check in an unexpected format',
+        'Ask an administrator to compare the installed ERPNext commerce app version with RootedOps.',
+    ),
+    'erp_staging:invalid_response': (
+        'ERPNext answered the order creation in an unexpected format',
+        'Check whether a Sales Order already exists. Then compare the installed ERPNext commerce app version with RootedOps.',
+    ),
+    # Steps reported by admission_status() when the receipt itself has no error.
+    'review_and_admit': (
+        'The order was received but has not been admitted to MushroomProcess',
+        'Ask an administrator to check that automatic admission is running, then refresh.',
+    ),
+    'finish_erp_target': (
+        'Stock is held, but the ERPNext order was not created',
+        'Ask an administrator to check the order worker and ERPNext, then retry admission.',
+    ),
+    'review_order_status': (
+        'The WooCommerce order is not in a status that can be fulfilled',
+        'Check the order status, payment and any cancellation in WooCommerce.',
+    ),
+    'reconcile_delivery_revision': (
+        'WooCommerce has a newer version of this order than the one admitted',
+        'Check what changed in WooCommerce. Hold preparation until the newer version is admitted.',
+    ),
+    'verify_financial_evidence_and_reservation': (
+        'The payment is not verified yet, so the stock reservation is not confirmed',
+        'This normally finishes by itself within a few minutes; refresh to see it. '
+        'If it does not, check the payment in WooCommerce and Clover, and ask accounting if it is missing.',
+    ),
+    'verify_invoice_link': (
+        'The ERPNext Sales Invoice is not linked to the order yet',
+        'Ask accounting to check the Sales Invoice for this order in ERPNext, then refresh.',
+    ),
     'above_automatic_admission_limit': (
         'Order total exceeds the approved automatic admission ceiling',
         'Verify the existing Clover capture and review the order with accounting. Confirm the current ERP admission ceiling or document the disposition of the capture.',
