@@ -1,0 +1,127 @@
+{
+  "id": "OrgWorksWorkforce01",
+  "name": "orgworks-workforce-synthetic-worker",
+  "active": false,
+  "nodes": [
+    {
+      "id": "run-worker",
+      "name": "Run worker",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "claim-approved-step",
+      "name": "Claim approved step",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT request_id, name, provider, lease, payload FROM orgworks_workforce.claim()",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "OrgWorksFixture1",
+          "name": "OrgWorks synthetic ledger"
+        }
+      }
+    },
+    {
+      "id": "apply-synthetic-provider",
+      "name": "Apply synthetic provider",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT $1::uuid AS request_id, $2::text AS name, $4::uuid AS lease, result.* FROM orgworks_workforce_synthetic.apply($1::uuid, $2::text, $3::text, $5::jsonb) result",
+        "options": {
+          "queryReplacement": "={{ [$json.request_id, $json.name, $json.provider, $json.lease, JSON.stringify($json.payload)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "OrgWorksFixture1",
+          "name": "OrgWorks synthetic ledger"
+        }
+      }
+    },
+    {
+      "id": "record-sanitized-receipt",
+      "name": "Record sanitized receipt",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT orgworks_workforce.finish($1::uuid, $2::text, $3::uuid, $4::orgworks.step_state, NULLIF($5::text, 'none')::uuid, NULLIF($6::text, 'none')) AS recorded",
+        "options": {
+          "queryReplacement": "={{ [$json.request_id, $json.name, $json.lease, $json.outcome, $json.reference || 'none', $json.reason || 'none'] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "OrgWorksFixture1",
+          "name": "OrgWorks synthetic ledger"
+        }
+      }
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "connections": {
+    "Run worker": {
+      "main": [
+        [
+          {
+            "node": "Claim approved step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim approved step": {
+      "main": [
+        [
+          {
+            "node": "Apply synthetic provider",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply synthetic provider": {
+      "main": [
+        [
+          {
+            "node": "Record sanitized receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
