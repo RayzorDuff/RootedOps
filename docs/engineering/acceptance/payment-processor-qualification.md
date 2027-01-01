@@ -51,7 +51,7 @@ Findings from published sources, read on 2027-01-01. None was tested on an accou
 | Merchant identity | A [charge](https://docs.stripe.com/api/charges/object) does not name its account. The adapter asks which account the key belongs to. Confirm that a restricted read-only key may do so |
 | Events | [Signed, repeated and unordered](https://docs.stripe.com/webhooks). They only trigger a new read |
 | Fees and payouts | [Balance transactions](https://docs.stripe.com/api/balance_transactions/object) give gross, fee and net. Itemized payout reports need [automatic payouts](https://docs.stripe.com/reports/payout-reconciliation) |
-| Permitted business | The [restricted list](https://stripe.com/legal/restricted-businesses) names neither mushrooms nor spores. It prohibits drug-related items and nutraceuticals with harmful claims, and says it is not exhaustive. Ask Stripe in writing, with a truthful description of gourmet and functional products and cultivation supplies, before enrolling |
+| Permitted business | The [restricted list](https://stripe.com/legal/restricted-businesses) names neither mushrooms nor spores. It prohibits drug-related items and nutraceuticals with harmful claims, and says it is not exhaustive. The application must describe the products truthfully; the operator answers any question from Stripe |
 
 `stripe_evidence.py` is a candidate under the contract. It accepts test keys only.
 
@@ -88,19 +88,23 @@ GPS is not needed and should not be built first.
 | 2a | RootedOps: ERPNext posts a capture of any explicitly configured processor into its own clearing account | 1 | Native ERPNext suite posts Clover and a simulated second processor; unknown ones are refused |
 | 2b | MushroomProcess: changes below | 1 | Native PostgreSQL tests for both processors, attempts and guards |
 | 2c | RootedOps: worker gateway map and routing, completion scope per processor, WordPress clearance | 2a, 2b | Installed Woo suite: a switch of new sales, an old-processor refund read, rollback, no double collection |
-| 3 | Card at the door (#374): accept the signed cash tax snapshot for a card attempt, and post on the payment day | 2; accounting approves the posting day | The Windsor case and every failure listed in #374 |
-| 4 | Market sales (#330, #373): market policy entries, tax for `rest-api` orders, one-step handover | 2b; accounting approves each market | Two markets including a shared-ZIP boundary, cash and card, replays change nothing |
+| 3 | Card at the door (#374): accept the signed cash tax snapshot for a card attempt, and post on the payment day | 2 | The Windsor case and every failure listed in #374 |
+| 4 | Market sales (#330, #373): market policy entries, tax for `rest-api` orders, one-step handover | 2b; the tax and return for each market are recorded | Two markets including a shared-ZIP boundary, cash and card, replays change nothing |
 | 5 | Stripe qualification | Operator approval of account and test keys | Online test-mode checkout, then one approved live tap, refund and payout |
 | 6 | Switch new sales, then retire Clover | 5 and the list below | Every retirement item is signed off |
 
 Phases 3 and 4 work for cash and for Clover as well. Market cash (#330) needs phase 4 but not phases 3, 5 or 6, so it can go first if the next market is close.
 
-### Decisions for the operator and accounting
+### Decisions
 
-1. Is a card payment at the door posted on the day it is paid? Recommended: yes, as for cash.
-2. For each market and year: licence type, who files, and local rules.
-3. Is a second clearing account created for the new processor? Recommended: yes. Payouts are then reconciled separately, and phase 2a requires it.
-4. May Stripe be asked about the product range, and may a test account be created?
+Operator answers of 2027-01-01:
+
+1. **Posting day.** A card payment at the door is posted on the day it is paid, as for cash.
+2. **Market licences.** The operator has settled which licence applies at each current market. Licence details are kept outside this public repository. A licence does not by itself say which town's tax applies or which return reports the sale, so phase 4 still needs that for each market before its policy entry is approved.
+3. **Stripe and the product range.** The application describes the products openly. There is no separate advance enquiry; the operator answers if Stripe asks.
+4. **Closing Clover.** The operator handles the bank's terms and procedure. It is outside this work.
+
+Still open: whether the new processor gets its own clearing account (recommended, and required by phase 2a), and sales volume and ticket size by channel for the cost comparison.
 
 ### MushroomProcess changes for a later wave
 
@@ -119,7 +123,7 @@ No MushroomProcess file was changed.
 Keep the account `historical` from the day new sales move. Close it only when each item has a dated, recorded answer:
 
 - [ ] Replacement accepted in phase 5, and a written decision to switch
-- [ ] Fee, notice period, termination cost and date confirmed in writing by the bank
+- [ ] Operator confirms that the bank's closing terms and date are settled
 - [ ] No open Clover checkout, unposted capture, pending completion or unsettled payout
 - [ ] Refund period and dispute period after the last Clover sale have passed, or the bank confirms how to handle both after closure
 - [ ] Charges, refunds, disputes, fees, deposits and statements exported, with checksums, outside Git; retention period approved
