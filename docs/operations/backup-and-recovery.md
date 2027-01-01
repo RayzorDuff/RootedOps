@@ -35,6 +35,38 @@ Choose these settings for your installation after reviewing writers and recovery
 
 Maintain the existing schedule through its actual scheduler. Do not add a second cron entry while troubleshooting. Ensure staging has room for SQL dumps, archives and any custom images, and that the backup account can reach its configured remote. An unavailable required mount or changed inventory should fail the backup rather than produce a partial substitute.
 
+### Operational checks
+
+A backup succeeds only when the data is verified **and** applications work afterwards.
+
+| When | Check | On failure |
+| --- | --- | --- |
+| Before any interruption | External mounts (type, remote, read-only, access by Docker and the consumer, denial to unrelated accounts), backup destination, services already failing, endpoints | Nothing is stopped |
+| Before stopping, before and after archiving mounted files | The same mounts, not replaced since preflight | Stopped services are resumed; nothing is published |
+| After restart (each group in grouped mode) | Running, healthy where a healthcheck exists, still running shortly after, consumer can read its documents | Grouped mode stops no further group |
+| After the remote transfer | The same, plus HTTP probes, then restored commerce timers and no residual outage | `latest` is not advanced, nothing is pruned, exit status is nonzero |
+
+In global mode a snapshot taken before a readiness failure is still uploaded and verified, but it is not reported as a success.
+
+| Setting | Purpose |
+| --- | --- |
+| `BACKUP_HTTP_PROBES` | Public URLs to check, for example your site home pages. `URL` accepts 2xx and 3xx; `URL\|200,401` lists exact codes. Redirects are not followed. Running WordPress loopback ports are added automatically. |
+| `BACKUP_EXPECTED_DOWN_SERVICES` | Containers or services you left down or unhealthy on purpose. A cleanly stopped container (`docker stop`) is already treated as deliberate. |
+| `BACKUP_ALERT_COMMAND` | Executable run after a failed backup with the diagnostics directory as argument. |
+| `BACKUP_READINESS_SECONDS` | Time allowed for services to recover; default `300`. |
+| `BACKUP_DIAGNOSTICS_DIR` | Default `$LOCAL_STAGING_PARENT/diagnostics`. |
+| `ROOTEDOPS_MOUNT_DENIED_USERS` | Accounts that must not read document mounts; default every `ai-*` account. `nobody` is always tested. |
+
+Each run keeps a private directory with `events.jsonl`, service states before and after, and `status.json`; `last-success` names the newest fully successful timestamp. `status.json` says `success: true` only for a completed backup with verified recovery; preflight-only and image-plan runs record `not-a-backup`. They hold names, states and codes, not credentials or document names. RootedOps has no built-in notification service: failures print `ALERT:` lines to standard error, so make sure the scheduler mails or records them, or set `BACKUP_ALERT_COMMAND`. Outages that start between backups are not detected by this script; use external uptime monitoring for that.
+
+The backup account needs noninteractive sudo for Docker and for the access probes, which run `sh`, `setpriv`, `stat` and `ls` through `sudo -n`. Check this with the preflight-only run below before relying on the schedule.
+
+To run every check without stopping, capturing, uploading data or pruning (set this on the command line; a value in `.env` is ignored):
+
+```bash
+BACKUP_PREFLIGHT_ONLY=true bash backup/backup-stack.sh
+```
+
 ## Choose the consistency mode
 
 **Global mode** holds the captured application writers stopped for the shared snapshot interval and then resumes those previously running. It provides a wider common pause, but cannot make unknown external writers participate automatically.
@@ -49,7 +81,7 @@ Both modes retain inventory drift checks, archive validation, checksums, remote 
 
 With fencing enabled, the backup stops future triggers from `dank-customer-sync.timer`, `dank-woo-stock.timer` and, where installed, the scoped `rootedops-stock-publisher.timer`, the WooCommerce scheduler `rootedops-woo-scheduler.timer`, the USPS label timer `dank-usps-label@production.timer` and the other commerce writer timers, then waits for their corresponding service work to finish successfully. It does not terminate in-flight writers. A failed service or drain timeout aborts before SQL/file capture.
 
-Only timers active before backup are restarted. Timers remain fenced through remote publication and retention; container/timer cleanup also runs on failure, interrupt or termination. A hard kill or host power loss cannot run shell cleanup. After a reboot, an [enrolled host](commerce.md#reboots-pauses-and-restores) starts the commerce timers that the backup had stopped; containers that the backup had stopped, and other timers, require manual state reconciliation.
+Only timers active before backup are restarted. Timers remain fenced through capture and remote verification. They are restored, and confirmed active, before `latest` is advanced or anything is pruned; a timer that does not come back fails the backup. Container/timer cleanup also runs on failure, interrupt or termination. A hard kill or host power loss cannot run shell cleanup. After a reboot, an [enrolled host](commerce.md#reboots-pauses-and-restores) starts the commerce timers that the backup had stopped; containers that the backup had stopped, and other timers, require manual state reconciliation.
 
 A host without `dank-woo-stock.timer` is accepted only when `rootedops-stock-publisher.timer` is installed.
 
@@ -186,11 +218,49 @@ activation state.
 
 ## Failure handling and rollback
 
+If a backup reports `ALERT:`, read the named service and code, then the diagnostics directory. Nothing is repaired automatically except restarting what the backup stopped. For a document mount, follow [mount recovery](websites-and-publication.md#restarts-mount-loss-and-manual-recovery). For a container, inspect `sudo docker inspect` and its logs privately, correct the cause and start only that container. A `preflight` refusal means nothing was interrupted.
+
 A failed backup should retain its safety checks and alert the operator. Investigate inventory drift, missing mounts, space/quota, credentials or writer-drain failure before retrying. Do not disable drift detection or manually fill missing archives from another date.
 
 If grouped capture causes an operational problem, return the private mode setting to `global` and reconcile any scheduler override. Retain fencing where approved. Reverting the mode does not require database restoration or application recreation.
 
 After a crash, inspect actual container and timer states against the pre-run record; restore only previously active services. Do not start a timer merely because it exists or is enabled. A recovery rollback is a separate reviewed data operation and must account for writes made since the selected backup.
+
+## Production acceptance after a change to backup or mounts
+
+These steps interrupt production and need the operator's approval. Do them in order, in a maintenance window, with provider console access. Record the revision and results.
+
+### Deploy
+
+New backup code takes effect as soon as the operational checkout is updated, so finish these steps before the next scheduled run.
+
+```bash
+git -C /path/to/RootedOps rev-parse HEAD        # record the previous revision
+git -C /path/to/RootedOps pull --ff-only
+sudo python3 scripts/external_mounts.py install --operator OPERATOR_ACCOUNT   # add --restart if RESTART_PENDING
+sudo python3 scripts/external_mounts.py migrate-env
+sudo python3 scripts/external_mounts.py deploy
+sudo python3 scripts/external_mounts.py verify
+```
+
+Then add your public home pages to `BACKUP_HTTP_PROBES` and run `BACKUP_PREFLIGHT_ONLY=true bash backup/backup-stack.sh` as the scheduled backup account. To roll back, check out the recorded revision and run `rollback` first if the units changed.
+
+### Supervised backup without pruning
+
+```bash
+SKIP_BACKUP_PRUNE=true bash backup/backup-stack.sh
+```
+
+Confirm `Backup complete`, exit status 0, `status.json` with `success: true` and no residual outages, the public sites, commerce timers, and a signed-in Board Portal document retrieval.
+
+### Controlled reboot
+
+1. Confirm `systemctl is-enabled rclone-rootedpsyche-board.service rootedops-board-consumer.service` and `verify`.
+2. Record running containers and active timers, then reboot.
+3. Confirm the mount and `verify` succeed, WordPress and its database run, public endpoints answer, and timers match the record.
+4. Run the preflight-only check again.
+
+A full recovery acceptance additionally restores a snapshot into an isolated target as described above. The restore keeps captured Board documents in the quarantined bind directory; it never writes into a Drive mount.
 
 ## Verify your protection plan
 

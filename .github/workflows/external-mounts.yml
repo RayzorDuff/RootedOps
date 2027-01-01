@@ -1,0 +1,41 @@
+name: External application mounts
+on:
+  pull_request:
+    paths:
+      - 'scripts/external_mounts.py'
+      - 'scripts/backup_health.py'
+      - 'scripts/external_mount_acceptance.sh'
+      - 'backup/commerce-timer-fence.sh'
+      - 'scripts/recovery_bundle.py'
+      - 'config/external-mounts/**'
+      - 'backup/**'
+      - 'docker/docker-compose.wordpress.yml'
+      - '.env.example'
+      - 'tests/test_external_mount_recovery.py'
+      - 'tests/test_backup_recovery_health.py'
+      - 'tests/test_recovery_bundle.py'
+      - '.github/workflows/external-mounts.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  behaviour:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PyYAML==6.0.2
+      - run: python -m unittest discover -s tests -p 'test_external_mount_recovery.py' -v
+      - run: python -m unittest discover -s tests -p 'test_backup_recovery_health.py' -v
+  real-mount:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y rclone fuse3
+      - name: Real FUSE, systemd, Docker and account acceptance on synthetic files
+        run: bash scripts/external_mount_acceptance.sh

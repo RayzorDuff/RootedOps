@@ -820,8 +820,11 @@ import os,pathlib,shutil,sys
 root=pathlib.Path(os.environ['FIXTURE_ROOT']);args=sys.argv[1:]
 with (root/'remote-events').open('a') as f:f.write(' '.join(args)+'\n')
 if args[0]=='listremotes':print('fixture:')
-elif args[0]=='copy':shutil.copytree(args[-2],root/'remote',symlinks=True)
-elif args[0] in ('mkdir','check'):pass
+elif args[0]=='copy':
+ source=pathlib.Path(args[-2])
+ if (source/'latest').is_symlink() and (root/'remote').exists():(root/'remote'/'latest').symlink_to(os.readlink(source/'latest'))
+ else:shutil.copytree(source,root/'remote',symlinks=True)
+elif args[0] in ('mkdir','check','lsf'):pass
 else:raise SystemExit('unexpected rclone action')
 '''
 
@@ -831,6 +834,7 @@ class NightlyScriptTests(unittest.TestCase):
         import shutil
         checkout = root / 'RootedOps'
         for file in ('backup/backup-stack.sh', 'backup/volume-tools.sh', 'backup/commerce-timer-fence.sh', 'scripts/recovery_bundle.py',
+                     'scripts/external_mounts.py', 'scripts/backup_health.py', 'config/external-mounts/rootedpsyche-board.json',
                      'docker/docker-compose.yml', 'docker/scheduling/tymeslot.compose.yml'):
             dest = checkout / file
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -845,7 +849,8 @@ class NightlyScriptTests(unittest.TestCase):
             p.write_text(text)
             p.chmod(0o755)
         values = {'DOCKER_BIN': str(bin_dir / 'docker'), 'RCLONE_REMOTE': 'fixture',
-                  'LOCAL_STAGING_PARENT': str(root / 'stage'), 'SKIP_BACKUP_PRUNE': 'true'}
+                  'LOCAL_STAGING_PARENT': str(root / 'stage'), 'SKIP_BACKUP_PRUNE': 'true',
+                  'BACKUP_STABILITY_SECONDS': '0', 'BACKUP_READINESS_SECONDS': '1'}
         for prefix in ('SIG', 'MP_BRIDGE', 'LISTMONK', 'NC', 'DOCUMENSO'):
             for key in ('DB_NAME', 'DB_USER', 'DB_PASSWORD'):
                 values[prefix + '_' + key] = 'fixture'
@@ -996,7 +1001,8 @@ class NightlyScriptTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('Backup FAILED', result.stdout)
             self.assertFalse((root / 'remote').exists())
-            self.assertEqual((root / 'remote-events').read_text().splitlines(), ['listremotes'])
+            self.assertEqual([line.split()[0] for line in (root / 'remote-events').read_text().splitlines()],
+                             ['listremotes', 'mkdir'])
             events = [json.loads(line) for line in (root / 'events').read_text().splitlines()]
             self.assertIn(['start', 'n8n'], events)
             self.assertIn(['start', 'librechat-mongodb'], events)

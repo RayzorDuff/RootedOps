@@ -18,6 +18,9 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - AgentWorks: conversational chat can be given the user's local date, time and zone (#368).
 - AgentWorks: history search names its client, so that a proxy refusing Python's default name (HTTP 403, Cloudflare error 1010) no longer blocks recall (#208, #368).
+- Backups now verify external mounts, the destination and existing outages before stopping anything, and require applications to be running, healthy, able to read their documents and answering afterwards. Failures keep redacted diagnostics, can run an alert command, and never advance `latest` or prune (#394). Minecraft is restarted on failure like other services.
+- The Rooted Psyche Board documents are served by a dedicated read-only rclone mount installed from Git, with validation, migration of existing hosts, WordPress-only recreation, rebind after mount or host restarts and rollback; whole-Drive mounts stay owner-only (#148). Not deployed: see [websites and publication](docs/operations/websites-and-publication.md#board-document-mount).
+
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
 - AgentWorks 0.1.3 (development increment toward 0.2.0): opt-in conversational chat agents without execution tools, scoped history search through a pinned Dejavu release, and selective ChatGPT import with linked revisions of changed conversations (#368, #208). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - CI runs component acceptance suites only when a change can affect them, with shared and unrecognised paths running everything, weekly and release-candidate full runs, and one gate check per workflow. No required-check settings change.
