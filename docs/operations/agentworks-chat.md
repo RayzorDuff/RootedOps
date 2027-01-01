@@ -114,18 +114,7 @@ On that host, name the chat folder in `~/.config/agentworks/chat-host.json` (mod
 {"workspace": "/home/ACCOUNT/agentworks-chat"}
 ```
 
-**Install the host files first.** The restriction is code on the chat host, and deploying AgentWorks does not install it. Without it a Claude chat keeps Claude Code's own `Skill`, `ToolSearch` and question tools, the account's MCP servers and its auto-memory. From the approved checkout, new modules first so that a process starting meanwhile finds them:
-
-```bash
-D=/usr/local/lib/rootedops/enforcement
-sudo cp -a "$D" "$D.previous"
-for f in rootedops_chat_claude rootedops_chat_lock rootedops_launch rootedops_authz rootedops_host_gate \
-         rootedops_runner_gate rootedops_server_gate sitecustomize; do
-  sudo install -m 0644 "docker/omnigent/enforcement/$f.py" "$D/$f.py"
-done
-```
-
-The chat account's host service needs `PYTHONPATH` set to that folder ([host drop-ins](omnigent.md#launch-authorization-browser-and-programmatic-sessions)); restart it while it has no active session. The chat folder needs no authorization record. Claude agents are offered only on hosts you name with `--claude-host` (the `host_id` in that account's `~/.omnigent/config.yaml`). Sending a private scope to a hosted provider needs `--approve-context claude:SCOPE`.
+On an existing deployment use [managed activation](#managed-activation-claude-subscription) instead of writing these files by hand.
 
 Render the agents as the operator, from the deployment checkout:
 
@@ -151,6 +140,31 @@ bash scripts/omnigent_rollout.sh verify
 Render again whenever you re-activate pinned agents, so that `chat.env` lists both.
 
 **Roll back.** Remove the override from `compose_override_files` and apply again. Conversations are kept. `sudo bash scripts/install_agentworks_memory.sh --rollback` or `--uninstall` changes only the search program.
+
+## Managed activation (Claude subscription)
+
+`scripts/agentworks_chat_host.py` sets up one chat account and can be run again at any time. Describe the installation once in `/etc/agentworks/chat.json` (no secrets):
+
+```json
+{"account": "ACCOUNT", "server": "https://omnigent.example", "workspace": "/home/ACCOUNT/agentworks-chat",
+ "scope": "rootedops", "projects": ["RootedOps"], "disclose_private_history": false,
+ "checkout": "/home/OPERATOR/agentworks-release"}
+```
+
+`disclose_private_history` is the authorization to send these projects' history to Anthropic. While it is `false`, only the chat agent without recall is offered.
+
+| Command | What it does |
+| --- | --- |
+| `sudo python3 scripts/agentworks_chat_host.py host apply` | Gate code in `/usr/local/lib/rootedops/chat-enforcement`, the search program, and the account's chat folder, settings and host drop-in. Other accounts and the shared gate code are not touched |
+| `python3 scripts/agentworks_chat_host.py server apply` | As the operator, after `host apply`: renders the agents and adds the Compose override. Follow with a rollout |
+| `… host verify`, `… server verify` | Checks the above, Claude sign-in, and that the search index holds only the named projects |
+| `… host rollback`, `… server rollback` | Removes what `apply` added |
+
+The account needs `claude auth login` and `omnigent login` first. Restart its host service after `host apply` or `host rollback`, while it has no active session.
+
+**Enforcement mode.** The chat rules apply to chat sessions in every mode. In `off` and `audit` nothing restricts other sessions, including one started on the chat account, and any process of that account can use its Omnigent login to read every conversation that login can. Recall being limited to named projects does not change that; give the chat role to an account you trust with them.
+
+**Recovery.** The host backup does not include `/etc/agentworks/chat.json`, the chat account's settings or `/usr/local/lib/rootedops`. Keep a copy of the file; after a rebuild, sign the account in and run `host apply` and `server apply` again.
 
 ## Search
 
