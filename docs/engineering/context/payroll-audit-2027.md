@@ -24,7 +24,7 @@ Severity: P0 blocks correct 2027 payroll; P1 is a compliance or accounting risk 
 | 12 | P2 | Additional Medicare missing | Fixed |
 | 13 | P2 | The event cost report and the 2026 console script had their own tax logic | Report uses the shared rules; script refuses later pay |
 | 14 | P2 | Native Salary Slip submission skips freshness checks; NACHA date is not compared with the tax year | **Open**, documented |
-| 15 | P2 | Error Log can fail on an oversized title and hide the cause (#360) | Not reproduced; open. Frappe 16 already truncates titles; a case where sanitizing lengthens the truncated value was fixed in 16.35.0 ([frappe#42837](https://github.com/frappe/frappe/pull/42837)), later than the recorded production version. Confirm with the failing traceback before deciding on a platform upgrade |
+| 15 | P2 | Error Log can fail on an oversized title and hide the cause (#360) | Fixed in the payroll app for titles that grow when sanitized. Frappe cuts the title to 140 characters before sanitizing it, and 16.35.0 ([frappe#42837](https://github.com/frappe/frappe/pull/42837)) only changes which exception that raises, so a platform upgrade does not fix it. The caller in the original incident is still unknown without its traceback |
 
 ## Not verified
 

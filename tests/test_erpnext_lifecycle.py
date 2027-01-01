@@ -5,6 +5,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -266,6 +267,16 @@ class BackupAndContractTests(unittest.TestCase):
         fence = (ROOT / 'backup/commerce-timer-fence.sh').read_text()
         for unit in lifecycle.WRITER_UNITS:
             self.assertIn(unit, fence)
+
+    def test_rollback_clears_the_hooks_cached_by_the_newer_code(self):
+        calls = []
+        host = lifecycle.Host('erp.test', root=ROOT)
+        host.images.docker = lambda *a, **k: calls.append('tag')
+        host.call = lambda argv, **k: calls.append('clear-cache' if 'clear-cache' in argv else 'up' if 'up' in argv else argv)
+        host.parity = lambda *a: calls.append('parity') or []
+        with patch.object(lifecycle.parity, 'sync', lambda *a: calls.append('sync')):
+            host.restore_code('sha256:old', OLD, ['rootedops_payroll'])
+        self.assertEqual(['tag', 'sync', 'up', 'clear-cache', 'parity'], calls)
 
     def test_pinned_wheel_checksum_is_enforced(self):
         with tempfile.TemporaryDirectory() as folder:
