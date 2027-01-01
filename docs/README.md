@@ -25,6 +25,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Websites and approved publication](operations/websites-and-publication.md)
 - [Identity and access](operations/identity-and-access.md)
 - [AgentWorks: AI worker infrastructure](engineering/specifications/agentworks.md)
+- [AgentWorks 0.2.0 roadmap](engineering/context/agentworks-0.2.0-roadmap.md)
 - [Omnigent shared agent workspace](operations/omnigent.md)
 - [Issue-bound Omnigent work: request to cleanup](operations/omnigent-issue-lifecycle.md)
 - [Worker GitHub authentication (GitHub App broker)](operations/omnigent-github-app.md)
