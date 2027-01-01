@@ -8,6 +8,7 @@ MCP servers Omnigent passes, and no auto-memory. Sessions elsewhere are untouche
 credential is read, copied or configured here.
 """
 
+import datetime
 import importlib.abc
 import importlib.util
 import json
@@ -41,6 +42,27 @@ def is_chat_directory(cwd, home=None):
     return folder is not None and os.path.realpath(cwd or os.getcwd()) == folder
 
 
+def time_context(now=None):
+    """The chat host's clock in its time zone (``TZ`` of the host service), for every prompt."""
+    now = now or datetime.datetime.now().astimezone()
+    zone = os.environ.get("TZ") or now.tzname()
+    return (f"The user's current local date and time is {now:%A, %Y-%m-%d %H:%M} ({zone}, UTC{now:%z}). "
+            "Use this rather than any other date.")
+
+
+def add_time_hook(sdk, options):
+    matcher = getattr(sdk, "HookMatcher", None)
+    if matcher is None:
+        return
+
+    async def add_time(_payload, _tool_use_id, _context):
+        return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": time_context()}}
+
+    hooks = dict(getattr(options, "hooks", None) or {})
+    hooks["UserPromptSubmit"] = [*hooks.get("UserPromptSubmit", []), matcher(hooks=[add_time])]
+    options.hooks = hooks
+
+
 def _apply(module):
     from omnigent.version import VERSION
 
@@ -59,6 +81,7 @@ def _apply(module):
             options.tools = []
             options.strict_mcp_config = True
             options.env = {**(options.env or {}), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+            add_time_hook(sdk, options)
 
     cls._base_tools = chat_base_tools
     cls._install_framework_context_hook = chat_context_hook
