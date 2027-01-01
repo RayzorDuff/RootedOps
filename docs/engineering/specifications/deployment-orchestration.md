@@ -60,6 +60,12 @@ Existing maintained CLI tools can plug directly into `CliComponentAdapter` using
 - Database state classification (`scripts/clean_install_apps.py inspect-mp-db` / `inspect-sg-db`): distinguishes `empty`, `initialized`, `needs_forward_migration`, and `partial_or_unknown` from the repository's actual DDL/manifest rather than testing a single table.
 - Provenance-checked Compose resume (`scripts/host_recovery.py`): `owned_published_ports()` matches both `com.docker.compose.project` and the exact resolved `com.docker.compose.project.config_files` path; `start --resume` uses `start.lock` and skips a completed stage only after an independent live readback confirms its expected state.
 
+### Component selection and SignatureGate forward upgrades
+
+`plan --only-component ID` (repeatable) restricts a plan to those components and their prerequisite closure, and seals `selection` (requested, included, excluded). Without it every component of the mode is planned. Apply, verify, activate and fence act on the sealed stages only.
+
+`signaturegate-db` reads the pinned SignatureGate runner's `signaturegate-upgrade-report/1` report and never selects SQL itself. Existing data is current only when the live schema satisfies the target contract; table presence is not proof. Pending migrations require a sealed writer-fence reference; apply re-plans, refuses drift and open transactions, dumps, delegates, and verifies. A completed receipt from an earlier plan does not count as drift. See [SignatureGate deployment](../../operations/signaturegate-deployment.md).
+
 ## Coordination boundary and integrated C.6 commerce component
 
 | Area | Owner | Current state |
