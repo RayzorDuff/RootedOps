@@ -1,7 +1,7 @@
 name: Documentation integrity
 on:
   pull_request:
-    paths: ['**/*.md', 'docs/**', 'doc/**', 'erpnext/CHATGPT_HANDOFF*', 'config/deployment/**', 'tests/fixtures/**', 'releases/archive/**', 'scripts/check_documentation.py', 'scripts/validate_release.py', 'scripts/prepare_release.py', 'scripts/validate_coordinated_release.py', '.github/workflows/documentation.yml']
+    paths: ['**/*.md', 'docs/**', 'doc/**', 'erpnext/CHATGPT_HANDOFF*', 'config/deployment/**', 'tests/fixtures/**', 'releases/archive/**', 'scripts/check_documentation.py', 'scripts/check_integration_inventory.py', 'tests/test_integration_inventory.py', 'scripts/validate_release.py', 'scripts/prepare_release.py', 'scripts/validate_coordinated_release.py', '.github/workflows/documentation.yml']
 permissions:
   contents: read
 jobs:
@@ -15,6 +15,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 scripts/check_documentation.py
+      - run: python3 scripts/check_integration_inventory.py
       - run: python3 scripts/validate_release.py
       - run: python3 scripts/validate_coordinated_release.py
       - name: Validate release coordination according to publication state

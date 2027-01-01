@@ -1,0 +1,1528 @@
+{
+  "schema_version": 1,
+  "tracking_issue": "#293",
+  "audit": {
+    "date": "2027-01-01",
+    "scope": "source, systemd unit states, containers and n8n publication on the production host",
+    "revisions": {
+      "RootedOps": "51e4a17810d204bc188ece892c7e062a401796ab",
+      "MushroomProcess": "b8ec1414552e5a53bff75c610b4719d1f5432437",
+      "SignatureGate": "503a8cf4b4ff2224bf2bbfd38ac0de0e6c86931a",
+      "SignatureGate-Appsmith": "32053d4fbe4f96bbe80383fec35b76c78e97af57"
+    },
+    "runtime_evidence": "Systemd unit states, container names and states, and n8n publication states were read on 2027-01-01. Findings about inbound authentication were reported to the operator privately and are not recorded here.",
+    "units_2027_01_01": {
+      "running": [
+        "dank-customer-inbox.service",
+        "dank-woo-order-inbox.service",
+        "rootedops-checkout-tax.service",
+        "rootedops-order-operator.service"
+      ],
+      "timers_active": [
+        "dank-customer-sync",
+        "dank-usps-label@production",
+        "dank-usps-tracking@production",
+        "rootedops-commerce-notifications",
+        "rootedops-order-admission",
+        "rootedops-stock-publisher"
+      ],
+      "sockets_listening": [
+        "rootedops-catalog-metadata",
+        "rootedops-catalog-requests",
+        "rootedops-tax-metadata"
+      ],
+      "installed_inactive": [
+        "dank-woo-stock.timer",
+        "rootedops-catalog-tax.timer",
+        "rootedops-catalog-participant@ (checkout, erp, woo, worker)",
+        "rootedops-order-receiver.service",
+        "rootedops-postage-reconciliation.timer",
+        "rootedops-woo-scheduler.timer"
+      ]
+    },
+    "published_workflows_2027_01_01": [
+      "RootedOps - Catalog Requests",
+      "RootedOps - Catalog Item Groups",
+      "RootedOps - Catalog Run Outcomes",
+      "RootedOps - Colorado Tax Metadata",
+      "SignatureGate - Cash Deposit to ERPNext",
+      "SignatureGate - ERP Bank Accounts"
+    ]
+  },
+  "infrastructure_paths": [
+    {
+      "path": "config/omnigent/",
+      "reason": "AgentWorks credential broker"
+    },
+    {
+      "path": "config/agentworks/",
+      "reason": "AgentWorks"
+    },
+    {
+      "path": "config/external-mounts/",
+      "reason": "Host mounts for backup and board documents (#394)"
+    }
+  ],
+  "open_gates": [],
+  "integrations": [
+    {
+      "id": "order-receiver",
+      "name": "Signed WooCommerce order webhook receiver",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "systemd-service",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-order-receiver.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "integrations/commerce/production_order.py"
+        }
+      ],
+      "trigger": "Native WooCommerce webhook",
+      "systems": [
+        "WooCommerce",
+        "commerce inbox PostgreSQL"
+      ],
+      "authority": "WooCommerce is the order source; the inbox owns receipts.",
+      "durable_state": "commerce inbox (integrations/commerce/inbox.sql)",
+      "idempotency": "Signature check and event identity; duplicates are ignored.",
+      "diagnostics": "Host journal and authorization status only. Nothing in n8n or an operator page.",
+      "disposition": "retain",
+      "target": "Keep. The specification allows a native receiver that verifies and durably accepts events.",
+      "exception": {
+        "status": "not-required",
+        "basis": "Execution placement: native webhook receivers"
+      },
+      "credentials": [
+        "COMMERCE_LIVE_INBOX_DSN",
+        "webhook secret"
+      ],
+      "drift": "The maintained unit is installed but was inactive on 2027-01-01; the older dank-woo-order-inbox unit serves orders."
+    },
+    {
+      "id": "order-admission",
+      "name": "Routine order admission cycle",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "systemd-timer",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-order-admission.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-order-admission.timer"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "integrations/commerce/production_order.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "integrations/commerce/inbox.py"
+        }
+      ],
+      "trigger": "Timer, 60 s after the previous run",
+      "systems": [
+        "commerce inbox PostgreSQL",
+        "MushroomProcess PostgreSQL",
+        "ERPNext",
+        "WooCommerce",
+        "Clover"
+      ],
+      "authority": "ERPNext accounting; MushroomProcess reservations and fulfillment.",
+      "durable_state": "Inbox events, MushroomProcess reservations, ERPNext links",
+      "idempotency": "Stable order keys, guarded admission, receipts; financial uncertainty stops for review.",
+      "diagnostics": "Order status through the order operator; run failures only in the host journal.",
+      "disposition": "hybridize",
+      "target": "n8n schedules one bounded run of the unchanged domain code through an authenticated socket-activated endpoint. Cash posting moves with it, as the cash decision already requires.",
+      "phase": 4,
+      "issue": "#408",
+      "depends_on": [
+        "order-receiver",
+        "order-operator"
+      ],
+      "drift": "Cross-application business schedule outside n8n. The code pins https://erp.danks.store and connects directly to MushroomProcess PostgreSQL.",
+      "credentials": [
+        "COMMERCE_LIVE_INBOX_DSN",
+        "COMMERCE_LIVE_MP_DSN",
+        "ERP_AUTHORIZATION",
+        "evidence keys"
+      ]
+    },
+    {
+      "id": "order-operator",
+      "name": "Order operator API used by the Fulfillment page",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "systemd-service",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-order-operator.service"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "appsmith/datasources.json"
+        }
+      ],
+      "trigger": "Synchronous Appsmith request",
+      "systems": [
+        "commerce inbox PostgreSQL",
+        "MushroomProcess PostgreSQL"
+      ],
+      "authority": "The order inbox owns admission decisions.",
+      "durable_state": "Inbox decisions and attestations",
+      "idempotency": "Actor-bound decisions and bounded requeue.",
+      "diagnostics": "Answer shown on the Fulfillment page; host journal.",
+      "disposition": "retain",
+      "target": "Keep as the synchronous domain API.",
+      "exception": {
+        "status": "approved",
+        "basis": "Appsmith reaches a RootedOps API without n8n",
+        "review": "Order admission has moved to n8n (#408)",
+        "record": "docs/engineering/decisions/integration-placement.md"
+      },
+      "credentials": [
+        "COMMERCE_OPERATOR_INBOX_DSN",
+        "COMMERCE_OPERATOR_MP_DSN",
+        "COMMERCE_ORDER_OPERATOR_TOKEN"
+      ]
+    },
+    {
+      "id": "checkout-tax",
+      "name": "Checkout tax calculation and verification",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "systemd-service",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-checkout-tax.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "integrations/commerce/checkout_tax.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "wordpress/dank-mu-plugins/rootedops-jurisdiction.php"
+        }
+      ],
+      "trigger": "Synchronous request from WooCommerce checkout, 7 s limit",
+      "systems": [
+        "WooCommerce",
+        "Colorado GIS and rate services",
+        "ERPNext (read)"
+      ],
+      "authority": "ERPNext reviewed tax policy; WooCommerce owns checkout and payment.",
+      "durable_state": "Signed tax evidence on the order",
+      "idempotency": "Digest-bound evidence.",
+      "diagnostics": "Correlation ID in the host journal; refusal reason on the order.",
+      "disposition": "retain",
+      "target": "Keep the synchronous service. Which gates may refuse checkout is decided in #364 and #346.",
+      "exception": {
+        "status": "approved",
+        "basis": "Synchronous payment path",
+        "review": "#364 changes which checks may refuse checkout, or the tax provider changes",
+        "record": "docs/engineering/decisions/integration-placement.md"
+      },
+      "depends_on": [
+        "colorado-tax-metadata"
+      ]
+    },
+    {
+      "id": "colorado-tax-metadata",
+      "name": "Colorado tax administration metadata",
+      "owner": "RootedOps",
+      "kind": "reference-data",
+      "placement": "n8n-endpoint",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "n8n/RootedOps - Colorado Tax Metadata.json"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-tax-metadata.socket"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-tax-metadata@.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_tax_metadata_endpoint.py"
+        }
+      ],
+      "trigger": "n8n schedule, every 6 h",
+      "systems": [
+        "Colorado Department of Revenue"
+      ],
+      "authority": "State publications",
+      "durable_state": "Validated cache with last known good copy",
+      "idempotency": "Exclusive lock, freshness check, atomic publish",
+      "diagnostics": "n8n execution list with outcome, correlation ID and sanitized error.",
+      "disposition": "retain",
+      "target": "Conforms. Policy evidence needs durability, so the cache stays."
+    },
+    {
+      "id": "catalog-requests",
+      "name": "Operator-authorized catalog requests",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "n8n-endpoint",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "n8n/RootedOps - Catalog Requests.json"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "n8n/RootedOps - Catalog Run Outcomes.json"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-catalog-requests.socket"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-catalog-requests@.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_catalog_endpoint.py"
+        }
+      ],
+      "trigger": "n8n schedule, every minute",
+      "systems": [
+        "MushroomProcess PostgreSQL",
+        "ERPNext",
+        "WooCommerce"
+      ],
+      "authority": "ERPNext commercial content; MushroomProcess request ledger",
+      "durable_state": "MushroomProcess request rows with claims and attempts",
+      "idempotency": "Claim tokens, skip-locked claims, bounded reconciliation",
+      "diagnostics": "n8n execution list with outcome, correlation ID and sanitized error. Request status on the catalog page.",
+      "disposition": "retain",
+      "target": "Conforms. This is the reference pattern for the workers that still use host timers."
+    },
+    {
+      "id": "catalog-item-groups",
+      "name": "ERPNext Item Group refresh",
+      "owner": "RootedOps",
+      "kind": "reference-data",
+      "placement": "n8n-endpoint",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "n8n/RootedOps - Catalog Item Groups.json"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-catalog-metadata.socket"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-catalog-metadata@.service"
+        }
+      ],
+      "trigger": "n8n schedule, every 5 minutes",
+      "systems": [
+        "ERPNext (read)",
+        "MushroomProcess PostgreSQL"
+      ],
+      "authority": "ERPNext Item Groups",
+      "durable_state": "Snapshot in MushroomProcess",
+      "idempotency": "Lock and freshness check",
+      "diagnostics": "n8n execution list with outcome, correlation ID and sanitized error.",
+      "disposition": "migrate",
+      "target": "Read the list on demand through an authenticated n8n webhook, as the ERPNext bank account list does. Keep the queued refresh as fallback until accepted, then remove the 5-minute schedule.",
+      "phase": 2,
+      "issue": "RayzorDuff/MushroomProcess#217",
+      "drift": "A schedule, endpoint and stored copy only to fill a selection list."
+    },
+    {
+      "id": "catalog-tax",
+      "name": "Catalog tax reconciliation and four participant services",
+      "owner": "RootedOps",
+      "kind": "reference-data",
+      "placement": "systemd-timer",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-catalog-tax.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-catalog-tax.timer"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-catalog-participant@.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_catalog_reconcile.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_catalog_participant.py"
+        }
+      ],
+      "trigger": "Timer, 60 s after the previous run; four resident services",
+      "systems": [
+        "ERPNext",
+        "WooCommerce",
+        "MushroomProcess PostgreSQL",
+        "checkout and order worker configuration"
+      ],
+      "authority": "ERPNext tax classification",
+      "durable_state": "Policy generations and MushroomProcess readiness commits",
+      "idempotency": "Policy digests, staged activation and recovery",
+      "diagnostics": "Host journal and authorization status only. Nothing in n8n or an operator page.",
+      "disposition": "consolidate",
+      "target": "Do not enable this path further before #252 and #364 decide it. Read classifications on demand; keep only versioned policy evidence for calculation and audit.",
+      "phase": 3,
+      "issue": "#252",
+      "depends_on": [
+        "checkout-tax"
+      ],
+      "drift": "One timer and up to four resident services distribute data that changes rarely. Release 1.8.0 does not enable the four-participant path."
+    },
+    {
+      "id": "stock-publisher",
+      "name": "MushroomProcess stock publication to WooCommerce",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "systemd-timer",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-stock-publisher.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-stock-publisher.timer"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_stock_publish_local.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "wordpress/rootedops-commerce/rootedops-commerce.php"
+        }
+      ],
+      "trigger": "Timer, 60 s after the previous run",
+      "systems": [
+        "MushroomProcess PostgreSQL",
+        "WooCommerce"
+      ],
+      "authority": "MushroomProcess physical inventory",
+      "durable_state": "Publication revisions and readback receipts",
+      "idempotency": "Revision checks, exclusive lock, refusal beside the legacy publisher",
+      "diagnostics": "Host journal and authorization status only. Nothing in n8n or an operator page.",
+      "disposition": "hybridize",
+      "target": "Publish through an authenticated WooCommerce interface instead of docker exec; then let n8n schedule the bounded run. Exactly one stock writer stays active.",
+      "phase": 4,
+      "issue": "#407",
+      "depends_on": [
+        "legacy-host-units",
+        "mp-commercial-inventory-sync"
+      ],
+      "drift": "Business schedule outside n8n. Runs as root and needs the WordPress container on the same host, so WooCommerce cannot be hosted separately.",
+      "credentials": [
+        "COMMERCE_STOCK_MP_DSN",
+        "Docker access"
+      ]
+    },
+    {
+      "id": "woo-scheduler",
+      "name": "WooCommerce background work and missed webhook redelivery",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "systemd-timer",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-woo-scheduler.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-woo-scheduler.timer"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_woo_scheduler.py"
+        }
+      ],
+      "trigger": "Timer, 60 s after the previous run",
+      "systems": [
+        "WooCommerce",
+        "commerce inbox PostgreSQL (read)"
+      ],
+      "authority": "WooCommerce owns its queue and webhooks.",
+      "durable_state": "WooCommerce Action Scheduler and the inbox",
+      "idempotency": "The receiver ignores duplicates.",
+      "diagnostics": "Host journal and authorization status only. Nothing in n8n or an operator page.",
+      "disposition": "hybridize",
+      "target": "Keep the native background runner as host maintenance. Move the comparison of orders with the inbox to the order workflow when admission moves.",
+      "phase": 4,
+      "issue": "#408",
+      "depends_on": [
+        "order-receiver"
+      ],
+      "drift": "The redelivery half is cross-application reconciliation. Uses docker exec as root."
+    },
+    {
+      "id": "commerce-notifications",
+      "name": "Customer fulfillment and shipment notifications",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "systemd-timer",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-commerce-notifications.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-commerce-notifications.timer"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "integrations/commerce/shipment_notifications.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "wordpress/dank-mu-plugins/rootedops-fulfillment.php"
+        }
+      ],
+      "trigger": "Timer, 60 s after the previous run",
+      "systems": [
+        "MushroomProcess PostgreSQL (read)",
+        "WooCommerce",
+        "Clover (read, optional)"
+      ],
+      "authority": "MushroomProcess physical milestones; WooCommerce sends the email.",
+      "durable_state": "SQLite ledger on the host and event receipts in WooCommerce",
+      "idempotency": "Event digests, cutoffs, age limit, uncertain deliveries stop for review",
+      "diagnostics": "Host journal and authorization status only. Nothing in n8n or an operator page.",
+      "disposition": "hybridize",
+      "target": "First migration. n8n schedules one bounded run of the unchanged code through an authenticated endpoint and shows failed and held events. The ledger stays authoritative and is not replayed.",
+      "phase": 2,
+      "issue": "#405",
+      "drift": "Notifications and a business schedule outside n8n; failures are not visible remotely.",
+      "credentials": [
+        "COMMERCE_LIVE_MP_DSN",
+        "COMMERCE_WOO_FULFILLMENT_AUTHORIZATION",
+        "completion keys"
+      ]
+    },
+    {
+      "id": "postage-reconciliation",
+      "name": "Actual postage accounting to ERPNext",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "systemd-timer",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-postage-reconciliation.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-postage-reconciliation.timer"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "integrations/commerce/postage_reconciliation.py"
+        }
+      ],
+      "trigger": "Timer, 2 min after the previous run",
+      "systems": [
+        "MushroomProcess PostgreSQL",
+        "ERPNext"
+      ],
+      "authority": "Carrier receipts in MushroomProcess; ERPNext accounting",
+      "durable_state": "Cost events with attempts and acknowledgement",
+      "idempotency": "Signed evidence, unique reference, bounded attempts, variance review",
+      "diagnostics": "Host journal and authorization status only. Nothing in n8n or an operator page.",
+      "disposition": "hybridize",
+      "target": "Same endpoint pattern as notifications, after that migration is accepted. Make the ERPNext origin a reviewed setting.",
+      "phase": 3,
+      "issue": "#405",
+      "depends_on": [
+        "commerce-notifications"
+      ],
+      "drift": "Business schedule outside n8n. The unit and the code pin the ERPNext origin.",
+      "credentials": [
+        "MP_POSTAGE_DSN",
+        "ERP_AUTHORIZATION",
+        "COMMERCE_POSTAGE_EVIDENCE_KEY"
+      ]
+    },
+    {
+      "id": "usps-label",
+      "name": "USPS postage purchase and cancellation",
+      "owner": "MushroomProcess",
+      "kind": "business",
+      "placement": "systemd-timer",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/dank-usps-label@.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/dank-usps-label@.timer"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "integrations/shipping/worker.py"
+        }
+      ],
+      "trigger": "Timer, 30 s after the previous run",
+      "systems": [
+        "MushroomProcess PostgreSQL",
+        "USPS"
+      ],
+      "authority": "MushroomProcess shipping boxes; USPS receipts",
+      "durable_state": "Box state, purchase ID, quote claims",
+      "idempotency": "No repeat after an uncertain purchase; explicit reconcile",
+      "diagnostics": "Box status on the shipping page; host journal.",
+      "disposition": "retain",
+      "target": "Keep the restricted purchasing worker. n8n may request work through narrow authenticated interfaces, without the carrier credentials.",
+      "exception": {
+        "status": "approved",
+        "basis": "Restricted purchasing execution",
+        "review": "USPS credentials, the carrier or the purchase interface changes",
+        "record": "docs/engineering/decisions/integration-placement.md"
+      }
+    },
+    {
+      "id": "usps-tracking",
+      "name": "USPS tracking poll",
+      "owner": "MushroomProcess",
+      "kind": "business",
+      "placement": "systemd-timer",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/dank-usps-tracking@.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/dank-usps-tracking@.timer"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "integrations/shipping/worker.py"
+        }
+      ],
+      "trigger": "Timer, 10 min after the previous run",
+      "systems": [
+        "MushroomProcess PostgreSQL",
+        "USPS"
+      ],
+      "authority": "USPS events; MushroomProcess custody state",
+      "durable_state": "Tracking evidence on the box",
+      "idempotency": "Events are compared before a state change.",
+      "diagnostics": "Box status on the shipping page; host journal.",
+      "disposition": "hybridize",
+      "target": "n8n schedules the existing read-only poll through the endpoint pattern.",
+      "phase": 3,
+      "issue": "#405",
+      "depends_on": [
+        "commerce-notifications"
+      ],
+      "drift": "Read-only carrier polling needs neither purchase authority nor a host timer."
+    },
+    {
+      "id": "usps-pickup",
+      "name": "USPS carrier pickup jobs",
+      "owner": "MushroomProcess",
+      "kind": "business",
+      "placement": "manual",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "integrations/shipping/worker.py"
+        }
+      ],
+      "trigger": "Operator command",
+      "systems": [
+        "MushroomProcess PostgreSQL",
+        "USPS"
+      ],
+      "authority": "USPS pickup confirmation",
+      "durable_state": "Pickup rows in MushroomProcess",
+      "idempotency": "Explicit reconcile after uncertainty",
+      "diagnostics": "Command output; shipping page.",
+      "disposition": "hybridize",
+      "target": "Schedule, read and cancel pickups from n8n through an endpoint that cannot buy postage.",
+      "phase": 3,
+      "issue": "#405",
+      "depends_on": [
+        "usps-label"
+      ],
+      "drift": "Routine business action that needs shell access."
+    },
+    {
+      "id": "customer-sync",
+      "name": "Customer profile sync between WooCommerce and ERPNext",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "untracked-host-units",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "integrations/commerce/runtime.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "erpnext/apps/rootedops_commerce/rootedops_commerce/customer_sync.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "erpnext/apps/rootedops_commerce/rootedops_commerce/hooks.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "wordpress/dank-mu-plugins/rootedops-customer-webhook.php"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "backup/commerce-timer-fence.sh"
+        }
+      ],
+      "trigger": "Webhook receiver dank-customer-inbox, timer dank-customer-sync (15 s), ERPNext scheduler (5 min)",
+      "systems": [
+        "WooCommerce",
+        "ERPNext",
+        "commerce inbox PostgreSQL"
+      ],
+      "authority": "ERPNext customer records; WooCommerce accounts",
+      "durable_state": "Inbox signals and customer links with digests",
+      "idempotency": "Digests, locks, review on ambiguity",
+      "diagnostics": "Customer link status in ERPNext; host journal.",
+      "disposition": "hybridize",
+      "target": "Put the units under version control first. Then n8n schedules the inbound worker; ERPNext keeps validation and requests projection through n8n.",
+      "phase": 2,
+      "issue": "#406",
+      "drift": "The installed units match an archived guide and have no maintained source. Backup fencing and ERPNext upgrades name the timer, and fencing refuses a host without it, so a rebuilt host is incomplete. ERPNext calls WooCommerce from its own scheduler.",
+      "scheduler_events": [
+        "rootedops_commerce.customer_sync.queue_projections"
+      ]
+    },
+    {
+      "id": "legacy-host-units",
+      "name": "Hand-installed legacy commerce units",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "untracked-host-units",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_catalog_cutover.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_finish_public_opening.sh"
+        }
+      ],
+      "trigger": "dank-woo-stock, dank-woo-order-inbox and dank-woo-mp-publication units",
+      "systems": [
+        "WooCommerce",
+        "MushroomProcess PostgreSQL",
+        "ERPNext"
+      ],
+      "authority": "Same as the maintained units that replace them",
+      "durable_state": "Same as the replacements",
+      "idempotency": "Scripts refuse two active stock publishers.",
+      "diagnostics": "Host journal and authorization status only. Nothing in n8n or an operator page.",
+      "disposition": "retire",
+      "target": "Replace the running order inbox receiver with the maintained one first: confirm one receiver, the same inbox and no pending work. Then remove both old units in an approved change.",
+      "phase": 1,
+      "issue": "#403",
+      "drift": "No unit source in Git. On 2027-01-01 the order inbox receiver was running, the stock timer was disabled, and no publication unit was installed."
+    },
+    {
+      "id": "commerce-boot",
+      "name": "Commerce resume and shutdown observation",
+      "owner": "RootedOps",
+      "kind": "infrastructure",
+      "placement": "systemd-service",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-commerce-resume.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-commerce-observe.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_standing.py"
+        }
+      ],
+      "trigger": "Boot and shutdown",
+      "systems": [
+        "host systemd"
+      ],
+      "authority": "Operator enrollment record",
+      "durable_state": "Root-owned standing record",
+      "idempotency": "Digest comparison",
+      "diagnostics": "Host journal.",
+      "disposition": "retain",
+      "target": "Host lifecycle. Approved in docs/engineering/decisions/commerce-standing-authorization.md. Each migration must update its unit map."
+    },
+    {
+      "id": "channel-feeds",
+      "name": "Google and Meta replacement feeds",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "manual",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_channel_feeds.py"
+        }
+      ],
+      "trigger": "Operator command; writes local files",
+      "systems": [
+        "WooCommerce export"
+      ],
+      "authority": "ERPNext content, WooCommerce listing",
+      "durable_state": "None",
+      "idempotency": "Read-only generation",
+      "diagnostics": "Command output.",
+      "disposition": "migrate",
+      "target": "If recurring feeds are approved in #155, schedule and publish them with n8n, not a timer.",
+      "phase": 5,
+      "issue": "#155"
+    },
+    {
+      "id": "cash-deposit-erp",
+      "name": "SignatureGate cash deposit to ERPNext",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "n8n/SignatureGate - Cash Deposit to ERPNext.json"
+        }
+      ],
+      "trigger": "Authenticated webhook from Appsmith",
+      "systems": [
+        "SignatureGate PostgreSQL",
+        "ERPNext"
+      ],
+      "authority": "SignatureGate deposit batch; ERPNext accounting",
+      "durable_state": "cash_deposit_erp_sync",
+      "idempotency": "Claim function and ERPNext source key",
+      "diagnostics": "n8n execution list. Status and retry on the Cash Deposits page.",
+      "disposition": "retain",
+      "target": "Conforms. Bind query values as parameters at the next change."
+    },
+    {
+      "id": "erp-bank-accounts",
+      "name": "ERPNext bank account list",
+      "owner": "RootedOps",
+      "kind": "reference-data",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "n8n/SignatureGate - ERP Bank Accounts.json"
+        }
+      ],
+      "trigger": "Authenticated webhook from Appsmith",
+      "systems": [
+        "ERPNext (read)"
+      ],
+      "authority": "ERPNext",
+      "durable_state": "None needed",
+      "idempotency": "Read only",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retain",
+      "target": "Conforms. Reference pattern for selection lists: on demand, clear failure, no stored copy."
+    },
+    {
+      "id": "bank-csv-import",
+      "name": "Bank statement CSV import to ERPNext",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "n8n/Bank CSV Upload to ERPNext API (Webhook).json"
+        }
+      ],
+      "trigger": "Webhook upload",
+      "systems": [
+        "ERPNext"
+      ],
+      "authority": "ERPNext Bank Transaction",
+      "durable_state": "ERPNext Bank Transaction",
+      "idempotency": "Unique transaction ID",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retain",
+      "target": "Keep as an authenticated fallback until Plaid coverage and reconciliation are verified.",
+      "drift": "Overlaps with Plaid. Posts straight to the ERPNext resource API without a source record."
+    },
+    {
+      "id": "plaid-sync",
+      "name": "Plaid bank transactions",
+      "owner": "RootedOps",
+      "kind": "app-internal",
+      "placement": "app-scheduler",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "erpnext/apps/rootedops_payroll/rootedops_payroll/hooks.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "erpnext/apps/rootedops_payroll/rootedops_payroll/services/plaid_sync.py"
+        }
+      ],
+      "trigger": "ERPNext scheduler, hourly",
+      "systems": [
+        "Plaid",
+        "ERPNext"
+      ],
+      "authority": "ERPNext banking",
+      "durable_state": "Protected sync records in ERPNext",
+      "idempotency": "Cursor and duplicate protection",
+      "diagnostics": "ERPNext records and Error Log.",
+      "disposition": "retain",
+      "target": "Native ERPNext banking integration, hardened in place. Moving it would copy bank credentials to n8n.",
+      "scheduler_events": [
+        "rootedops_payroll.services.plaid_sync.automatic_synchronization"
+      ]
+    },
+    {
+      "id": "payroll-notifications",
+      "name": "Salary slip email",
+      "owner": "RootedOps",
+      "kind": "app-internal",
+      "placement": "app-scheduler",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "erpnext/apps/rootedops_payroll/rootedops_payroll/hooks.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "erpnext/apps/rootedops_payroll/rootedops_payroll/services/notifications.py"
+        }
+      ],
+      "trigger": "ERPNext scheduler, every 10 min",
+      "systems": [
+        "ERPNext"
+      ],
+      "authority": "ERPNext payroll",
+      "durable_state": "RootedOps Salary Slip Notification",
+      "idempotency": "One record per slip",
+      "diagnostics": "Operator preview and retry in ERPNext.",
+      "disposition": "retain",
+      "target": "Native application job inside ERPNext.",
+      "scheduler_events": [
+        "rootedops_payroll.services.notifications.sweep_notifications"
+      ]
+    },
+    {
+      "id": "orgworks",
+      "name": "OrgWorks account provisioning",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [],
+      "trigger": "n8n worker over a PostgreSQL ledger (draft PR #181)",
+      "systems": [
+        "Authentik",
+        "MailFlow",
+        "OrgWorks PostgreSQL"
+      ],
+      "authority": "OrgWorks lifecycle ledger; Authentik identity",
+      "durable_state": "PostgreSQL ledger",
+      "idempotency": "Idempotency keys and step state",
+      "diagnostics": "Operator page and n8n executions.",
+      "disposition": "retain",
+      "target": "Keeps the n8n design of #178. Not on main and not audited further here; its exports must be added to this inventory when it merges.",
+      "issue": "#178"
+    },
+    {
+      "id": "publication-tools",
+      "name": "BookWorks and board publication scripts",
+      "owner": "RootedOps",
+      "kind": "infrastructure",
+      "placement": "manual",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "scripts/deploy_bookworks_publication.sh"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/board_working_documents_publish.py"
+        }
+      ],
+      "trigger": "Operator command",
+      "systems": [
+        "WordPress"
+      ],
+      "authority": "BookWorks releases",
+      "durable_state": "Release hashes",
+      "idempotency": "Hash comparison",
+      "diagnostics": "Command output.",
+      "disposition": "retain",
+      "target": "Reviewed deployment tooling, not business orchestration."
+    },
+    {
+      "id": "host-infrastructure",
+      "name": "Backup, mounts, credential broker and AgentWorks services",
+      "owner": "RootedOps",
+      "kind": "infrastructure",
+      "placement": "systemd-service",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "backup/backup-stack.sh"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "backup/rclone-gdrive.service.example"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/omnigent/rootedops-github-broker.service"
+        }
+      ],
+      "trigger": "Host scheduler and boot",
+      "systems": [
+        "host"
+      ],
+      "authority": "RootedOps operations",
+      "durable_state": "Receipts",
+      "idempotency": "Host locks",
+      "diagnostics": "Backup receipts, journal.",
+      "disposition": "retain",
+      "target": "Infrastructure. Must work without n8n. Excluded from this assignment."
+    },
+    {
+      "id": "mp-woo-fulfillment",
+      "name": "WooCommerce order list, links and package steps",
+      "owner": "MushroomProcess",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Woo Pack and Dispatch - PGSQL.json"
+        }
+      ],
+      "trigger": "Authenticated webhooks from Appsmith",
+      "systems": [
+        "WooCommerce",
+        "MushroomProcess PostgreSQL"
+      ],
+      "authority": "MushroomProcess fulfillment; WooCommerce orders",
+      "durable_state": "MushroomProcess fulfillment tables",
+      "idempotency": "Database functions",
+      "diagnostics": "Execution saving is off to protect keys, so only live errors show.",
+      "disposition": "hybridize",
+      "target": "Keep the two external routes. Retire routes that only run SQL once no page uses them. Make the WooCommerce origin a setting and return a correlation ID.",
+      "phase": 3,
+      "issue": "#409",
+      "drift": "One route pins the shop origin. Failures leave no record an operator can find later."
+    },
+    {
+      "id": "mp-cash-receipts",
+      "name": "Cash receipt webhook",
+      "owner": "MushroomProcess",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Cash Receipts - PGSQL.json"
+        }
+      ],
+      "trigger": "Authenticated webhook",
+      "systems": [
+        "MushroomProcess PostgreSQL"
+      ],
+      "authority": "MushroomProcess cash ledger",
+      "durable_state": "Cash receipts",
+      "idempotency": "Database function",
+      "diagnostics": "Execution saving is off.",
+      "disposition": "consolidate",
+      "target": "Internal database call. Use the guarded function directly from Appsmith, as the Cash Desk does, then retire the route.",
+      "phase": 3,
+      "issue": "#409"
+    },
+    {
+      "id": "mp-shipping-print",
+      "name": "Print claim and receipt for label printers",
+      "owner": "MushroomProcess",
+      "kind": "hardware",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Shipping Print - PGSQL.json"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "print-daemon/shipping-labels.js"
+        }
+      ],
+      "trigger": "Authenticated webhook from the print daemon",
+      "systems": [
+        "MushroomProcess PostgreSQL",
+        "printer hosts"
+      ],
+      "authority": "MushroomProcess print queue",
+      "durable_state": "Print jobs",
+      "idempotency": "Atomic claim",
+      "diagnostics": "Print queue page.",
+      "disposition": "retain",
+      "target": "Narrow authenticated interface for remote printers."
+    },
+    {
+      "id": "mp-print-daemon",
+      "name": "Label print daemon",
+      "owner": "MushroomProcess",
+      "kind": "hardware",
+      "placement": "other-host-daemon",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "print-daemon/print-daemon.js"
+        }
+      ],
+      "trigger": "Polls the print queue on the printer host",
+      "systems": [
+        "NocoDB",
+        "printers"
+      ],
+      "authority": "MushroomProcess print queue",
+      "durable_state": "print_queue",
+      "idempotency": "Daemon-owned claim and printed_at",
+      "diagnostics": "Print queue page and daemon log.",
+      "disposition": "retain",
+      "target": "Hardware worker. Replace NocoDB or Airtable access with the print interface when it is next changed."
+    },
+    {
+      "id": "mp-qr-resolver",
+      "name": "QR code resolver",
+      "owner": "MushroomProcess",
+      "kind": "app-internal",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - QR Resolver - PGSQL.json"
+        }
+      ],
+      "trigger": "Public webhook",
+      "systems": [
+        "MushroomProcess PostgreSQL"
+      ],
+      "authority": "MushroomProcess identities",
+      "durable_state": "QR scan log",
+      "idempotency": "Read and append only",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retain",
+      "target": "Public by design. Keep the address stable for printed labels."
+    },
+    {
+      "id": "mp-commercial-inventory-sync",
+      "name": "Commercial inventory sync to Ecwid, ERPNext and WooCommerce",
+      "owner": "MushroomProcess",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Commercial Inventory Sync - PGSQL.json"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Commercial Catalog Snapshot - PGSQL.json"
+        }
+      ],
+      "trigger": "n8n schedule, hourly",
+      "systems": [
+        "Ecwid",
+        "ERPNext",
+        "WooCommerce",
+        "MushroomProcess PostgreSQL"
+      ],
+      "authority": "MushroomProcess inventory",
+      "durable_state": "Ecwid inventory plans",
+      "idempotency": "Delta receipts for Ecwid; switches per destination",
+      "diagnostics": "n8n execution list.",
+      "disposition": "consolidate",
+      "target": "Separate the destinations. The WooCommerce part must stay off while the RootedOps publisher is the writer; remove the Ecwid part when Ecwid is retired.",
+      "phase": 4,
+      "issue": "#407",
+      "drift": "A second possible WooCommerce stock writer. Not published on 2027-01-01."
+    },
+    {
+      "id": "mp-ecwid",
+      "name": "Ecwid catalog and orders",
+      "owner": "MushroomProcess",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Ecwid Catalog Sync - PGSQL.json"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Ecwid Order Updated - PGSQL.json"
+        }
+      ],
+      "trigger": "n8n schedule, hourly; Ecwid webhook",
+      "systems": [
+        "Ecwid",
+        "MushroomProcess PostgreSQL"
+      ],
+      "authority": "MushroomProcess inventory; Ecwid orders",
+      "durable_state": "ecommerce_orders and catalog rows",
+      "idempotency": "Upsert by order",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retire",
+      "target": "Retire with Ecwid under #155 after the accepted retirement checks.",
+      "phase": 5,
+      "issue": "#155"
+    },
+    {
+      "id": "mp-clover",
+      "name": "Clover payment matching and daily report",
+      "owner": "MushroomProcess",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Clover Payment Reconciliation Poller - PGSQL.json"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Daily Reconciliation Report Email + PDF - PGSQL.json"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Clover Order Creation Test.json"
+        }
+      ],
+      "trigger": "n8n schedules, every 2 min and daily",
+      "systems": [
+        "Clover",
+        "Ecwid",
+        "MushroomProcess PostgreSQL",
+        "SMTP"
+      ],
+      "authority": "Clover payments; MushroomProcess orders",
+      "durable_state": "ecommerce_orders",
+      "idempotency": "Used payment IDs, review states",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retire",
+      "target": "Keep while legacy orders need it. Processor work continues in #375; replace the report there.",
+      "phase": 5,
+      "issue": "#375"
+    },
+    {
+      "id": "mp-fulfillment-api",
+      "name": "Legacy Ecwid fulfillment API",
+      "owner": "MushroomProcess",
+      "kind": "app-internal",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Fulfillment API - PGSQL.json"
+        }
+      ],
+      "trigger": "Webhooks",
+      "systems": [
+        "MushroomProcess PostgreSQL"
+      ],
+      "authority": "MushroomProcess fulfillment",
+      "durable_state": "ecommerce_orders",
+      "idempotency": "Database functions for assignment and dispatch",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retire",
+      "target": "Internal database access now goes directly from Appsmith. Retire after confirming no page or device calls it.",
+      "phase": 3,
+      "issue": "#409",
+      "drift": "Internal actions through webhooks. Confirm the installed state and inbound authentication."
+    },
+    {
+      "id": "mp-airtable",
+      "name": "Airtable-era workflows and scripts",
+      "owner": "MushroomProcess",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Clover Payment Reconciliation Poller.json"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Clover Payment Reconciliation Webhook.json"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Daily Reconciliation Report Email + PDF.json"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Ecwid Order Updated.json"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "n8n/workflows/MushroomProcess - Fulfillment API.json"
+        },
+        {
+          "repository": "MushroomProcess",
+          "path": "integrations/ecwid/sync_loop.ps1"
+        }
+      ],
+      "trigger": "Webhooks, schedules and a PowerShell loop",
+      "systems": [
+        "Airtable",
+        "Ecwid",
+        "Clover"
+      ],
+      "authority": "Former Airtable base",
+      "durable_state": "Airtable",
+      "idempotency": "Varies",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retire",
+      "target": "Archive. Two exports share their workflow ID with the PostgreSQL version, so importing one replaces the other.",
+      "phase": 3,
+      "issue": "#409",
+      "drift": "Some exports are still marked active. The loop is an unmanaged poller."
+    },
+    {
+      "id": "sg-documenso",
+      "name": "Documenso signing",
+      "owner": "SignatureGate",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Documenso - Send Release (Member+Facilitator).json"
+        },
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Documenso - Cancel Agreement.json"
+        },
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Documenso - List Templates.json"
+        },
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Documenso - Webhook Events.json"
+        }
+      ],
+      "trigger": "Authenticated Appsmith webhooks; Documenso events",
+      "systems": [
+        "Documenso",
+        "SignatureGate PostgreSQL",
+        "NocoDB storage"
+      ],
+      "authority": "SignatureGate agreements; Documenso signatures",
+      "durable_state": "member_agreements",
+      "idempotency": "External ID per agreement; uncertain sends need review",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retain",
+      "target": "Correct placement. Verify provider events before use and reconcile an uncertain send instead of repeating it.",
+      "phase": 3,
+      "issue": "#409",
+      "drift": "Event handling and recovery are weaker than the specification requires."
+    },
+    {
+      "id": "sg-givebutter",
+      "name": "Givebutter contributions",
+      "owner": "SignatureGate",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Givebutter - Webhook Transactions.json"
+        }
+      ],
+      "trigger": "Givebutter webhook",
+      "systems": [
+        "Givebutter",
+        "SignatureGate PostgreSQL"
+      ],
+      "authority": "SignatureGate contributions",
+      "durable_state": "Donations by provider reference",
+      "idempotency": "Ingest function is keyed by provider reference",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retain",
+      "target": "Correct placement. Provider verification must be mandatory, not conditional on configuration.",
+      "phase": 3,
+      "issue": "#409"
+    },
+    {
+      "id": "sg-listmonk",
+      "name": "Listmonk subscriptions",
+      "owner": "SignatureGate",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Listmonk - Process Sync Queue.json"
+        },
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Listmonk - Poll Unsubscribes.json"
+        }
+      ],
+      "trigger": "n8n schedules, every 1 and 5 min",
+      "systems": [
+        "Listmonk",
+        "SignatureGate PostgreSQL"
+      ],
+      "authority": "SignatureGate consent",
+      "durable_state": "listmonk_sync_queue",
+      "idempotency": "Skip-locked claims and attempts",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retain",
+      "target": "Correct placement. Return rows left in processing after an interrupted run to the queue.",
+      "phase": 3,
+      "issue": "#409",
+      "drift": "A claimed row whose run stops is not claimed again by the exported query."
+    },
+    {
+      "id": "sg-mp-inventory",
+      "name": "SignatureGate access to MushroomProcess products",
+      "owner": "SignatureGate",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - PGSQL - List Available Sacrament Products.json"
+        },
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - PGSQL - Mark Product Shipped.json"
+        },
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - PGSQL - Mark Product UnShipped.json"
+        }
+      ],
+      "trigger": "Authenticated webhooks from Appsmith",
+      "systems": [
+        "MushroomProcess PostgreSQL"
+      ],
+      "authority": "MushroomProcess physical inventory",
+      "durable_state": "products and audit_log in MushroomProcess",
+      "idempotency": "Row match and result check",
+      "diagnostics": "n8n execution list.",
+      "disposition": "hybridize",
+      "target": "Keep n8n. Replace table updates with a versioned MushroomProcess function or API that owns validation, events and idempotency, with a narrow login.",
+      "phase": 3,
+      "issue": "#409",
+      "drift": "Writes another application's tables directly, without a request key."
+    },
+    {
+      "id": "sg-paper-evidence",
+      "name": "Paper agreement and evidence upload",
+      "owner": "SignatureGate",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Paper Agreement Upload.json"
+        },
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Upload Evidence via n8n (Base64 -_ NocoDB).json"
+        },
+        {
+          "repository": "SignatureGate-Appsmith",
+          "path": "pages/Member Functions/queries/apiUploadEvidence/metadata.json"
+        },
+        {
+          "repository": "SignatureGate-Appsmith",
+          "path": "pages/Member Functions/queries/apiUploadEvidencePublic/metadata.json"
+        }
+      ],
+      "trigger": "Authenticated webhooks; two direct Appsmith actions",
+      "systems": [
+        "NocoDB storage",
+        "Google Drive",
+        "SignatureGate PostgreSQL"
+      ],
+      "authority": "SignatureGate receipts",
+      "durable_state": "Paper upload receipts",
+      "idempotency": "Request ID and begin/complete functions",
+      "diagnostics": "n8n execution list. Receipt status in SignatureGate.",
+      "disposition": "consolidate",
+      "target": "Use only the receipt-based Paper Agreement Upload. Remove the older workflow and the two direct NocoDB actions after confirming no caller.",
+      "phase": 3,
+      "issue": "#409",
+      "drift": "Two Appsmith actions reach NocoDB storage without n8n."
+    },
+    {
+      "id": "sg-airtable",
+      "name": "Airtable product workflows",
+      "owner": "SignatureGate",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Airtable - List Available Sacrament Products.json"
+        },
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Airtable - Mark Product Shipped.json"
+        },
+        {
+          "repository": "SignatureGate",
+          "path": "n8n/workflows/SignatureGate - Airtable - Mark Product UnShipped.json"
+        }
+      ],
+      "trigger": "Webhooks",
+      "systems": [
+        "Airtable"
+      ],
+      "authority": "Former Airtable base",
+      "durable_state": "Airtable",
+      "idempotency": "None",
+      "diagnostics": "n8n execution list.",
+      "disposition": "retire",
+      "target": "Replaced by the PGSQL versions, which are the only ones the interface calls.",
+      "phase": 3,
+      "issue": "#409",
+      "drift": "Exports are still marked active."
+    }
+  ]
+}

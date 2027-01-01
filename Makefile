@@ -14,6 +14,8 @@ validate:
 	@python3 -m unittest discover -s tests -p 'test_ai_worker_*.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_workspace_cleanup.py' -v
 	@python3 -m unittest discover -s tests -p 'test_recovery_artifact_cleanup.py' -v
+	@python3 scripts/check_integration_inventory.py
+	@python3 -m unittest discover -s tests -p 'test_integration_inventory.py' -v
 	@python3 -m unittest discover -s tests -p 'test_clean_install_apps.py' -v
 	@python3 -m unittest discover -s tests -p 'test_erpnext_image_parity.py' -v
 	@python3 -m unittest discover -s tests -p 'test_erpnext_lifecycle.py' -v
