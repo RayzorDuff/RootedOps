@@ -5,8 +5,12 @@ No existing session, GitHub policy, provider login or service is changed.
 """
 import argparse
 import base64
+import contextlib
+import fcntl
 import getpass
 import datetime
+import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -31,6 +35,10 @@ PATH = "/usr/local/bin:/usr/bin:/bin"
 ID = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 WAVE_PERMISSION_MODES = ("acceptEdits", "auto")
+JOB_FIELDS = {"id", "worker", "lease_hours", "description", "repositories", "handoff"}
+OPTIONAL_JOB_FIELDS = {"workload", "priority", "after"}  # scheduling hints (#216)
+PRIORITIES = ("low", "normal", "high", "urgent")
+RESUMABLE = ("planned", "deferred", "waiting_dependency")  # nothing was created for these
 
 
 class Stop(RuntimeError):
@@ -313,8 +321,11 @@ def manifest_load(path, max_hours):
     require(isinstance(sessions, list) and 1 <= len(sessions) <= 12, "Expected 1–12 sessions")
     seen = set()
     for job in sessions:
-        require(isinstance(job, dict) and set(job) == {"id", "worker", "lease_hours", "description", "repositories", "handoff"},
+        require(isinstance(job, dict) and JOB_FIELDS <= set(job) <= JOB_FIELDS | OPTIONAL_JOB_FIELDS,
                 "Invalid job fields")
+        require(job.get("priority", "normal") in PRIORITIES, "Invalid priority")
+        require("workload" not in job or isinstance(job["workload"], str) and NAME.fullmatch(job["workload"]),
+                "Invalid workload class")
         require(isinstance(job["id"], str) and NAME.fullmatch(job["id"]) and job["id"] not in seen, "Invalid or duplicate job ID")
         seen.add(job["id"])
         require(job["worker"] == ACCOUNT, "Only ai-rooted is live-qualified for this launcher")
@@ -335,6 +346,17 @@ def manifest_load(path, max_hours):
             require(isinstance(profiles, list) and profiles and all(isinstance(p, str) and p in PROFILES for p in profiles)
                     and len(set(profiles)) == len(profiles), "Invalid capability profiles")
             require("sha" not in r or isinstance(r["sha"], str) and SHA.fullmatch(r["sha"]), "Invalid pinned SHA")
+    after = {}
+    for job in sessions:
+        needs = job.get("after", [])
+        require(isinstance(needs, list) and all(isinstance(n, str) and n in seen and n != job["id"] for n in needs),
+                "after must name other jobs of this wave")
+        after[job["id"]] = set(needs)
+    while after:
+        free = [k for k, needs in after.items() if not needs & set(after)]
+        require(free, "Job dependencies form a cycle")
+        for k in free:
+            del after[k]
     return info
 
 
@@ -402,6 +424,124 @@ def plan_batch(info, inventory, home, host, agent, permission_mode="acceptEdits"
         jobs.append(item)
     return {"wave_id": info["wave_id"], "host": host, "agent": agent,
             "permission_mode": permission_mode, "sessions": jobs}
+
+
+def order_jobs(jobs, done):
+    """Ready jobs by priority then manifest order, and those whose dependencies are not yet done."""
+    waiting = {j["id"]: sorted(set(j.get("after", [])) - set(done)) for j in jobs}
+    ready = sorted((j for j in jobs if not waiting[j["id"]]),
+                   key=lambda j: -PRIORITIES.index(j.get("priority", "normal")))
+    return ready, {k: v for k, v in waiting.items() if v}
+
+
+def admission_request(job):
+    request = {"id": job["assignment"], "account": job["worker"], "harness": "claude-native",
+               "workspace": job["workspace"]}
+    if job.get("workload"):
+        request["workload"] = job["workload"]
+    return request
+
+
+def quota_block(path, now=None):
+    """Why the account's Claude allowance is known to be unavailable, from structured failure events only.
+
+    Every job of a wave shares one subscription, so one block defers all of them. No record is not proof of
+    remaining allowance; it stays unknown and the operator's approval covers a supervised launch.
+    """
+    if not path:
+        return None
+    spec = importlib.util.spec_from_file_location("ai_worker_routing",
+                                                  pathlib.Path(__file__).resolve().parent / "ai_worker_routing.py")
+    routing = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(routing)
+    events = json.loads(pathlib.Path(path).expanduser().read_text())
+    require(isinstance(events, list), "Failure events must be a list")
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    for event in events:
+        require(isinstance(event, dict), "Each failure event is an object")
+        if not str(event.get("worker_id", "")).startswith(ACCOUNT + "/claude"):
+            continue
+        found = routing.classify_failure(event, now=now)
+        retry = routing.parse_time(found.get("retry_not_before"))
+        if found["category"] == "quota_exhausted" and (retry is None or retry > now):
+            return "Claude allowance exhausted" + (f" until {found['retry_not_before']}" if retry else
+                                                   "; reset time unknown, remove the event once it has reset")
+        if found["category"] == "rate_limited" and retry and retry > now:
+            return "Claude is cooling down after a rate limit until " + found["retry_not_before"]
+    return None
+
+
+def schedule_wave(jobs, done, mode, *, apply, blocked=None):
+    """Which jobs may launch now and why the rest may not.
+
+    ``mode`` is the broker's admission setting: ``enforced`` reserves and gates; ``off`` and ``None`` (a broker
+    older than 0.1.5) do not gate. With ``apply`` the admitted capacity is reserved before anything is created.
+    """
+    ready, waiting = order_jobs(jobs, done)
+    launch, deferred, advice = [j["id"] for j in ready], {}, {}
+    if blocked:
+        launch, deferred = [], {j["id"]: [blocked] for j in ready}
+    elif ready and mode in ("enforced", "off"):
+        args = ["admit", "--requests", json.dumps([admission_request(j) for j in ready])]
+        if apply and mode == "enforced":
+            args.append("--apply")
+        found = {d["id"]: d for d in broker(*args)["decisions"]}
+        require(set(found) == {j["assignment"] for j in ready}, "Broker did not decide every job")
+        for job in ready:
+            decision = found[job["assignment"]]
+            reasons = [f"{r['code']}: {r['detail']}" for r in decision["reasons"]]
+            if decision["decision"] not in ("admit", "already_admitted"):
+                (deferred if mode == "enforced" else advice)[job["id"]] = reasons
+        launch = [i for i in launch if i not in deferred]
+    return {"enforced": mode == "enforced", "launch": launch, "deferred": deferred, "waiting": waiting,
+            "advisory_only": advice}
+
+
+def describe_schedule(plan, schedule, mode):
+    print(json.dumps({"schedule": schedule}, indent=2))
+    print("Worker: ai-rooted with native Claude, the only combination qualified for this launcher. All accounts "
+          "share one physical host, and all jobs share one Claude subscription whose remaining allowance is unknown.")
+    if mode != "enforced":
+        print("Host capacity admission is " + ("not available: the installed broker predates it." if mode is None
+                                               else "off: the decisions above do not stop a launch."))
+
+
+@contextlib.contextmanager
+def wave_lock(path):
+    """One launcher at a time per wave, so a repeated command cannot dispatch a job twice."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path.with_suffix(".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stop("Another launcher is working on this wave") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def manifest_digest(info):
+    return hashlib.sha256(json.dumps(info, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def load_receipt(path):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_uid == os.geteuid(),
+            "No private receipt for this wave")
+    return json.loads(path.read_text())
+
+
+def wave_status(receipt):
+    """What the receipt proves about each job. An interrupted step is uncertain, never retried."""
+    out = {}
+    for name, state in receipt["jobs"].items():
+        stage = state["stage"]
+        action = ("none" if stage == "dispatched" else
+                  "resume when capacity and dependencies allow" if stage in RESUMABLE else
+                  "inspect the session, assignment and workspace; this job is not retried automatically")
+        out[name] = dict({k: state[k] for k in ("stage", "session", "reasons", "error", "revocation") if k in state},
+                         next=action)
+    return {"wave_id": receipt["plan"]["wave_id"], "done": receipt.get("done", []), "jobs": out}
 
 
 def receipt_path(wave_id):
@@ -481,14 +621,26 @@ def batch_prompt(job):
     return "\n".join(lines)
 
 
-def batch_apply(api, plan, path, home):
+def batch_apply(api, plan, path, home, schedule=None, receipt=None):
     permission_mode = plan.get("permission_mode")
     require(permission_mode in WAVE_PERMISSION_MODES, "Unsupported wave permission mode")
-    receipt = {"version": 1, "plan": plan, "jobs": {j["id"]: {"stage": "planned"} for j in plan["sessions"]}}
-    save_receipt(path, receipt, initial=True)
+    new = receipt is None or receipt.pop("created", False)
+    if receipt is None:
+        receipt = {"version": 1, "plan": plan, "jobs": {j["id"]: {"stage": "planned"} for j in plan["sessions"]}}
+    jobs = {j["id"]: j for j in plan["sessions"]}
+    order = list(jobs) if schedule is None else schedule["launch"]
+    if schedule is not None:
+        for name in order:
+            receipt["jobs"][name] = {"stage": "planned"}
+        for name, reasons in schedule["deferred"].items():
+            receipt["jobs"][name] = {"stage": "deferred", "reasons": reasons}
+        for name, needs in schedule["waiting"].items():
+            receipt["jobs"][name] = {"stage": "waiting_dependency", "reasons": ["after " + ", ".join(needs)]}
+    save_receipt(path, receipt, initial=new)
     print("Private receipt:", path, flush=True)
-    for job in plan["sessions"]:
-        state = receipt["jobs"][job["id"]]
+    for position, name in enumerate(order):
+        job = jobs[name]
+        state = receipt["jobs"][name]
         def stage(name, **kwargs):
             state.update(stage=name, **kwargs)
             save_receipt(path, receipt)
@@ -559,35 +711,93 @@ git rev-parse HEAD
                     revocation = "unconfirmed"
             stage("dispatch_uncertain" if sent else "blocked",
                   revocation=revocation, error=type(exc).__name__)
+            if schedule is not None and schedule["enforced"]:
+                for other in order[position:]:  # give back what will not run
+                    if other != name:
+                        receipt["jobs"][other] = {"stage": "deferred", "reasons": ["the batch stopped earlier"]}
+                    if other != name or not session:
+                        with contextlib.suppress(Exception):  # it also expires by itself
+                            broker("release-admission", jobs[other]["assignment"], "--reason", "batch stopped")
+                save_receipt(path, receipt)
             print("Batch stopped; inspect receipt before any retry:", path, flush=True)
             raise
-    print("All tasks dispatched once; review sessions/leases in", path)
+    held = [n for n, s in receipt["jobs"].items() if s["stage"] in ("deferred", "waiting_dependency")]
+    if held:
+        print("Dispatched once:", ", ".join(order) or "nothing", "\nHeld, not lost:", ", ".join(held),
+              "\nRun again with --resume when capacity or dependencies allow; receipt", path)
+    else:
+        print("All tasks dispatched once; review sessions/leases in", path)
 
 
 def manifest_main(args, inventory, home, host, agent, cfg, api):
     info = manifest_load(args.manifest, int(cfg.get("max_hours", 12)))
     path = receipt_path(info["wave_id"])
-    require(not path.exists(), f"Wave receipt already exists; do not rerun: {path}")
-    plan = plan_batch(info, inventory, home, host, agent, args.permission_mode or "acceptEdits")
+    resume, done_now = getattr(args, "resume", False), getattr(args, "done", None) or []
+    mode = cfg.get("_admission")
+    receipt, done, selected = None, [], info
+    if resume:
+        receipt = load_receipt(path)
+        require(receipt.get("manifest_digest") == manifest_digest(info),
+                "The manifest differs from the one this wave was approved with")
+        require(all(receipt["jobs"].get(n, {}).get("stage") == "dispatched" for n in done_now),
+                "--done names only dispatched jobs")
+        done = sorted(set(receipt.get("done", [])) | set(done_now))
+        selected = dict(info, sessions=[j for j in info["sessions"]
+                                        if receipt["jobs"][j["id"]]["stage"] in RESUMABLE])
+        require(selected["sessions"], "Nothing in this wave is waiting")
+    else:
+        require(not done_now, "--done requires --resume")
+        require(not path.exists(), f"Wave receipt already exists; use --status or --resume, do not rerun: {path}")
+    permission_mode = args.permission_mode or (receipt["plan"]["permission_mode"] if resume else "acceptEdits")
+    plan = plan_batch(selected, inventory, home, host, agent, permission_mode)
     print(json.dumps(plan, indent=2), flush=True)
     print(f"Requested native Claude permission mode for all jobs: {plan['permission_mode']}")
     if plan["permission_mode"] == "auto":
         print("Auto uses Claude\'s native approval policy; it is not an isolation boundary and may still block or ask. Verify the session mode in Omnigent.")
     print("All sessions share ai-rooted's Linux UID; separate workspaces and grants do not provide security isolation.")
     print("Manual operator grants remain UNVERIFIED for absent browser approval. Projects are not created by this scoped token.")
+    blocked = quota_block(getattr(args, "failures", None))
+    schedule = schedule_wave(plan["sessions"], done, mode, apply=False, blocked=blocked)
+    describe_schedule(plan, schedule, mode)
     if not args.apply:
-        print("PREVIEW ONLY: no workspace, assignment, session or prompt created.")
+        print("PREVIEW ONLY: no workspace, assignment, session, reservation or prompt created.")
         return
+    require(schedule["launch"] or not resume, "No waiting job can be launched now")
     require(sys.stdin.isatty(), "Interactive operator approval required")
-    confirmation = "LAUNCH " + info["wave_id"]
+    confirmation = ("RESUME " if resume else "LAUNCH ") + info["wave_id"]
     require(input(f"Confirm exact plan, requested permission mode, no maintenance hold and shared-UID exposure ({confirmation}): ") == confirmation, "Cancelled")
-    batch_apply(api, plan, path, home)
+    with wave_lock(path):
+        if resume:
+            require(load_receipt(path) == receipt, "The wave receipt changed meanwhile; review it again")
+        else:
+            require(not path.exists(), f"Wave receipt already exists: {path}")
+        # Reserve before provisioning; the answer may differ from the preview, and only it is acted on.
+        final = schedule_wave(plan["sessions"], done, mode, apply=True, blocked=blocked)
+        require(set(final["launch"]) <= set(schedule["launch"]), "More jobs became eligible; preview again")
+        if resume:
+            kept = {j["id"]: j for j in receipt["plan"]["sessions"]}
+            kept.update({j["id"]: j for j in plan["sessions"]})
+            stored = dict(receipt["plan"], permission_mode=permission_mode, host=host, agent=agent,
+                          sessions=[kept[j["id"]] for j in receipt["plan"]["sessions"]])
+            receipt = dict(receipt, plan=stored, done=done)
+            batch_apply(api, stored, path, home, final, receipt)
+        else:
+            batch_apply(api, plan, path, home, final,
+                        {"version": 1, "plan": plan, "manifest_digest": manifest_digest(info),
+                         "jobs": {j["id"]: {"stage": "planned"} for j in plan["sessions"]}, "created": True})
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--token-file", default="~/.config/rootedops/omnigent-client.token")
     p.add_argument("--manifest", help="JSON wave manifest; default preview, --apply launches one approved batch")
+    p.add_argument("--resume", action="store_true",
+                   help="with --manifest: preview or, with --apply, launch only the wave's deferred and waiting jobs")
+    p.add_argument("--done", action="append", metavar="JOB",
+                   help="with --resume: you confirm this dispatched job is finished, so dependants may start")
+    p.add_argument("--failures", metavar="FILE",
+                   help="with --manifest: structured Claude quota or rate-limit failure events that defer jobs")
+    p.add_argument("--status", action="store_true", help="with --manifest: report the wave receipt and stop")
     p.add_argument("--permission-mode", choices=WAVE_PERMISSION_MODES,
                    help="Requested initial Claude mode for every manifest job (default: acceptEdits); auto is explicit opt-in")
     mode = p.add_mutually_exclusive_group()
@@ -599,6 +809,13 @@ def main():
     require(not args.client_secret_stdin or args.authorize, "--client-secret-stdin requires --authorize")
     require(args.permission_mode is None or (args.manifest and not args.authorize),
             "--permission-mode requires --manifest (not the smoke or authorization path)")
+    require(args.manifest or not (args.resume or args.done or args.failures or args.status),
+            "--resume, --done, --failures and --status require --manifest")
+    if args.status:
+        require(not (args.apply or args.authorize or args.resume), "--status only reads")
+        info = manifest_load(args.manifest, 12)
+        print(json.dumps(wave_status(load_receipt(receipt_path(info["wave_id"]))), indent=2))
+        return
     if args.authorize:
         require(not args.manifest, "--authorize does not launch a manifest")
         require(API("").call("GET", "/api/version", public=True).get("version") == "0.24.0", "Unsupported Omnigent version")
@@ -615,7 +832,9 @@ def main():
     cfg = json.loads(run(["sudo", "-n", "cat", "/etc/agentworks/launch.json"]))
     host = choose_host(api, cfg.get("hosts") or {})
     agent = choose_agent(api)
-    require(broker("health").get("ok") is True, "GitHub broker health check failed")
+    health = broker("health")
+    require(health.get("ok") is True, "GitHub broker health check failed")
+    cfg = dict(cfg, _admission=health.get("admission"))
     inventory = broker("list")
     maintenance_check()
     if args.manifest:
