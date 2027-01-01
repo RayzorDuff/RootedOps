@@ -22,7 +22,7 @@ The versions production runs now must be read on the host with `scripts/erpnext_
 | Payroll | Payroll acceptance on the release image after recreation: lifecycle, worker and browser finalization | Restored historical payroll |
 | Commerce | `rootedops_commerce` tests on the services with the rebuilt apps volume | Restored receipts and orders |
 | Assets and websocket | Image parity requests a public file of each of the six apps, and a websocket handshake, through the frontend | A browser session |
-| Every persistent volume and image captured | Capture refuses a mount it cannot place. `tests/test_erpnext_recovery_coverage.py` checks every volume declared in `docker/docker-compose.yml` and the image identity of every ERPNext service | Volumes that exist only on the host; an independent restore |
+| Every persistent volume and image captured | Capture refuses a mount it cannot place. `tests/test_host_recovery.py` checks every volume declared in `docker/docker-compose.yml` and the image identity of every ERPNext service | Volumes that exist only on the host; an independent restore |
 
 Minecraft is a bind-mounted snapshot outside full recovery, as the recovery manifest states.
 
