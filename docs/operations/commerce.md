@@ -1351,8 +1351,19 @@ settings. The [release entry point](commerce-release-b.md#8-install-or-upgrade)
 connects an authorized checkout service itself. Its `host_services` step is
 `blocked`, with the reason, while either setting is missing.
 
-The customer always sees a neutral message. The cause, without customer data, is
-in WooCommerce > Status > Logs under `rootedops-checkout-tax`, and with the same
+The customer sees what can help, and that no payment was taken:
+
+| Cause | What the customer is told |
+| --- | --- |
+| the address could not be matched | check the address, or choose pickup |
+| collection, remittance or freight is not approved for the destination | choose another delivery method or pickup, or contact the store |
+| the tax changed since the total was calculated | reload the checkout |
+| a product has no mapping or tax class, or its Item is disabled | contact the store |
+| the discount is not covered by the policy | remove the coupon |
+| anything else, such as an outage | try again in a few minutes, or contact the store |
+| another order or a stock update holds the store for 15 seconds | wait a moment and try again |
+
+The exact cause is never shown. It is, without customer data, in WooCommerce > Status > Logs under `rootedops-checkout-tax`, and with the same
 correlation ID in `journalctl -u rootedops-checkout-tax`:
 
 | Error / reason | Meaning | What to do |
