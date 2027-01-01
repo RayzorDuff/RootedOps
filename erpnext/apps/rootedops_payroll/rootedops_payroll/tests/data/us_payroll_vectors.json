@@ -1,0 +1,36 @@
+{
+ "about": "Implementation-neutral expected amounts, worked by hand from the publications in 'sources'. Synthetic inputs. No implementation's output was copied. 'annual' is Publication 15-T Worksheet 1A, 'weekly' is Worksheet 4 with the weekly tables; the IRS allows either and they differ by cents.",
+ "sources": [
+  {"title": "IRS Publication 15-T (2026)", "url": "https://www.irs.gov/pub/irs-prior/p15t--2026.pdf", "sha256": "31b3e2428628e8d2e40f6266c2c8f1b9b0b6ccd24607895f9b3be3d9d306d3fb"},
+  {"title": "IRS Publication 15-T (2027)", "url": "https://www.irs.gov/pub/irs-pdf/p15t.pdf", "sha256": "5479773e0a48a8c68ccd435dd2bfb341bdbb94024fca07b3af07f273d22aed58"},
+  {"title": "SSA wage base 2027, 91 FR 67380", "url": "https://www.govinfo.gov/content/pkg/FR-2026-10-26/html/2026-21796.htm"}
+ ],
+ "federal_withholding": [
+  {"id": "2026-single", "paid": "2026-12-28", "periods": 52, "status": "single", "gross": 1000, "w4": {}, "annual": 78.08, "weekly": 78.04, "working": "52000-8600=43400; 1240+23500*12%=4060; /52"},
+  {"id": "2026-single-step2", "paid": "2026-12-28", "periods": 52, "status": "single", "gross": 1000, "w4": {"step2": true}, "annual": 135.10, "weekly": 135.12, "working": "line 1g is 0 when Step 2 is checked; 2900+18750*22%=7025; /52"},
+  {"id": "2026-joint", "paid": "2026-12-28", "periods": 52, "status": "joint", "gross": 2000, "w4": {}, "annual": 156.15, "weekly": 156.18, "working": "104000-12900=91100; 2480+47000*12%=8120; /52"},
+  {"id": "2026-extra-4c", "paid": "2026-12-28", "periods": 52, "status": "single", "gross": 1000, "w4": {"step4c": 25}, "annual": 103.08, "weekly": 103.04, "working": "78.08+25"},
+  {"id": "2026-other-income-4a", "paid": "2026-12-28", "periods": 52, "status": "single", "gross": 1000, "w4": {"step4a": 5200}, "annual": 90.08, "weekly": 90.04, "working": "57200-8600=48600; 1240+28700*12%=4684; /52"},
+  {"id": "2026-top-bracket", "paid": "2026-12-28", "periods": 52, "status": "single", "gross": 20000, "w4": {}, "annual": 6438.47, "weekly": 6438.41, "working": "1031400; 192979.25+383300*37%=334800.25; /52"},
+  {"id": "2026-head-credits", "paid": "2026-12-28", "periods": 52, "status": "head", "gross": 800, "w4": {"step3": 2200}, "annual": 0.0, "weekly": 0.0, "working": "33000; 17450*10%=1745; /52=33.56, less 2200/52=42.31"},
+  {"id": "2026-biweekly", "paid": "2026-12-28", "periods": 26, "status": "single", "gross": 2000, "w4": {}, "annual": 156.15, "weekly": null, "working": "4060/26"},
+  {"id": "2027-single", "paid": "2027-01-04", "periods": 52, "status": "single", "gross": 1000, "w4": {}, "annual": 76.77, "weekly": null, "working": "43400; 1280+22600*12%=3992; /52"},
+  {"id": "2027-joint-step2", "paid": "2027-01-04", "periods": 52, "status": "joint", "gross": 1500, "w4": {"step2": true}, "annual": 154.80, "weekly": null, "working": "78000; 5987+9375*22%=8049.50; /52"},
+  {"id": "2027-semimonthly", "paid": "2027-01-15", "periods": 24, "status": "single", "gross": 2500, "w4": {}, "annual": 206.33, "weekly": null, "working": "51400; 1280+30600*12%=4952; /24"},
+  {"id": "2027-monthly-head", "paid": "2027-01-29", "periods": 12, "status": "head", "gross": 5000, "w4": {}, "annual": 320.33, "weekly": null, "working": "51400; 1825+16825*12%=3844; /12"}
+ ],
+ "social_security_employee": [
+  {"id": "2026-under-limit", "paid": "2026-12-28", "gross": 1000, "ytd": 0, "expected": 62.00},
+  {"id": "2026-crossing", "paid": "2026-12-28", "gross": 1000, "ytd": 184000, "expected": 31.00},
+  {"id": "2027-crossing", "paid": "2027-12-27", "gross": 1000, "ytd": 192000, "expected": 18.60}
+ ],
+ "medicare_employee": [
+  {"id": "2026-additional-crossing", "paid": "2026-12-28", "gross": 1000, "ytd": 199500, "expected": 19.00}
+ ],
+ "must_refuse_payment_dates": ["2025-12-31", "2028-01-07"],
+ "nacha_receiver_names": [
+  {"name": "Ana O'Brien", "field": "ANA O'BRIEN           "},
+  {"name": "José Núñez", "field": "JOSE NUNEZ            "},
+  {"name": "Mary-Ann Lee Jr.", "field": "MARY-ANN LEE JR.      "}
+ ]
+}
