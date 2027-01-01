@@ -373,6 +373,17 @@ class Launch:
     def workspace(self, account, launch_id):
         return os.path.join(self.broker.home_of(account), "omnigent-workspaces", "managed", launch_id)
 
+    def admit(self, plan):
+        """Reserve shared-host capacity before anything is granted (#216). Off until configured."""
+        if self.broker.admission is None:
+            return
+        decision = self.broker.admit(
+            [{"id": plan["launch_id"], "account": plan["account"], "harness": plan.get("harness"),
+              "workspace": plan["workspace"]}], apply=True, observation=self.broker.launch_sample)["decisions"][0]
+        self.lib.require(decision["decision"] in ("admit", "already_admitted"),
+                         "The worker host cannot take another worker now, so nothing was granted: "
+                         + "; ".join(r["detail"] for r in decision["reasons"]) + ". Preview again later")
+
     def create(self, plan):
         require, account, launch_id = self.lib.require, plan["account"], plan["launch_id"]
         require(self.config["hosts"].get(plan["host_id"]) == account, "The host no longer maps to that account")
@@ -383,10 +394,15 @@ class Launch:
         names = [plan["primary"]] + [n for n in plan["repositories"] if n != plan["primary"]]
         task = f"{plan['primary']}#{plan['issue']}" if plan.get("issue") else \
             f"project: {plan['project']}" if plan.get("project") else None
-        # assign() refuses anything the account is not (or no longer) authorized for.
-        self.broker.assign(launch_id, account, plan["workspace"],
-                           {n: plan["repositories"][n]["capabilities"] for n in names},
-                           self.hours(plan["hours"]), "shared-uid", task)
+        self.admit(plan)
+        try:
+            # assign() refuses anything the account is not (or no longer) authorized for.
+            self.broker.assign(launch_id, account, plan["workspace"],
+                               {n: plan["repositories"][n]["capabilities"] for n in names},
+                               self.hours(plan["hours"]), "shared-uid", task)
+        except self.lib.Refused:
+            self.broker.release_admission(launch_id, "the assignment was refused")
+            raise
         token = secrets.token_urlsafe(32)
         item = self.broker.assignment(launch_id)
         item["launch"] = {"host_id": plan["host_id"], "bind_hash": hashlib.sha256(token.encode()).hexdigest(),

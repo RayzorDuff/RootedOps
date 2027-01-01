@@ -45,6 +45,7 @@ def _load(name, filename):
 
 app = _load("omnigent_gh_access", "omnigent_gh_access.py")  # JWT, API, scope and key checks
 launching = _load("omnigent_github_launch", "omnigent_github_launch.py")  # operator-approved UI launches
+capacity = _load("agentworks_capacity", "agentworks_capacity.py")  # shared-host admission
 Refused = app.Refused
 
 CONFIG = Path("/etc/rootedops/github-broker/config.json")
@@ -64,7 +65,8 @@ REVOKE_RETRY = 60           # between attempts at a token revocation GitHub has 
 RENEW_MARGIN = 600          # hand out only tokens with more than ten minutes left
 ADMIN_OPS = ("authorize-repo", "withdraw-repo", "deauthorize-repo", "assign", "grant", "bind", "suspend", "resume",
              "revoke", "list",
-             "leases", "health", "export-policy", "import-policy", "audit", "hold-launches", "resume-launches",
+             "leases", "health", "export-policy", "import-policy", "audit", "hold-launches", "resume-launches", "capacity", "admit",
+             "release-admission",
              "check-approval", "end-session", "requests", "clear-request")
 WORKER_OPS = ("credential", "erase", "context")
 
@@ -73,6 +75,7 @@ CREATE TABLE IF NOT EXISTS repositories (name TEXT PRIMARY KEY, record TEXT NOT 
 CREATE TABLE IF NOT EXISTS assignments (id TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL,
   record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS admissions (id TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, event TEXT NOT NULL,
   detail TEXT NOT NULL);
 """
@@ -148,11 +151,14 @@ def matches_session(evidence, session_id):
 
 class Broker:
     def __init__(self, config, *, api=None, sign=None, clock=time.time, accounts=None, home_of=None,
-                 process=read_process, machine=None):
+                 process=read_process, machine=None, sample=None):
         self.config = config
         self.api = api or app.api
         self.clock = clock
         self.process = process
+        self.sample = sample            # stand-in host telemetry for tests
+        self.admission = config.get("admission")  # absent: capacity is reported, nothing is enforced
+        self.launch_sample = None
         self.sign = sign or (lambda: app.jwt(config["app_id"], app.trusted_key(Path(config["private_key"]))))
         workers = config["worker_accounts"]
         operators = config.get("operator_accounts", [])
@@ -190,6 +196,8 @@ class Broker:
             for item in self.assignments():
                 if item["state"] in ("active", "suspended"):
                     self.end(item, "revoked", "state restored from another machine")
+            for entry in self.admissions():  # capacity of another machine means nothing here
+                self.settle(entry, "released", "state restored from another machine")
         self.db.execute("INSERT OR REPLACE INTO meta VALUES ('machine', ?)", (machine,))
 
     # ------------------------------------------------------------- records
@@ -216,6 +224,115 @@ class Broker:
         body = {k: v for k, v in record.items() if k != "state"}
         self.db.execute("INSERT OR REPLACE INTO assignments VALUES (?,?,?,?)",
                         (record["id"], record["account"], state, json.dumps(body, sort_keys=True)))
+
+    # ------------------------------------------------------ host capacity (#216)
+
+    def capacity_policy(self):
+        try:
+            return capacity.load_policy((self.admission or {}).get("policy"))
+        except capacity.CapacityError as exc:  # a bad policy refuses launches, never credentials
+            raise Refused(str(exc)) from None
+
+    def observe(self):
+        """A read-only sample of this machine. It sleeps briefly, so callers take it before the lock."""
+        policy = self.capacity_policy()
+        accounts = {uid: name for uid, name in self.workers.items()}
+        if self.sample:
+            return self.sample(accounts, policy)
+        return capacity.observe(accounts, policy["disk_paths"],
+                                sample_seconds=policy["observation"]["sample_seconds"], clock=self.clock)
+
+    def admissions(self, *, live=True):
+        rows = [json.loads(r) for (r,) in self.db.execute("SELECT record FROM admissions ORDER BY id")]
+        return [r for r in rows if not live or r["state"] in capacity.LIVE]
+
+    def store_admission(self, row):
+        self.db.execute("INSERT OR REPLACE INTO admissions VALUES (?,?)", (row["id"], json.dumps(row, sort_keys=True)))
+
+    def settle(self, row, state, reason):
+        row["state"] = state
+        if state == "started":
+            row["started_at"] = row.get("started_at") or self.clock()
+        else:
+            row["released_at"], row["release_reason"] = self.clock(), reason
+        self.store_admission(row)
+        self.audit("admission_" + state, admission=row["id"], reason=reason)
+
+    def admission_row(self, admission_id):
+        return next((r for r in self.admissions() if r["id"] == admission_id), None)
+
+    def reconciled_admissions(self, observation, policy, *, persist):
+        """Live admissions as the evidence now supports them; only ``persist`` records the changes."""
+        states = {i["id"]: i["state"] for i in self.assignments()}
+        rows = {r["id"]: r for r in self.admissions()}
+        changes = capacity.reconcile(rows.values(), observation, states, policy, self.clock())
+        for admission_id, state, reason in changes:
+            row = rows[admission_id]
+            if persist:
+                self.settle(row, state, reason)
+            else:
+                row["state"] = state
+                if state == "started":
+                    row["started_at"] = self.clock()
+        return [r for r in rows.values() if r["state"] in capacity.LIVE], changes
+
+    def capacity_report(self, observation=None, **_):
+        """What is measured, what is admitted and what would be admitted now. Changes nothing."""
+        policy = self.capacity_policy()
+        observation = observation or self.observe()
+        rows, changes = self.reconciled_admissions(observation, policy, persist=False)
+        now = self.clock()
+        return {"enforced": self.admission is not None, "hold": self.launch_hold(), "observed_at": iso(now),
+                "observation": observation, "admissions": rows,
+                "pending_changes": [{"id": i, "state": s, "reason": r} for i, s, r in changes],
+                "pressure": ([] if capacity.telemetry_problems(observation, policy, now)
+                             else capacity.pressure_reasons(observation, policy)),
+                "telemetry_problems": capacity.telemetry_problems(observation, policy, now),
+                "admissible_now": {name: capacity.admissible_now(observation, rows, policy, now, name)
+                                   for name in sorted(self.workers.values())}}
+
+    def launch_hold(self):
+        row = self.db.execute("SELECT value FROM meta WHERE key='launch_hold'").fetchone()
+        return row[0] if row else None
+
+    def admit(self, requests=None, apply=False, observation=None, **_):
+        """Decide, and with ``apply`` reserve, host capacity for a list of launches, atomically under the lock."""
+        require(isinstance(requests, list) and 1 <= len(requests) <= 24, "Give 1-24 admission requests")
+        require(type(apply) is bool, "Invalid apply flag")
+        ids = [r.get("id") if isinstance(r, dict) else None for r in requests]
+        require(len(set(ids)) == len(ids), "Admission IDs must be distinct")
+        for request in requests:
+            require(isinstance(request, dict) and request.get("account") in self.workers.values(),
+                    "Each request names a configured worker account")
+            workspace = request.get("workspace")
+            require(workspace is None or (isinstance(workspace, str)
+                                          and within(workspace, self.home_of(request["account"]))),
+                    "The workspace must be inside the worker's home")
+        policy = self.capacity_policy()
+        observation = observation or self.observe()
+        rows, _ = self.reconciled_admissions(observation, policy, persist=apply)
+        now = self.clock()
+        row = self.db.execute("SELECT value FROM meta WHERE key='admission_cooldown'").fetchone()
+        decisions, admitted = capacity.plan_admissions(
+            requests, observation, rows, policy, now, hold=self.launch_hold(),
+            cooling_until=float(row[0]) if row else 0)
+        if apply:
+            for item in admitted:
+                self.store_admission(item)
+                self.audit("admission_reserved", admission=item["id"], account=item["account"],
+                           workload=item["workload"])
+            strained = {"cpu_pressure", "memory_pressure", "io_pressure", "swap_paging"}
+            if any(strained & {r["code"] for r in d["reasons"]} for d in decisions):
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES ('admission_cooldown', ?)",
+                                (str(now + policy["admission"]["cooldown_seconds"]),))
+        return {"enforced": self.admission is not None, "applied": apply, "observed_at": iso(observation["observed_at"]),
+                "decisions": decisions}
+
+    def release_admission(self, id, reason="operator", **_):
+        row = self.admission_row(id)
+        if row:
+            self.settle(row, "released", str(reason)[:300])
+        return {"id": id, "released": bool(row)}
 
     # ---------------------------------------------------------- GitHub side
 
@@ -542,10 +659,17 @@ class Broker:
         item["session_id"] = session_id
         self.save(item, "active")
         self.audit("session_bound", assignment=id, session=session_id)
+        row = self.admission_row(id)
+        if row:
+            row["session_id"] = session_id
+            self.settle(row, "started", "session bound")
         return self.describe(item)
 
     def end(self, item, state, reason):
         self.save(item, state)
+        row = self.admission_row(item["id"])
+        if row and row["state"] == "reserved" and not item.get("session_id"):
+            self.settle(row, "released", "assignment " + state + " before any session")
         unconfirmed = self.forget(item["id"])
         self.audit("assignment_" + state, assignment=item["id"], reason=reason, unconfirmed_revocations=unconfirmed)
         return {"id": item["id"], "state": state, "unconfirmed_revocations": unconfirmed}
@@ -598,7 +722,10 @@ class Broker:
                     "pending_installation_approval": missing_permissions(registered,
                                                                          install.get("permissions") or {}),
                     "active_assignments": len(self.assignments(state="active")), "live_tokens": len(self.tokens),
-                    "unconfirmed_revocations": len([1 for _, e in self.unrevoked if e > self.clock()])}
+                    "unconfirmed_revocations": len([1 for _, e in self.unrevoked if e > self.clock()]),
+                    "admission": "off" if self.admission is None else "enforced"}
+        if op == "capacity":
+            return self.capacity_report(**args)
         if op == "hold-launches":
             reason = str(args.get("reason") or "maintenance")[:300]
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('launch_hold', ?)", (reason,))
@@ -693,11 +820,17 @@ class Broker:
 
     def handle(self, uid, pid, request):
         op, args = request.get("op"), request.get("args") or {}
+        observation = None
+        if op in ("capacity", "admit") and uid in self.operators:
+            args = {k: v for k, v in args.items() if k != "observation"}  # never the caller's own telemetry
+            observation = self.observe()
         with self.lock:
             self.expire()
             if op in ADMIN_OPS:
                 require(uid in self.operators, "Only an operator account may run " + op)
                 self.actor = uid
+                if observation is not None:
+                    args["observation"] = observation
                 return self.operator(op, args)
             require(op in WORKER_OPS, "Unknown operation")
             require(uid in self.workers, "Only a configured worker account may request credentials")
@@ -712,9 +845,12 @@ class Broker:
     def launch(self, request, uid=None):
         """A request from the launcher socket. The caller is not trusted and gets no operator operation."""
         op, args = request.get("op"), request.get("args") or {}
+        # Approval may create a worker, which needs capacity; sample before taking the lock.
+        sampled = self.observe() if self.admission is not None and op == "launch-approve" else None
         with self.lock:
             self.expire()
             require(self.launcher and op in launching.OPS, "Unknown operation")
+            self.launch_sample = sampled
             # Session lifecycle is the server's report. A worker must not end another account's work with it.
             require(op not in launching.LIFECYCLE_OPS or uid not in self.workers
                     or uid == self.config["launch"].get("server_uid", 0), "Only the Omnigent server may report that")
@@ -844,6 +980,13 @@ def build_parser():
     sub.add_parser("end-session", help="revoke the access of a deleted Omnigent session").add_argument("session_id")
     sub.add_parser("requests", help="automation launch requests and their status")
     sub.add_parser("clear-request", help="forget a request so that its issue can ask again").add_argument("request")
+    sub.add_parser("capacity", help="host capacity, admissions and what would be admitted now")
+    p_admit = sub.add_parser("admit", help="preview or reserve host capacity for launches")
+    p_admit.add_argument("--requests", required=True, help="JSON list of {id, account, workload, harness, workspace}")
+    p_admit.add_argument("--apply", action="store_true")
+    p_release = sub.add_parser("release-admission", help="give back a reservation for a launch that will not run")
+    p_release.add_argument("id")
+    p_release.add_argument("--reason", default="operator")
     sub.add_parser("check-approval", help="test that the token endpoint is reachable and refuses an invalid code; not a live approval")
     return p
 
@@ -908,6 +1051,8 @@ def main(argv=None):
                 repositories[name] = [p for p in profiles.split(",") if p]
             values["repositories"] = repositories
             del values["repository"]
+        elif args.command == "admit":
+            values["requests"] = json.loads(args.requests)
         elif args.command == "import-policy":
             values = {"policy": json.loads(Path(args.file).read_text())}
         print(json.dumps(call(args.command, values, path=args.socket), indent=2, sort_keys=True))

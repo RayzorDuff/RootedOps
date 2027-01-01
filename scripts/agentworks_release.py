@@ -32,6 +32,7 @@ ARTIFACTS = ("scripts/agentworks_deploy.py", "scripts/agentworks_coordinator.py"
              "docker/agentworks-workers/Dockerfile", "docker/agentworks-workers/docker-compose.yml",
              "scripts/omnigent_github_host.py", "scripts/omnigent_gh_access.py",
              "scripts/omnigent_github_launch.py", "docker/docker-compose.omnigent-launch.yml",
+             "scripts/agentworks_capacity.py", "config/agentworks/capacity.json", "scripts/agentworks_reconcile.py",
              "docker/omnigent/enforcement/rootedops_launch.py",
              "docker/omnigent/enforcement/launch_ui/launch.html", "docker/omnigent/enforcement/launch_ui/launch.js",
     "docker/omnigent/enforcement/launch_ui/nav.js",

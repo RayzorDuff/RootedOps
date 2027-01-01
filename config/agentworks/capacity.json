@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "note": "Physical-host admission policy (#216). Conservative starting values, not measured limits: every estimate is a guess until supervised acceptance measures it. Nothing is enforced until the broker configuration names a policy file.",
+  "observation": {"sample_seconds": 2, "max_age_seconds": 60},
+  "reserve": {"cpu": 1.5, "memory_mb": 3072, "disk_mb": 20480, "inode_fraction": 0.10},
+  "limits": {
+    "cpu_some_avg60_pct": 20,
+    "memory_some_avg60_pct": 5,
+    "memory_full_avg60_pct": 1,
+    "io_full_avg60_pct": 5,
+    "swap_paging_pages_per_second": 500,
+    "swap_used_note_fraction": 0.5
+  },
+  "ceilings": {"host_sessions": null, "unsettled_admissions": 2, "account_sessions": {}, "harness_sessions": {}},
+  "admission": {"unstarted_ttl_seconds": 1800, "warmup_seconds": 600, "cooldown_seconds": 120},
+  "default_workload": "development",
+  "workloads": {
+    "light": {"cpu": 0.5, "memory_mb": 1024, "disk_mb": 1024, "inodes": 20000, "locks": []},
+    "development": {"cpu": 1.0, "memory_mb": 1536, "disk_mb": 4096, "inodes": 100000, "locks": []},
+    "heavy": {"cpu": 3.0, "memory_mb": 4096, "disk_mb": 15360, "inodes": 300000, "locks": ["heavy-build"]}
+  },
+  "disk_paths": ["/", "/home"]
+}
