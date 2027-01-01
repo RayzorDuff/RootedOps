@@ -16,6 +16,23 @@ Every entry that needs an operator action says so.
 
 - AgentWorks: add a supervised operator CLI launcher for read-only smoke tests and JSON wave manifests, including device-token renewal, scoped per-job grants, pinned checkouts, readiness checks, one batch approval and durable failure/duplicate-dispatch receipts. The single read-only smoke passed on the live 0.1.2 deployment; supervised multi-job, write-capable launches ran on AgentWorks 0.1.3 and workers published draft PRs.
 
+## [0.1.4] - not yet released
+
+Managed lifecycle and conversational continuity (#368). Not tagged or deployed. See [release notes](releases/0.1.4.md).
+
+Changes that apply on deployment without opting in:
+
+- With the launch page enabled: a managed workspace cannot start an agent its host does not report ready; deleting a session revokes its assignment; a launch with no session after 30 minutes is revoked; unconfirmed token revocations are retried and reported.
+- With history search in use: only the account's own conversations are indexed, and an expired login is renewed from its refresh token.
+
+Opt-in:
+
+- Added: automation requests from operator templates, which grant nothing until approved.
+- Added: the `chat-claude-web` agent.
+- Added: `review` and `remove` for ChatGPT imports.
+- Added: `rootedops-github end-session`, `requests` and `clear-request`.
+- Added: time zone for conversational chat ([#402](https://github.com/RayzorDuff/RootedOps/pull/402)); history search names its client ([#401](https://github.com/RayzorDuff/RootedOps/pull/401)).
+
 ## [0.1.3] - not yet released
 
 Conversational chat, scoped history search and ChatGPT import (#368, #208). Not tagged or deployed. Nothing applies without opting in. See [release notes](releases/0.1.3.md).

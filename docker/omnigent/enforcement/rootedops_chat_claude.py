@@ -6,6 +6,9 @@ from the account's own configuration, and no field of an agent spec turns either
 names a chat folder in ``~/.config/agentworks/chat-host.json``, a session in that folder gets no built-in tool at all, only the
 MCP servers Omnigent passes, and no auto-memory. Sessions elsewhere are untouched. Login is the CLI's own: no
 credential is read, copied or configured here.
+
+A second folder, ``web_workspace`` in the same file, gets exactly one built-in tool: Claude's ``WebSearch``, which
+the provider runs. ``WebFetch`` is left out because it requests pages from this host, including private addresses.
 """
 
 import datetime
@@ -20,8 +23,8 @@ TARGET = "omnigent.inner.claude_sdk_executor"
 HOST_CONFIG = ".config/agentworks/chat-host.json"
 
 
-def chat_folder(home=None):
-    """This account's chat folder, or None. A file rather than a variable: runners and harness processes start from
+def folder_setting(key, home=None):
+    """A folder named in the chat host file, or None. A file rather than a variable: runners and harness processes start from
     an allowlisted environment, and naming extra variables to pass through is refused by the host gate."""
     path = os.path.join(home or os.path.expanduser("~"), HOST_CONFIG)
     try:
@@ -31,15 +34,32 @@ def chat_folder(home=None):
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
         raise ValueError(f"{path} must be this account's own file, not writable by others")
     with open(path, encoding="utf-8") as handle:
-        folder = json.load(handle).get("workspace")
+        folder = json.load(handle).get(key)
+    if folder is None and key != "workspace":
+        return None
     if not isinstance(folder, str) or not folder.startswith("/") or folder == "/" or os.path.normpath(folder) != folder:
-        raise ValueError(f"{path}: workspace must be a canonical absolute folder")
+        raise ValueError(f"{path}: {key} must be a canonical absolute folder")
     return folder
 
 
-def is_chat_directory(cwd, home=None):
-    folder = chat_folder(home)
-    return folder is not None and os.path.realpath(cwd or os.getcwd()) == folder
+def chat_folder(home=None):
+    return folder_setting("workspace", home)
+
+
+def web_folder(home=None):
+    folder = folder_setting("web_workspace", home)
+    if folder is not None and folder == chat_folder(home):
+        raise ValueError("web_workspace must differ from workspace")
+    return folder
+
+
+def offered_tools(cwd, home=None):
+    """The only built-in tools a session in ``cwd`` is given, or None when it is not a conversation."""
+    here = os.path.realpath(cwd or os.getcwd())
+    web = web_folder(home)  # read first: a file naming one folder for both is refused, not resolved
+    if here == chat_folder(home):
+        return []
+    return ["WebSearch"] if here == web else None
 
 
 def time_context(now=None):
@@ -73,12 +93,14 @@ def _apply(module):
         raise RuntimeError("unsupported Omnigent: Claude chat sessions cannot be restricted")
 
     def chat_base_tools(self, sdk):
-        return [] if is_chat_directory(self._cwd) else base_tools(self, sdk)
+        tools = offered_tools(self._cwd)
+        return base_tools(self, sdk) if tools is None else tools
 
     def chat_context_hook(self, sdk, options, session_key):
         hook(self, sdk, options, session_key)
-        if is_chat_directory(self._cwd):
-            options.tools = []
+        tools = offered_tools(self._cwd)
+        if tools is not None:
+            options.tools = tools
             options.strict_mcp_config = True
             options.env = {**(options.env or {}), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
             add_time_hook(sdk, options)

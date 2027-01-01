@@ -391,6 +391,14 @@ class OmnigentClient:
             body["labels"] = labels
         return self._request_json("PATCH", f"/v1/sessions/{session_id}", payload=body)
 
+    def delete_session(self, session_id: str) -> None:
+        """Delete a session, its sub-sessions and their files. Already gone counts as done."""
+        try:
+            self._request_json("DELETE", f"/v1/sessions/{urllib.parse.quote(session_id, safe='')}")
+        except OmnigentAPIError as exc:
+            if exc.status_code != 404:
+                raise
+
     def upload_session_file(
         self,
         session_id: str,

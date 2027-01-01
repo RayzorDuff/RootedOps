@@ -3,7 +3,8 @@
 
 Disposable environments only (GitHub-hosted CI): it starts a server and a host.
 The page script, server route, broker, host launcher, native clone, session,
-runner environment and Git transport are real. GitHub's API, ``gh``, the model
+runner environment and Git transport are real, as are agent admission, session
+deletion revoking access, and an automation request through approval. GitHub's API, ``gh``, the model
 and the identity provider are stand-ins, and the browser DOM is minimal, so this
 does not qualify a real browser, a native harness or live GitHub access.
 
@@ -147,7 +148,9 @@ def main(argv=None):
          "launch": {"issuer": fx.ISSUER, "client_id": fx.CLIENT, "public_key": str(signer.public),
                     "authorization_endpoint": "https://auth.example.invalid/authorize",
                     "token_endpoint": f"{idp_url}/token", "redirect_uri": "http://127.0.0.1/agentworks/launch",
-                    "approvers": ["subject-1"], "hosts": {HOST_ID: account}}},
+                    "approvers": ["subject-1"], "hosts": {HOST_ID: account}, "server_uid": os.getuid(),
+                    "templates": {"synthetic": {"host_id": HOST_ID, "repositories": {ONE: ["read"]},
+                                                "primary": ONE, "hours": 1}}}},
         api=github, sign=lambda: "jwt", accounts={account: os.getuid()}, home_of=lambda name: str(home))
     for path, launcher in ((broker_socket, False), (launch_socket, True)):
         server = br.Server(path, broker, launcher=launcher)
@@ -158,10 +161,17 @@ def main(argv=None):
     agent = fake.write_agent(base / "agents")
     with open(agent / "config.yaml", "a") as spec:  # the shell route needs an OS environment, as native agents have
         spec.write("os_env:\n  type: caller_process\n  cwd: .\n  sandbox:\n    type: none\n")
+    # An agent this host cannot run, as on ai-dank with 0.1.2: no Claude login in the temporary HOME.
+    unusable = base / "agents/synthetic-unusable"
+    unusable.mkdir(parents=True)
+    (unusable / "config.yaml").write_text(json.dumps({
+        "spec_version": 1, "name": "synthetic-unusable", "instructions": "synthetic",
+        "executor": {"type": "omnigent", "config": {"harness": "claude-native"}}}))
     common = {"PATH": f"{omnigent.parent}:/usr/local/bin:/usr/bin:/bin", "HOME": str(home),
               "OMNIGENT_DATA_DIR": str(base / "data"), "OMNIGENT_CONFIG_HOME": str(base / "config")}
     server_env = dict(common, PYTHONPATH=str(ROOT / "docker/omnigent/enforcement"),
-                      ROOTEDOPS_LAUNCH_SOCKET=str(launch_socket), OMNIGENT_BUILTIN_AGENT_DIRS=str(agent),
+                      ROOTEDOPS_LAUNCH_SOCKET=str(launch_socket), OMNIGENT_BUILTIN_AGENT_DIRS=f"{agent}:{unusable}",
+                      ROOTEDOPS_LIFECYCLE_STATE=str(base / "lifecycle"),
                       OMNIGENT_AUTH_ENABLED="1", OMNIGENT_AUTH_PROVIDER="accounts",
                       OMNIGENT_ACCOUNTS_COOKIE_SECRET="ab" * 32, OMNIGENT_ACCOUNTS_BASE_URL=url,
                       OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME=APPROVER,
@@ -217,7 +227,8 @@ def main(argv=None):
         expect("a cross-origin request is refused", request(
             "POST", "/v1/agentworks/options", {}, headers={"Origin": "https://evil.invalid"})[0] == 403)
         status, plan = request("POST", "/v1/agentworks/plan", {
-            "host_id": HOST_ID, "repositories": {ONE: ["develop"]}, "primary": ONE, "hours": 1})
+            "host_id": HOST_ID, "repositories": {ONE: ["develop"]}, "primary": ONE, "hours": 1,
+            "agent": next(a["id"] for a in request("GET", "/v1/agents")[1]["data"] if a["name"] == fake.AGENT)})
         asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(plan["authorize_url"]).query))
         refused = request("POST", "/v1/agentworks/approve", {"state": asked["state"], "code": token})
         expect("an Omnigent token cannot approve a launch", status == 200 and refused[0] == 409
@@ -266,6 +277,79 @@ def main(argv=None):
             expect("revoked access no longer fetches",
                    run(path, "git", "fetch", "origin", env=dict(clean, GIT_SSL_CAINFO=str(cert),
                                                                   GIT_TERMINAL_PROMPT="0"), check=False).returncode != 0)
+        agents = {a["name"]: a["id"] for a in request("GET", "/v1/agents")[1]["data"]}
+
+        def launch(body):
+            """Preview and approve over HTTP, as the page does."""
+            status, plan = request("POST", "/v1/agentworks/plan", body)
+            if status != 200:
+                return status, plan
+            consent = urllib.request.Request(f"{idp_url}/consent", method="POST",
+                                             data=urllib.parse.urlencode({"url": plan["authorize_url"]}).encode())
+            with urllib.request.urlopen(consent, timeout=30) as response:
+                granted = json.loads(response.read())
+            return request("POST", "/v1/agentworks/approve", granted)
+
+        wanted = {"host_id": HOST_ID, "repositories": {ONE: ["read"]}, "primary": ONE, "hours": 1}
+        before = len(broker.assignments())
+        refused = request("POST", "/v1/agentworks/plan", dict(wanted, agent=agents["synthetic-unusable"],
+                                                             harness="openai-agents"))
+        expect("an agent the host cannot run is refused before any access, whatever the client claims",
+               refused[0] == 409 and "claude-native" in refused[1] and len(broker.assignments()) == before, refused)
+        expect("a launch without a checkable agent is refused",
+               request("POST", "/v1/agentworks/plan", wanted)[0] == 409)
+        expect("the server's session lifecycle is not a browser operation",
+               request("POST", "/v1/agentworks/session-ended", {"session_ids": ["conv_anything"]})[0] == 404)
+
+        managed = home / "omnigent-workspaces/managed/direct/One"
+        managed.mkdir(parents=True)
+        status, made = request("POST", "/v1/sessions", {"agent_id": agents["synthetic-unusable"], "host_id": HOST_ID,
+                                                       "workspace": str(managed)})
+        expect("a session sent straight to the server cannot start that agent in a managed workspace",
+               fake.wait(lambda: "incompatible_host" in (base / "server.log").read_text(), 30)
+               or (status >= 400 and "claude-native" in str(made)), (status, str(made)[:600]))
+
+        # A launch whose session never worked and was then deleted in Omnigent, as seen with 0.1.2.
+        status, approved = launch(dict(wanted, agent=agents[fake.AGENT]))
+        held_id = approved["assignment"]["id"] if status == 200 else None
+        checkout = home / f"omnigent-workspaces/managed/{held_id}/One"
+        checkout.mkdir(parents=True, exist_ok=True)
+        status, made = request("POST", "/v1/sessions", {"agent_id": agents[fake.AGENT], "host_id": HOST_ID,
+                                                       "workspace": str(checkout)})
+        session = made["id"] if isinstance(made, dict) else None
+        bound = request("POST", "/v1/agentworks/bind", {"id": held_id, "bind_token": approved.get("bind_token"),
+                                                       "session_id": session})
+        broker.process = lambda pid: (str(checkout), {"OMNIGENT_SESSION_ID": session})
+        credential = lambda: broker.handle(os.getuid(), 1, {"op": "credential", "args": {}})
+        expect("the bound session obtains a credential", bound[0] == 200 and credential()["token"], bound)
+        request("POST", f"/v1/sessions/{session}/events", {"type": "stop_session"})
+        request("PATCH", f"/v1/sessions/{session}", {"archived": True})
+        expect("stopping and archiving keep the lease", broker.assignment(held_id)["state"] == "active")
+        status, reply = request("DELETE", f"/v1/sessions/{session}")
+        expect("deleting the session in Omnigent revokes its assignment",
+               status == 200 and broker.assignment(held_id)["state"] == "revoked", (status, reply))
+        try:
+            credential()
+            denied = False
+        except br.Refused:
+            denied = True
+        expect("the deleted assignment obtains no new broker credential", denied and not broker.tokens)
+        expect("the revocation was acknowledged", not list((base / "lifecycle").glob("*.json")))
+
+        event = {"template": "synthetic", "repository": ONE, "issue": 12}
+        first = request("POST", "/v1/agentworks/request", event)
+        again = request("POST", "/v1/agentworks/request", event)
+        expect("a repeated issue event gives one request and grants nothing",
+               first[0] == 200 and first == again and first[1]["status"] == "awaiting-approval"
+               and not [a for a in broker.assignments() if a["state"] == "active"], (first, again))
+        status, approved = launch({"host_id": HOST_ID, "agent": agents[fake.AGENT], "request": first[1]["id"],
+                                   "repositories": {ONE: ["develop"]}, "primary": ONE})
+        expect("approving the request grants only what the template names",
+               status == 200 and approved["assignment"]["repositories"] == {ONE: ["read"]}
+               and approved["assignment"]["task"] == f"{ONE}#12", (status, approved))
+        expect("the request reports its worker, and cannot be approved twice",
+               request("POST", "/v1/agentworks/request-status", {"request": first[1]["id"]})[1]["status"] == "active"
+               and launch({"host_id": HOST_ID, "agent": agents[fake.AGENT], "request": first[1]["id"]})[0] == 409)
     except Exception as exc:  # noqa: BLE001 - report with the logs below
         expect("the run completes", False, repr(exc))
     finally:

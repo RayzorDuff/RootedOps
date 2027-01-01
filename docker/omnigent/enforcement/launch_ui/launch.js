@@ -6,6 +6,7 @@ const KEY = "agentworks.launch";
 const $ = (id) => document.getElementById(id);
 let state = JSON.parse(sessionStorage.getItem(KEY) || "{}");
 let options = null;
+let wanted = null;  // an automation request this page was opened to approve
 
 const save = () => sessionStorage.setItem(KEY, JSON.stringify(state));
 const show = (id) => ["form", "review", "progress"].forEach((s) => { $(s).hidden = s !== id; });
@@ -84,6 +85,8 @@ function describe(plan) {
     `Account: ${plan.account}   (shares its Linux user with that account's other sessions)`,
     `Workspace: ${plan.workspace}`, `Expires: ${plan.hours} hours after approval`];
   if (plan.issue) lines.push(`Issue: ${plan.primary}#${plan.issue}`);
+  if (plan.harness) lines.push(`Agent harness checked on that host: ${plan.harness}`);
+  if (plan.request) lines.push(`Automation request: ${plan.request}`);
   for (const [name, repo] of Object.entries(plan.repositories)) {
     lines.push("", `${name}${name === plan.primary ? "  (primary)" : ""}`,
       `  permissions: ${repo.capabilities.join(", ")}  [${scope[repo.authorization]}]`,
@@ -330,6 +333,21 @@ async function fill() {
   $("hours").value = Math.min(8, options.max_hours);
   addRepository();
   restore();
+  if (wanted) await prefill(wanted);
+}
+
+// The repositories, host and issue of a request are the operator's template; the broker enforces them whatever is
+// typed here. Only the agent and the task are chosen now.
+async function prefill(id) {
+  const item = await agentworks("request-status", { request: id });
+  if (item.status !== "awaiting-approval") return fail(`Request ${id} is ${item.status}.`);
+  $("host").value = item.host_id;
+  $("issue").value = item.issue;
+  $("hours").value = item.hours;
+  $("repositories").replaceChildren();
+  for (const [name, profiles] of Object.entries(item.repositories)) addRepository(name, profiles.join(","));
+  $("project").value = $("project").value || item.repository.split("/").pop();
+  $("task").value = $("task").value || `Work on ${item.repository}#${item.issue}.`;
 }
 
 $("add").onclick = () => addRepository("", "read");
@@ -366,7 +384,8 @@ $("form").onsubmit = async (event) => {
     if (new Set(rows.map((r) => r[0])).size !== rows.length) throw new Error("A repository is listed twice");
     state.request = { host_id: $("host").value, repositories: Object.fromEntries(rows), primary: rows[0][0],
       project: state.form.project, hours: state.form.hours,
-      issue: $("issue").value ? Number($("issue").value) : null };
+      issue: $("issue").value ? Number($("issue").value) : null, agent: state.form.agent };
+    if (wanted) state.request.request = wanted;
     save();
     review(await agentworks("plan", state.request));
   } catch (error) { fail(error); }
@@ -374,6 +393,7 @@ $("form").onsubmit = async (event) => {
 
 (async () => {
   const returned = new URLSearchParams(location.hash.slice(1));
+  wanted = new URLSearchParams(location.search).get("request");
   history.replaceState(null, "", location.pathname);
   try {
     options = await agentworks("options", {});

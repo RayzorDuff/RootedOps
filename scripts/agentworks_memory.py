@@ -37,6 +37,9 @@ DEJA = "/usr/local/libexec/agentworks-memory/deja"
 SCOPE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 STORES = ("claude", "codex", "opencode")
 STALE_SECONDS = 300
+OMNIGENT_PYTHON = ".local/opt/omnigent-v0.24.0/bin/python"
+# Omnigent's own refresh: it rotates the stored grant under the same file lock the host service and CLI use.
+REFRESH = "import sys; from omnigent.cli_auth import refresh_stored_token as r; sys.stdout.write(r(sys.argv[1]) or '')"
 MAX_TEXT = 8000
 CHATGPT_LABEL = "omnigent.import.source"
 
@@ -92,8 +95,26 @@ def load_config(paths: Paths) -> dict:
     return data
 
 
+def refresh_token(server: str, paths: Paths) -> str | None:
+    """A new access token from this account's stored login grant, or None when the server will not give one."""
+    python = os.environ.get("AGENTWORKS_MEMORY_OMNIGENT_PYTHON") or str(paths.home / OMNIGENT_PYTHON)
+    env = {"HOME": str(paths.home), "PATH": "/usr/local/bin:/usr/bin:/bin"}
+    if os.environ.get("OMNIGENT_DATA_DIR"):
+        env["OMNIGENT_DATA_DIR"] = os.environ["OMNIGENT_DATA_DIR"]
+    try:
+        done = subprocess.run([python, "-I", "-c", REFRESH, server.rstrip("/")], env=env, capture_output=True,
+                              text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
 def token_for(server: str, paths: Paths) -> str | None:
-    """This account's stored Omnigent login for ``server``; None on a single-user loopback server."""
+    """This account's stored Omnigent login for ``server``; None on a single-user loopback server.
+
+    An expired login is renewed with its refresh grant when the server issued one. Otherwise a person has to sign
+    in again, and nothing is searched until they have.
+    """
     found = os.environ.get("OMNIGENT_REMOTE_AUTH_TOKEN")
     if found:
         return found
@@ -106,6 +127,9 @@ def token_for(server: str, paths: Paths) -> str | None:
         return None
     expires = record.get("expires_at")
     if isinstance(expires, (int, float)) and expires <= time.time() + 30:
+        renewed = refresh_token(server, paths) if record.get("refresh_token") else None
+        if renewed:
+            return renewed
         raise MemoryError_(f"the Omnigent login expired; run: omnigent login {server}")
     return record.get("token")
 
@@ -166,7 +190,7 @@ def omnigent_records(api, projects: list[str], cache: Path) -> tuple[dict[str, l
     private_dir(cache)
     for project in projects:
         rows = found.setdefault(project, [])
-        for session in pages(api, "/sessions", {"project": project, "include_archived": "true"}):
+        for session in pages(api, "/sessions", {"project": project, "include_archived": "true", "visibility": "mine"}):
             entry = cache / (hashlib.sha256(f"{project}\0{session['id']}".encode()).hexdigest()[:32] + ".json")
             keep.add(entry.name)
             stamp = [session.get("updated_at"), session.get("title")]
@@ -197,7 +221,7 @@ def native_files(paths: Paths, stores: list[str]) -> set[str]:
 def membership(api, projects: list[str]) -> dict[tuple[str, str], list]:
     """Each conversation in these projects with what changes when its content or name does."""
     return {(project, session["id"]): [session.get("updated_at"), session.get("title")] for project in projects
-            for session in pages(api, "/sessions", {"project": project, "include_archived": "true"})}
+            for session in pages(api, "/sessions", {"project": project, "include_archived": "true", "visibility": "mine"})}
 
 
 def deja_env(paths: Paths, user_home: Path, index: Path, stores: list[str]) -> dict[str, str]:

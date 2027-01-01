@@ -41,8 +41,12 @@ class ActivationError(Exception):
 def load_config(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     wanted = {"account", "server", "workspace", "scope", "projects", "disclose_private_history", "checkout"}
-    if set(data) - {"timezone"} != wanted:
-        raise ActivationError(f"{path} must have {', '.join(sorted(wanted))}, and may have timezone")
+    if set(data) - {"timezone", "web_workspace"} != wanted:
+        raise ActivationError(f"{path} must have {', '.join(sorted(wanted))}, and may have timezone and web_workspace")
+    if "web_workspace" in data and (not str(data["web_workspace"]).startswith("/")
+                                    or os.path.normpath(data["web_workspace"]) in ("/", data["workspace"])
+                                    or os.path.normpath(data["web_workspace"]) != data["web_workspace"]):
+        raise ActivationError("web_workspace must be its own canonical absolute folder")
     if "timezone" in data and data["timezone"] not in zoneinfo.available_timezones():
         raise ActivationError("timezone must be an IANA name such as America/Denver")
     if not re.fullmatch(r"[a-z_][a-z0-9_-]*", data["account"]) or not re.fullmatch(r"[a-z][a-z0-9-]*", data["scope"]):
@@ -117,7 +121,8 @@ def account_files(config, home, gates):
     scope = {"omnigent_projects": config["projects"],
              "disclose_to": ["claude"] if config["disclose_private_history"] else []}
     return {
-        home / ".config/agentworks/chat-host.json": json.dumps({"workspace": config["workspace"]}) + "\n",
+        home / ".config/agentworks/chat-host.json": json.dumps(
+            {k: config[k] for k in ("workspace", "web_workspace") if k in config}) + "\n",
         home / ".config/agentworks/memory.json": json.dumps(
             {"server": config["server"], "native_stores": [], "scopes": {config["scope"]: scope}}, indent=2) + "\n",
         home / ".omnigent/config.yaml": with_provider(read(home / ".omnigent/config.yaml")),
@@ -141,10 +146,11 @@ def account(config, action, gates, home):
         return {"ok": True, "restored": restore(state)}
     wanted = account_files(config, home, gates)
     if action == "apply":
-        folder = Path(config["workspace"])
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not state.exists() and any(folder.iterdir()):
-            raise ActivationError(f"the chat folder {folder} must be empty")
+        in_use = json.loads(read(home / ".config/agentworks/chat-host.json") or "{}").values()
+        for folder in [Path(config[k]) for k in ("workspace", "web_workspace") if k in config]:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if str(folder) not in in_use and any(folder.iterdir()):
+                raise ActivationError(f"the chat folder {folder} must be empty")
         remember(state, wanted)
         for path, text in wanted.items():
             write(path, text, 0o600)
@@ -274,6 +280,8 @@ class Server:
         pinned = env_value(read(env_file), "OMNIGENT_AGENT_SPEC_DIR")
         argv = [sys.executable, str(Path(__file__).with_name("agentworks_chat.py")), "render", "--out", str(self.out),
                 "--provider", "claude", "--workspace", self.config["workspace"], "--claude-host", public["host_id"]]
+        if "web_workspace" in self.config:
+            argv += ["--web-search", "claude", "--web-workspace", self.config["web_workspace"]]
         if self.config["disclose_private_history"]:
             argv += ["--scope", self.config["scope"], "--approve-context", f"claude:{self.config['scope']}"]
         if pinned:

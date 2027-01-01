@@ -12,6 +12,7 @@ Omnigent 0.24.0 runs every conversation on a connected host, so each chat host h
 | --- | --- |
 | `chat-PROVIDER` | None |
 | `chat-PROVIDER-SCOPE` | Only the conversations in that scope |
+| `chat-claude-web` | None. It can [search the web](#web-search) and nothing else |
 
 To group a conversation with a project, choose the project when you create the session. A project never grants repository or execution access, and does not decide what a chat agent can search: the agent's scope does.
 
@@ -54,7 +55,7 @@ Create `~/.config/agentworks/memory.json` with mode `0600`:
 
 `agentworks-memory projects` lists the names to use. Names are exact; there is no wildcard. A conversation in no project, or in a project that no scope names, is not indexed.
 
-Reading Omnigent history needs this account's own login (`omnigent login SERVER`). Then:
+Reading Omnigent history needs this account's own login (`omnigent login SERVER`). Only conversations that account owns are indexed, not ones shared with it. An expired login is renewed from its refresh token; if the server refuses, searching fails until you sign in again. Then:
 
 ```bash
 agentworks-memory sync      # build or refresh the indexes
@@ -168,6 +169,14 @@ The account needs `claude auth login` and `omnigent login` first. Restart its ho
 
 **Recovery.** The host backup does not include `/etc/agentworks/chat.json`, the chat account's settings or `/usr/local/lib/rootedops`. Keep a copy of the file; after a rebuild, sign the account in and run `host apply` and `server apply` again.
 
+## Web search
+
+`chat-claude-web` is a separate agent whose only tool is Claude's `WebSearch`, on the chat host's subscription. It has no shell, files, page fetching, connectors or history, and works only in its own empty folder. Name the folder as `web_workspace` in `chat-host.json`, or in `/etc/agentworks/chat.json` for managed activation, and render with `--web-search claude --web-workspace FOLDER` in addition to the options above.
+
+Search results are text written by strangers, and what you type can appear in search queries: do not paste private material into this agent. Other providers are not offered, because their harnesses have not been shown to restrict themselves this way.
+
+Checked with Claude Code 2.1.358 and Omnigent 0.24.0's Claude executor: Claude was offered `WebSearch` only, searched, and could not run a command or fetch a page. It has not been tried through a running server or browser; do that before relying on it.
+
 ## Search
 
 - **Titles and message text:** the search box in the web interface, including archived conversations.
@@ -199,6 +208,8 @@ Request your export in ChatGPT under **Settings → Data controls**. Keep the ar
 
 Importing a newer export adds only what is new. A conversation that changed is added as a new revision beside the earlier one. Imported conversations are archived history, not resumable ChatGPT sessions.
 
+`review` writes what would be sent to a private folder so that you can read it first, and `remove` deletes imported conversations again; both are in the import guide.
+
 A conversation you deleted in Omnigent is not imported again with the same state file, even if the export changed. A new state file does not know about deletions.
 
 To search them, name their project in a scope. To continue one, open it, choose **Fork**, and pick a `chat-…` agent and the chat folder; imported conversations otherwise default to an agent that cannot run them. The first press of **Clone & start** may only close the folder suggestions; press it again. The whole conversation is sent to that provider, so check the table above first.
@@ -229,4 +240,4 @@ A rebuilt index holds only what still exists in the sources.
 - Codex subscriptions are not offered: the Codex harness keeps its own shell and patch tools, which cannot be allow-listed or policy-checked. Upstream would need a way to disable them.
 - Omnigent starts its own short model-list probe of the Claude program from the home folder when a host connects. It is given no prompt.
 - Projects have no shared instructions in Omnigent 0.24.0.
-- Chat cannot search the web. A possible route, not built or tested: Claude Code's own `WebSearch`, on the existing subscription, allowed for a separately named chat agent in the gate, the rendered policy and the manifest, with `WebFetch` left out. Search queries could carry recalled history, and results are untrusted text, so such an agent should not also search private scopes.
+- One agent cannot both search private history and search the web, so recalled text cannot reach a query by itself.

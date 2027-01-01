@@ -26,6 +26,7 @@ from .planner import (
 )
 from .qualification import run_retrieval_qualification
 from .redaction import verify_private_regular_file, write_private_json
+from .review import remove_imports, write_review
 from .retrieval import (
     LocalHashedNgramEmbedder,
     OllamaEmbedder,
@@ -271,6 +272,41 @@ def _cmd_import(args: argparse.Namespace) -> int:
     for fail in result["failures"]:
         print(f"  FAILURE: {fail}", file=sys.stderr)
     return 0 if not result["failures"] else 1
+
+
+def _cmd_review(args: argparse.Namespace) -> int:
+    inventory = load_export_inventory(args.archive)
+    manifest = load_manifest(args.manifest, require_private_mode=args.require_private_manifest)
+    ledger = ImportStateLedger(args.state) if args.state else None
+    client = _make_client(args.server, token_file=args.token_file)
+    plan = build_migration_plan(
+        inventory, manifest, ledger=ledger, client=client,
+        only_projects=tuple(args.project or ()), only_conversation_ids=tuple(args.conversation or ()),
+        source_path=args.archive,
+    )
+    result = write_review(plan, manifest.redaction_rules, args.output)
+    print(f"Wrote {len(result['conversations'])} conversation(s) as they would be sent to {result['output']} "
+          "(private; nothing was sent). Delete the directory after reviewing it.")
+    for row in result["conversations"]:
+        flags = {**row["probable_secrets"], **row["possibly_personal"]}
+        print(f"  - {row['file']} [{row['action']}] {row['project']}: {row['title']}"
+              + (f" | check: {', '.join(sorted(flags))}" if flags else ""))
+    return 0
+
+
+def _cmd_remove(args: argparse.Namespace) -> int:
+    client = _make_client(args.server, token_file=args.token_file)
+    assert client is not None
+    result = remove_imports(
+        client, ImportStateLedger(args.state), conversation_ids=tuple(args.conversation or ()),
+        project=args.project, apply=bool(args.apply and args.confirm_removal),
+    )
+    _print_json(result)
+    if result["mode"] == "dry_run":
+        print("DRY-RUN ONLY (pass both --apply and --confirm-removal to delete).", file=sys.stderr)
+    else:
+        print("Rebuild search indexes that included these conversations.", file=sys.stderr)
+    return 1 if result["failures"] else 0
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
@@ -664,6 +700,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--confirm-import", action="store_true", help="Explicit confirmation for live Omnigent import.")
     p_imp.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
     p_imp.set_defaults(func=_cmd_import)
+
+    p_rev = sub.add_parser("review", help="Write privately what an import would send, before sending anything.")
+    p_rev.add_argument("archive", type=Path, help="Path to official ChatGPT export .zip or directory.")
+    p_rev.add_argument("--manifest", type=Path, required=True, help="Reviewed selection/context manifest JSON.")
+    p_rev.add_argument("--output", type=Path, required=True, help="Empty private directory for the preview.")
+    p_rev.add_argument("--state", type=Path, default=None, help="Import state ledger, if there is one.")
+    p_rev.add_argument("--server", default=None, help="Omnigent server URL, to leave out what is already there.")
+    p_rev.add_argument("--token-file", type=Path, default=None, help="Optional mode-0600 bearer token file.")
+    p_rev.add_argument("--project", action="append", default=None, help="Limit to this project (repeatable).")
+    p_rev.add_argument("--conversation", action="append", default=None, help="Limit to this conversation ID.")
+    p_rev.add_argument("--require-private-manifest", action="store_true", help="Require a mode-0600 manifest.")
+    p_rev.set_defaults(func=_cmd_review)
+
+    p_rm = sub.add_parser("remove", help="Delete imported conversations; dry-run without --apply --confirm-removal.")
+    p_rm.add_argument("--server", required=True, help="Omnigent server URL.")
+    p_rm.add_argument("--state", type=Path, required=True, help="Import state ledger.")
+    p_rm.add_argument("--token-file", type=Path, default=None, help="Optional mode-0600 bearer token file.")
+    p_rm.add_argument("--conversation", action="append", default=None, help="Source conversation ID (repeatable).")
+    p_rm.add_argument("--project", default=None, help="Every imported conversation in this Omnigent project.")
+    p_rm.add_argument("--apply", action="store_true")
+    p_rm.add_argument("--confirm-removal", action="store_true")
+    p_rm.set_defaults(func=_cmd_remove)
 
     p_search = sub.add_parser("search", help="Search historical conversations locally or in Omnigent.")
     p_search.add_argument("--query", required=True, help="Case-insensitive search substring.")
