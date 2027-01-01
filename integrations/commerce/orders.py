@@ -93,6 +93,10 @@ def normalize_woo(raw, signature, secrets, site, mappings, gateways, tax_policy=
     return normalize_order(order, identity, mappings, gateways, tax_policy=tax_policy)
 
 
+# Tender values of an order that no card processor can prove.
+NOT_PROCESSORS = ('cash', 'manual_unpaid', 'no_payment_required')
+
+
 def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False, catalog_revision=None, channel_tax_policy=None, channel_tax_policy_history=None, shipping_exception_method=None, inventory_required=True):
     exclude_history(order)
     statuses = {'pending', 'on-hold', 'processing', 'completed', 'cancelled', 'failed', 'refunded'}
@@ -289,14 +293,15 @@ def pilot_amount(values, zero_fields, *, subtotal=False):
     return total
 
 
-def reconcile_clover(order, evidence):
-    """A Woo paid status is not proof of capture. Require verified gateway evidence.
+def match_capture(order, evidence, processor):
+    """A Woo paid status is not proof of capture. Require verified evidence from the order's own processor.
 
-    Evidence must be fetched/verified by an eventual merchant adapter, never copied
-    from an untrusted request. Matching by amount/time alone is prohibited.
+    Evidence must be fetched by that processor's adapter, never copied from an untrusted request.
+    Matching by amount/time alone is prohibited. The rules are the same for every processor.
     """
-    if evidence['verification'] != 'verified_adapter' or evidence['processor'] != 'clover':
-        raise ValueError('Verified Clover adapter evidence required')
+    if (not processor or processor in NOT_PROCESSORS or evidence['verification'] != 'verified_adapter'
+            or evidence['processor'] != processor or order['payment_processor'] != processor):
+        raise ValueError('Verified adapter evidence from the order processor required')
     if evidence['site_key'] != order['site_key'] or evidence['external_order_id'] != order['external_order_id']:
         raise ValueError('Order/site evidence mismatch')
     if not order.get('processor_payment_id') or evidence['payment_id'] != order['processor_payment_id']:
@@ -308,6 +313,10 @@ def reconcile_clover(order, evidence):
     refunds = sum(Decimal(money(r['amount'])) for r in order['refunds'])
     if Decimal(money(evidence['refunded_amount'])) != refunds:
         raise ValueError('Refund reconciliation mismatch')
-    return {'status': 'matched', 'processor': 'clover', 'payment_id': evidence['payment_id'],
+    return {'status': 'matched', 'processor': processor, 'payment_id': evidence['payment_id'],
             'captured_amount': money(evidence['captured_amount']), 'refunded_amount': money(refunds),
             'currency': order['currency'], 'create_invoice': False, 'create_payment_entry': False}
+
+
+def reconcile_clover(order, evidence):
+    return match_capture(order, evidence, 'clover')

@@ -14,6 +14,7 @@ See the [commerce runtime observation](commerce-runtime.md) for installed eviden
 Additional focused acceptance records:
 
 - [Administrator orders and cash](administrator-and-cash-orders.md) lists isolated evidence and what still needs an operator.
+- [Payment processor qualification and in-person sales](payment-processor-qualification.md) audits replaceable processors, card at delivery, market sales and Clover retirement, and lists the phases and open decisions.
 - [Commerce tax hardening](commerce-tax-hardening.md) covers the installation baseline, finance retry checks and outstanding checkout gates.
 - [Inventory & Commerce Mapping acceptance (Assignment A)](inventory-commerce-mapping.md)
 - [Recurring Commercial Catalog Publication acceptance & capacity benchmarks (Work Package B)](recurring-catalog-publication.md)
