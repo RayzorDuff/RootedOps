@@ -1,16 +1,23 @@
 name: ERPNext payroll acceptance
-# No path filter: payroll shares its image, platform pins, infrastructure and recovery tooling with everything else.
+# Triggers on every pull request so the required check always reports; change impact decides what runs.
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
+  schedule:
+    - cron: '17 7 * * 1'  # weekly full run
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: erpnext-payroll-acceptance-${{ github.ref }}
+  group: erpnext-payroll-acceptance-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  impact:
+    uses: ./.github/workflows/change-impact.yml
   versions:
+    needs: impact
+    if: needs.impact.outputs.payroll == 'true'
     name: Payroll lifecycle (${{ matrix.name }} versions)
     strategy:
       fail-fast: false
@@ -100,10 +107,20 @@ jobs:
           path: payroll-results
           retention-days: 14
   lifecycle:
-    # The one stable name to require on pull requests.
+    # One stable name. It passes only when the selection succeeded and every job did what the selection asked:
+    # succeeded when the suite is affected, was skipped when it is not.
     name: ERPNext Payroll Lifecycle Acceptance
-    needs: versions
+    needs: [impact, versions]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - run: test '${{ needs.versions.result }}' = success
+      - run: |
+          test '${{ needs.impact.result }}' = success
+          case '${{ needs.impact.outputs.payroll }}' in
+            true) want=success ;;
+            false) want=skipped ;;
+            *) echo '::error::no selection'; exit 1 ;;
+          esac
+          for result in '${{ needs.versions.result }}'; do
+            test "$result" = "$want" || { echo "::error::a job ended $result, expected $want"; exit 1; }
+          done

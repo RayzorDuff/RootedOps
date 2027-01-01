@@ -11,10 +11,15 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SG = Path(os.environ["SG_REPO"]).resolve()
 SOURCE = "sg-accept-source"
+# The installed server version, already pulled by the database acceptance that runs first.
+IMAGE = os.environ.get("SG_DB_IMAGE", "postgres:16")
 
 
 def sh(*command, data=None):
-    return subprocess.run(command, check=True, capture_output=True, text=True, input=data).stdout
+    result = subprocess.run(command, capture_output=True, text=True, input=data)
+    if result.returncode:
+        raise SystemExit(f"{' '.join(command[:3])} exited {result.returncode}: {result.stderr[-800:]}")
+    return result.stdout
 
 
 def psql(sql):
@@ -30,7 +35,8 @@ def expect(condition, label):
 
 def rehearse(dump, report, *extra):
     result = subprocess.run([sys.executable, str(ROOT / "scripts/signaturegate_rehearsal.py"), "--dump", str(dump),
-                             "--sg-repo", str(SG), "--report", str(report), *extra], capture_output=True, text=True)
+                             "--sg-repo", str(SG), "--report", str(report),
+                             "--image", IMAGE, *extra], capture_output=True, text=True)
     print(result.stdout[-1500:], result.stderr[-800:], flush=True)
     return result.returncode, json.loads(report.read_text()) if report.is_file() else None
 
@@ -42,7 +48,7 @@ def containers():
 def main():
     work = Path(tempfile.mkdtemp())
     sh("docker", "run", "-d", "--name", SOURCE, "-e", "POSTGRES_USER=signaturegate", "-e", "POSTGRES_DB=signaturegate",
-       "-e", "POSTGRES_PASSWORD=synthetic-only", "postgres:16")
+       "-e", "POSTGRES_PASSWORD=synthetic-only", IMAGE)
     for _ in range(60):
         if subprocess.run(["docker", "exec", SOURCE, "pg_isready", "-h", "127.0.0.1"], capture_output=True).returncode == 0:
             break

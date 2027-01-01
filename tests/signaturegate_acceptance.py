@@ -179,6 +179,21 @@ def main():
 
     cli(work, deployment, backup, repos)
 
+    # An installation that host_recovery.py did not prepare: no receipt, containers identified read-only.
+    (deployment / "receipt.json").rename(work / "receipt.aside")
+    observed = dict(sg_container=TARGET, sg_n8n_container="none", existing_installation=True)
+    existing = orchestrator.DeploymentOrchestrator(
+        components=[dc.CoreComposeComponent(docker_cmd=DOCKER), dc.SignatureGateDbComponent(docker_cmd=DOCKER)],
+        state_dir=work / "existing", unrelated_services_probe=running)
+    adopted = existing.plan(
+        mode="in-place-upgrade", deployment_dir=deployment, environment_id="ci", hostname_suffix="", repos=repos,
+        backup_receipt=backup, db_identities={"signaturegate": "signaturegate"}, options=observed,
+        runtime_binding=dict(observed))
+    expect(existing.apply(adopted, repos=repos, options=observed)["ok"], "an installation without a receipt applies")
+    expect(existing.verify(adopted, repos=repos, options=observed)["ok"], "and verifies")
+    expect(not (deployment / "receipt.json").exists(), "no receipt was invented")
+    (work / "receipt.aside").rename(deployment / "receipt.json")
+
     # Refusals: an edited plan, an unknown schema and the wrong database.
     tampered = json.loads(json.dumps(document))
     tampered["stages"][-1]["preflight"]["changes"] = []

@@ -1,0 +1,23 @@
+name: Workflow lint
+on:
+  pull_request:
+    paths: ['.github/workflows/**']
+  push:
+    branches: [main, 'release/**']
+    paths: ['.github/workflows/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+      # Pinned version; Go's checksum database verifies what is downloaded. Shell and Python inside
+      # run steps are not linted here: only workflow syntax, expressions, contexts and job dependencies.
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck= -pyflakes=

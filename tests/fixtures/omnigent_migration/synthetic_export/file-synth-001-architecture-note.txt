@@ -1,0 +1,2 @@
+Synthetic architecture note attached to synth-conv-rootedops-001.
+This file verifies bundled attachment handling.
