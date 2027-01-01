@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- CI: run the payroll app's tests in the ERPNext image acceptance, and stop the tax metadata concurrency test from leaving its writer running (#420).
 - AgentWorks: export bounded assistant reports from operator wave receipts for release and handoff review, with explicit public/private selection, private output, and separate session/collection status. Idle status is not completion acceptance.
 
 - AgentWorks 0.1.5 (development increment toward 0.2.0): shared-host capacity observation and opt-in admission for browser launches and supervised waves, reconciliation of sessions, processes and assignments, maintenance-hold fixes, and Dell readiness states (#216, #286, #368).
