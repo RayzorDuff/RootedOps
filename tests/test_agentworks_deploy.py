@@ -93,6 +93,19 @@ class DeployTests(unittest.TestCase):
             self.deployment("worker").apply()
         self.assertEqual(target.read_text(), "keep")
 
+    def test_deploying_never_turns_on_admission_that_is_only_on_disk(self):
+        (self.root / deploy.BROKER_CONFIG).write_text('{"admission": {"policy": "/etc/agentworks/capacity.json"}}')
+        answers = {"stdout": '{"ok": true, "admission": "off"}'}
+        runner = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, answers["stdout"], "")
+        deploying = coordinator.Coordinator(install_root=self.root, runner=runner)
+        self.assertIn("does not enforce it", deploying.unactivated_admission()[0])
+        answers["stdout"] = ""  # unreachable: what is running cannot be shown
+        self.assertTrue(deploying.unactivated_admission())
+        answers["stdout"] = '{"ok": true, "admission": "enforced"}'
+        self.assertEqual(deploying.unactivated_admission(), [])
+        (self.root / deploy.BROKER_CONFIG).write_text("{}")
+        self.assertEqual(deploying.unactivated_admission(), [])
+
     def launch_settings(self, **changes):
         key = self.root / "etc/rootedops/github-broker/approval.pub.pem"
         private = self.tmp / "private.pem"

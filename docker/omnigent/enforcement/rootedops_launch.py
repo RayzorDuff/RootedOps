@@ -21,6 +21,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sys
 import time
@@ -34,6 +35,7 @@ UI = Path(__file__).resolve().parent / "launch_ui"
 # What a signed-in browser or client may ask. The broker's session lifecycle operations are the server's alone.
 OPERATIONS = ("options", "plan", "approve", "bind", "status", "revoke", "request", "request-status")
 RECONCILE_EVERY = 60
+SESSION_PATCH = re.compile(r"/v1/sessions/([A-Za-z0-9_-]{4,128})")
 HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
                                       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
@@ -59,7 +61,7 @@ class NavigationEntry:
 
     async def __call__(self, scope, receive, send):
         if self.on_request and scope["type"] == "http":
-            self.on_request()
+            self.on_request(scope)
         headers = dict(scope.get("headers") or ())
         path = scope.get("path", "")
         if (scope["type"] != "http" or scope.get("method") != "GET" or b"text/html" not in headers.get(b"accept", b"")
@@ -126,7 +128,11 @@ def reconciler(lifecycle):
         finally:
             state["running"] = False
 
-    def trigger():
+    def trigger(scope=None):
+        if lifecycle is not None and scope and scope.get("method") == "PATCH":
+            found = SESSION_PATCH.fullmatch(scope.get("path", ""))
+            if found:  # possibly an archive; only the persisted flag decides
+                lifecycle.watch(found.group(1))
         if lifecycle is None or state["running"] or time.monotonic() - state["at"] < RECONCILE_EVERY:
             return
         state.update(at=time.monotonic(), running=True)
