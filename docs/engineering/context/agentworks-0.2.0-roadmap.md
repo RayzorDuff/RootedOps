@@ -10,16 +10,16 @@ Order of the remaining work for [#368](https://github.com/RayzorDuff/RootedOps/i
 | --- | --- |
 | 0.1.3 | Deployed, according to [#400](https://github.com/RayzorDuff/RootedOps/pull/400), which ran supervised launches on it. Not tagged; its changelog entry still says it is not released |
 | 0.1.4 | Merged ([#430](https://github.com/RayzorDuff/RootedOps/pull/430)). No deployment recorded |
-| 0.1.5 | In progress under [#216](https://github.com/RayzorDuff/RootedOps/issues/216): capacity, queueing, allowance, free and local providers, hold and drain corrections |
+| 0.1.5 | Draft [#444](https://github.com/RayzorDuff/RootedOps/pull/444): opt-in host admission, deferred jobs in supervised waves, reconciliation, Dell readiness states, hold and drain corrections. Its limits are unmeasured and it has not run on a live broker |
 
 | Issue | Built | Still open |
 | --- | --- | --- |
 | [#212](https://github.com/RayzorDuff/RootedOps/issues/212) workspaces | Exact-commit clones, managed checkouts, guarded cleanup | Start from Omnigent's own New session; multi-repository checkpoints; storage isolation |
 | [#317](https://github.com/RayzorDuff/RootedOps/issues/317) GitHub access | Broker, scoped leases, renewal, revocation and its retry | Live write, denial, expiry and revocation on all three accounts |
 | [#318](https://github.com/RayzorDuff/RootedOps/issues/318) issue work | Intake, acceptance, archive, automation requests that wait for approval | Lifecycle record for launched work; grouped workstreams; live run to completion |
-| [#331](https://github.com/RayzorDuff/RootedOps/issues/331) maintenance | Hold, drain report, deployment that uses both | Corrections in 0.1.5; stopping sessions; orphans; one coordinated window |
-| [#216](https://github.com/RayzorDuff/RootedOps/issues/216) routing | Dry-run recommendation, quota reservations, handoff without replay | 0.1.5; then supervised concurrency; sponsorship policy before closure |
-| [#281](https://github.com/RayzorDuff/RootedOps/issues/281), [#286](https://github.com/RayzorDuff/RootedOps/issues/286), [#299](https://github.com/RayzorDuff/RootedOps/issues/299) providers | Usage collector, Dell probe and campaign, free-provider registry, repeatable rollout | 0.1.5; live provider canaries; Dell qualification and recovery |
+| [#331](https://github.com/RayzorDuff/RootedOps/issues/331) maintenance | Hold, drain report, deployment that uses both | 0.1.5; drain after a task is completed while its session still runs; stopping sessions; one coordinated window |
+| [#216](https://github.com/RayzorDuff/RootedOps/issues/216) routing | Dry-run recommendation, quota reservations, handoff without replay | 0.1.5; a durable queue beyond one wave; measured concurrency; sponsorship policy before closure |
+| [#281](https://github.com/RayzorDuff/RootedOps/issues/281), [#286](https://github.com/RayzorDuff/RootedOps/issues/286), [#299](https://github.com/RayzorDuff/RootedOps/issues/299) providers | Usage collector, Dell probe and campaign, free-provider registry, repeatable rollout | 0.1.5; live provider canaries; Dell qualification and recovery. Team allowance has no supported query and stays unknown |
 | [#210](https://github.com/RayzorDuff/RootedOps/issues/210) recovery | Control plane capture and isolated restore | What to capture of worker and launch configuration; worker restore; real bundle check |
 | [#335](https://github.com/RayzorDuff/RootedOps/issues/335) isolation | Worker containers, off, tested in CI | The open list in the threat model ([#440](https://github.com/RayzorDuff/RootedOps/pull/440)); harness qualification; separate machine decision |
 | [#370](https://github.com/RayzorDuff/RootedOps/issues/370) CI rules | Exact-commit monitor; contract check in [#436](https://github.com/RayzorDuff/RootedOps/pull/436) | Operator's choice of required checks; other repositories |
@@ -33,13 +33,13 @@ Each stage is its own reviewed increment. A later stage may be developed early, 
 | Stage | Work | Gate to pass |
 | --- | --- | --- |
 | 1. Accept what exists | Deploy 0.1.4; correct the released state of 0.1.3; live checks for #317, #379 and #380 | Operator: scoped write, denial, revocation after Delete, and expiry seen on each account |
-| 2. Safe admission (0.1.5) | Capacity limits, queue, hold and drain | Synthetic races and restart tests pass; the operator sets limits from measurements, with no default number of workers |
-| 3. Supervised queue | A finite, approved list of jobs starts as capacity frees | Operator-approved synthetic jobs on isolated capacity, then real ones with a person present |
+| 2. Safe admission (0.1.5) | Host admission, hold and drain | CI passes; the operator turns admission on separately, runs its supervised acceptance and replaces the unmeasured limits with measured ones |
+| 3. Supervised queue | A durable, finite, approved list of jobs, across waves and manual starts, runs as capacity frees | Operator-approved synthetic jobs on isolated capacity, then real ones with a person present |
 | 4. Recovery and isolation | #210 capture and restore, #335 items 1 to 3, #331 full window | Restore on a test host with no production runner, schedule or token becoming active |
 | 5. Browser and mobility | #362 real browser run; move work between accounts and harnesses | Unpublished work survives every move; old access ends first |
 | 6. Release | #370 required checks, #332 retirement, sponsorship policy, notes | Operator accepts and tags 0.2.0 |
 
-Unattended starts are not in 0.2.0 unless the operator adds them. They would need stages 3 and 4 and, for confidential work, a separate machine. Omnigent 0.24.0 also has no hook before a session starts; the upgrade assessment belongs to 0.1.5.
+Unattended starts are not in 0.2.0 unless the operator adds them. They would need stages 3 and 4 and, for confidential work, a separate machine. Omnigent 0.24.0 also has no hook before a session starts. Its documentation describes polled GitHub issue triggers from 0.22.0, which contradicts the 0.1.4 notes: inspect the deployed version before building any intake. [#444](https://github.com/RayzorDuff/RootedOps/pull/444) records this and the notes on upgrading to 0.27.0.
 
 ## What the queue must never do
 
