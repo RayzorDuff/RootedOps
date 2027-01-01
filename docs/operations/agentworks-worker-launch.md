@@ -269,6 +269,57 @@ Create a private JSON file as the Linode operator. Example (replace the IDs, han
 - A mode-0600 operator receipt in `~/.local/state/rootedops/omnigent-cli/<wave_id>.json` records the plan and each job's stage/session before effects. Keep it private (it contains handoffs). The same wave ID cannot be applied twice; held jobs are launched with `--resume`. On failure, later jobs are not started, the current incomplete grant is targeted for revocation, and prior dispatched jobs are untouched. Inspect broker state, the receipt and Omnigent for uncertain operations; do not delete the receipt and rerun, or automatically resend a prompt. For other unstarted jobs, prepare a new wave ID after reconciliation. No automatic resume, cleanup, maintenance release, production deployment or permission widening.
 - A fresh one-hour operator access token may be necessary before applying the wave; the worker's independent repository lease can outlast that token. The supervised read-only smoke and live write-capable multi-repository launches have been exercised. For a new host or deployment, start with a supervised small batch and inspect the sessions. Check `rootedops-github capacity` before starting additional waves. Priority, dependencies, deferral and resume are described in [host capacity and admission](agentworks-capacity.md#supervised-waves); the launcher enforces capacity only when admission is on.
 
+## Export wave completion reports
+
+Run as the operator from a RootedOps checkout. If the dedicated device token
+has expired, renew it using `python3 scripts/omnigent_cli_smoke.py --authorize`.
+The collector reuses that token and the pinned Omnigent API; it issues GETs only.
+No worker GitHub lease or active worker process is required to read accessible
+session history.
+
+```bash
+python3 scripts/omnigent_wave_reports.py --wave wave04-public
+python3 scripts/omnigent_wave_reports.py --all-public --completed-only
+```
+
+The exporter discovers dispatched jobs from the private operator receipts in
+`~/.local/state/rootedops/omnigent-cli/`. Non-dispatched jobs are not queried.
+It reads up to 12 recent assistant text messages per session (oldest first
+within the returned window; `--max-reports` accepts 1–50). User messages,
+tool calls, tool results, raw receipt handoffs and other item types are not
+exported. Reports and status are observations, not proof that the assigned
+work is finished or accepted. `--completed-only` selects idle, failed or
+completed candidates without observed pending approval/input; it does not
+establish that background processes stopped, work was published, or CI passed.
+
+Public exports require a public-labeled wave and only repositories on the
+reviewed public allowlist (RootedOps, MushroomProcess, SignatureGate,
+SignatureGate-Appsmith, BookWorks and mailflow under the existing owner).
+Review current repository visibility before adding another repository with
+`--public-repo OWNER/REPO`. Receipt scope is the original launch scope;
+it cannot prove the session never received additional access. Public labels,
+the allowlist and basic secret redaction **do not certify content for
+disclosure**. Review the full report before sharing or feeding it to another
+worker, particularly if an assignment changed or a session handled private
+data.
+
+For one confidential wave, explicitly select it and mark the output private:
+
+```bash
+python3 scripts/omnigent_wave_reports.py --wave WAVE_ID --private
+```
+
+Do not combine private waves into public reports or publish raw reports to
+GitHub. The default destination is the operator's home directory
+(`--output-dir` changes it). Files are created atomically with mode 0600,
+named `wave-reports-public-YYYYMMDD-HHMMSS.json` or the corresponding
+`private` name (UTC). An existing export is not overwritten. The JSON
+records collection status separately from the observed session status.
+Deleted/unavailable sessions and API errors are reported without raw
+response bodies; a failed collection or exhausted page budget returns
+a nonzero exit status even when a partial file was written. An idle
+session with no assistant reports is not evidence of completion.
+
 ## Troubleshooting
 
 | What you see | What to do |
