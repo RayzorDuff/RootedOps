@@ -45,7 +45,10 @@ def load_manifest(env=None):
                        for w in workspaces):
         raise ValueError(f"{path} is not a chat manifest")
     for name, entry in agents.items():
-        if not name.startswith(PREFIX) or not entry["config_sha256"] or not entry["harness"] or not entry["models"]:
+        own = entry.get("workspaces", []) if isinstance(entry, dict) else None
+        if not name.startswith(PREFIX) or not entry["config_sha256"] or not entry["harness"] or not entry["models"] \
+                or not all(isinstance(w, str) and w.startswith("/") and os.path.normpath(w) == w and w != "/"
+                           for w in own):
             raise ValueError(f"{path}: invalid chat agent {name!r}")
     return data
 
@@ -79,8 +82,9 @@ def check_session(manifest, *, agent, loaded, conv, harness, model, workspace, h
     bare = lambda value: str(value or "").removeprefix("host_")  # Omnigent reports both forms
     if entry.get("host_ids") is not None and bare(host_id) not in {bare(h) for h in entry["host_ids"]}:
         refuse("this agent runs only on a host prepared for it")
-    if workspace not in manifest["workspaces"]:
-        refuse("choose the chat folder as the working directory: " + ", ".join(manifest["workspaces"]))
+    folders = entry.get("workspaces") or manifest["workspaces"]  # a web search agent has folders of its own
+    if workspace not in folders:
+        refuse("choose the chat folder as the working directory: " + ", ".join(folders))
     return f"chat:{agent.name}"
 
 

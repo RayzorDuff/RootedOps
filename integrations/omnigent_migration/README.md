@@ -46,6 +46,14 @@ python3 scripts/omnigent_chatgpt_migrate.py plan /path/to/chatgpt-export.zip \
   --created-after 2025-01-01T00:00:00Z \
   --server https://omnigent.dankmushrooms.net
 
+# 4b. Read what would be sent, before sending it. The directory must be empty; it is private (0700, files 0600).
+#     index.json flags probable secrets, e-mail addresses and phone numbers as hints. Blocked conversations are
+#     included so that you can write redaction rules. Attachments are listed, not copied. Delete it afterwards.
+python3 scripts/omnigent_chatgpt_migrate.py review /path/to/chatgpt-export.zip \
+  --manifest "$HOME/.local/share/rootedops-chatgpt-migration/manifest.json" \
+  --state "$HOME/.local/share/rootedops-chatgpt-migration/state.json" \
+  --output "$HOME/.local/share/rootedops-chatgpt-migration/review"
+
 # 5. Execute the approved import only after operator approval (requires both --apply and --confirm-import)
 python3 scripts/omnigent_chatgpt_migrate.py import /path/to/chatgpt-export.zip \
   --manifest "$HOME/.local/share/rootedops-chatgpt-migration/manifest.json" \
@@ -92,6 +100,22 @@ python3 scripts/omnigent_chatgpt_migrate.py serve \
 python3 scripts/omnigent_chatgpt_migrate.py benchmark --sizes 25,100
 python3 scripts/omnigent_chatgpt_migrate.py qualify-retrieval
 ```
+
+## Removing imported conversations
+
+```bash
+# Dry run: lists what would be deleted. Add --apply --confirm-removal to delete.
+python3 scripts/omnigent_chatgpt_migrate.py remove \
+  --server https://omnigent.dankmushrooms.net \
+  --state "$HOME/.local/share/rootedops-chatgpt-migration/state.json" \
+  --conversation "$CONVERSATION_ID"   # repeatable; or --project NAME
+```
+
+Every imported version of each selected conversation is deleted from Omnigent, including its uploaded files, and
+the ledger remembers it so that no export imports it again. Keep the ledger: a machine without it would import the
+conversation again. Afterwards, run `index-build` again; `agentworks-memory` rebuilds on its next search and does
+not search a stale index. Removal does not delete durable memory entries, staged memory files, the export itself,
+the review directory, or copies in Omnigent backups.
 
 ## Project continuity templates
 

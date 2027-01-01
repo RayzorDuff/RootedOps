@@ -33,7 +33,13 @@ ASSERTION_MAX_AGE = 600     # seconds since the identity provider signed
 LOGIN_MAX_AGE = 900         # default: how recently the approver must have signed in
 PENDING_LIMIT = 100         # previews kept awaiting approval
 CLOCK_SKEW = 120
-OPS = ("launch-options", "launch-plan", "launch-approve", "launch-bind", "launch-status", "launch-revoke")
+BIND_MINUTES = 30           # default: a launch that never gets a session loses its access after this long
+MAX_REQUESTS = 200          # automation requests kept
+# The first group is forwarded for a signed-in user. The second is the Omnigent server's own view of its sessions.
+LIFECYCLE_OPS = ("launch-session-ended", "launch-bound-sessions", "launch-orphans")
+OPS = ("launch-options", "launch-plan", "launch-approve", "launch-bind", "launch-status", "launch-revoke",
+       "launch-pending", "launch-request", "launch-request-status", *LIFECYCLE_OPS)
+SESSION = re.compile(r"[A-Za-z0-9_-]{4,128}")
 REQUIRED = ("issuer", "client_id", "authorization_endpoint", "token_endpoint", "redirect_uri", "public_key",
             "approvers", "hosts")
 HELD = "Launches are held for maintenance: "
@@ -142,6 +148,15 @@ class Launch:
                         f"Launch {key} must use https")
         self.max_hours = min(float(config.get("max_hours", 12)), lib.MAX_HOURS)
         self.max_login_age = int(config.get("max_login_age", LOGIN_MAX_AGE))
+        self.bind_seconds = float(config.get("bind_minutes", BIND_MINUTES)) * 60
+        self.templates = config.get("templates") or {}
+        for name, template in self.templates.items():
+            lib.require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name) and isinstance(template, dict)
+                        and set(template) <= {"host_id", "repositories", "primary", "hours", "max_open"}
+                        and template.get("host_id") in config["hosts"]
+                        and isinstance(template.get("repositories"), dict)
+                        and template.get("primary") in template["repositories"],
+                        f"Launch template {name!r} needs host_id, repositories and primary from this configuration")
 
     # ------------------------------------------------------------- approval
 
@@ -250,9 +265,19 @@ class Launch:
         return branch, sha
 
     def plan(self, host_id=None, repositories=None, primary=None, hours=8, issue=None, renew=None, project=None,
-             **_):
+             harness=None, agent=None, request=None, **_):
         require = self.lib.require
         require(not self.held_reason(), HELD + str(self.held_reason()))
+        if request is not None:  # an automation request: what it may ask for comes from the operator's template
+            item = self.request(request)
+            require(item["status"] == "awaiting-approval", f"That request is {item['status']}")
+            template = self.templates.get(item["template"])
+            require(template, "The template of that request was withdrawn")
+            require(host_id == template["host_id"], "That request runs on the template's host")
+            repositories, primary, issue = template["repositories"], template["primary"], item["issue"]
+            hours = template.get("hours", 8)
+        require(harness is None or (isinstance(harness, str) and re.fullmatch(r"[a-z0-9-]{1,40}", harness)),
+                "Invalid harness")
         hours = self.hours(hours)
         if renew is not None:
             item = self.broker.assignment(renew)
@@ -303,6 +328,10 @@ class Launch:
                     "account": account, "hours": hours, "issue": issue, "project": project, "primary": primary,
                     "workspace": root, "session_workspace": chosen[primary]["path"], "repositories": chosen,
                     "requested_at": int(self.broker.clock())}
+            if harness:  # what the server checked the host for; the approval covers it
+                plan.update(harness=harness, agent=str(agent)[:200])
+            if request is not None:
+                plan["request"] = request
         return self.open_approval(dict(plan, digest=digest(plan)))
 
     # ------------------------------------------------------------- approval
@@ -349,6 +378,8 @@ class Launch:
         require(self.config["hosts"].get(plan["host_id"]) == account, "The host no longer maps to that account")
         for name, repo in plan["repositories"].items():
             require(self.broker.discover(name) == repo["id"], f"{name} is now a different repository")
+        if plan.get("request"):  # two approvals of one request must not make two workers
+            require(self.request(plan["request"])["status"] == "awaiting-approval", "That request already has a worker")
         names = [plan["primary"]] + [n for n in plan["repositories"] if n != plan["primary"]]
         task = f"{plan['primary']}#{plan['issue']}" if plan.get("issue") else \
             f"project: {plan['project']}" if plan.get("project") else None
@@ -358,12 +389,117 @@ class Launch:
                            self.hours(plan["hours"]), "shared-uid", task)
         token = secrets.token_urlsafe(32)
         item = self.broker.assignment(launch_id)
-        item["launch"] = {"host_id": plan["host_id"], "bind_hash": hashlib.sha256(token.encode()).hexdigest()}
+        item["launch"] = {"host_id": plan["host_id"], "bind_hash": hashlib.sha256(token.encode()).hexdigest(),
+                          "harness": plan.get("harness"), "bind_by": self.broker.clock() + self.bind_seconds}
         item["project"] = plan.get("project")
         item["checkouts"] = [{"repository": n, "path": r["path"], "branch": r["branch"], "sha": r["sha"]}
                              for n, r in plan["repositories"].items()]
         self.broker.save(item, "active")
+        if plan.get("request"):
+            record = self.stored_request(plan["request"])
+            self.save_request(plan["request"], dict(record, assignment=launch_id))
         return {"assignment": self.broker.describe(item), "bind_token": token}
+
+    # ---------------------------------------------------- automation requests
+
+    def stored_request(self, request_id):
+        row = self.broker.db.execute("SELECT value FROM meta WHERE key=?", (f"request:{request_id}",)).fetchone()
+        self.lib.require(row, "There is no such request")
+        return json.loads(row[0])
+
+    def save_request(self, request_id, record):
+        self.broker.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                               (f"request:{request_id}", json.dumps(record, sort_keys=True)))
+
+    def request(self, request_id):
+        """One request with its current status, which follows its assignment."""
+        record = self.stored_request(request_id)
+        status = "awaiting-approval"
+        if record.get("assignment"):
+            state = self.broker.assignment(record["assignment"])["state"]
+            status = "active" if state in ("active", "suspended") else "ended"
+        return dict(record, id=request_id, status=status)
+
+    def requests(self):
+        rows = self.broker.db.execute("SELECT key FROM meta WHERE key LIKE 'request:%'").fetchall()
+        return [self.request(key.split(":", 1)[1]) for key, in rows]
+
+    def open_request(self, template=None, repository=None, issue=None, **_):
+        """Record that an issue wants a worker. It grants nothing: a named operator still approves the plan.
+
+        The same template and issue always give the same request, so a repeated event changes nothing. Only the
+        issue's number is taken from the event; its text is never read here.
+        """
+        require = self.lib.require
+        require(not self.held_reason(), HELD + str(self.held_reason()))
+        entry = self.templates.get(template)
+        require(entry, "There is no such launch template")
+        require(repository == entry["primary"], "That template is not for this repository")
+        require(type(issue) is int and 0 < issue < 10 ** 9, "Issue must be a positive number")
+        request_id = hashlib.sha256(f"{template}\0{repository}\0{issue}".encode()).hexdigest()[:24]
+        try:
+            return self.request(request_id)
+        except self.lib.Refused:
+            pass
+        known = self.requests()
+        open_now = [r for r in known if r["template"] == template and r["status"] != "ended"]
+        require(len(open_now) < entry.get("max_open", 1),
+                "That template has as many open workers and requests as it allows; try again later")
+        require(len(known) < MAX_REQUESTS, "Too many requests are recorded; the operator must clear ended ones")
+        self.save_request(request_id, {"template": template, "repository": repository, "issue": issue,
+                                       "requested_at": int(self.broker.clock())})
+        self.broker.audit("launch_requested", request=request_id, template=template, issue=f"{repository}#{issue}")
+        return self.request(request_id)
+
+    def request_status(self, request=None, **_):
+        item = self.request(request)
+        template = self.templates.get(item["template"]) or {}
+        return dict(item, host_id=template.get("host_id"), repositories=template.get("repositories"),
+                    hours=template.get("hours", 8))
+
+    def pending(self, state=None, **_):
+        """The plan awaiting this approval, so the server can check its host again. Not the PKCE verifier."""
+        row = self.broker.db.execute("SELECT value FROM meta WHERE key=?", (f"pending:{state}",)).fetchone()
+        self.lib.require(row, "There is no preview waiting for this approval, or it was already used")
+        return json.loads(row[0])["plan"]
+
+    # ------------------------------------------------------- session lifecycle
+
+    def session_ended(self, session_ids=None, **_):
+        """Omnigent deleted these sessions: end their access now and never bind them again. Safe to repeat."""
+        require = self.lib.require
+        require(isinstance(session_ids, list) and 0 < len(session_ids) <= 1000
+                and all(isinstance(s, str) and SESSION.fullmatch(s) for s in session_ids), "Invalid session IDs")
+        for session in session_ids:
+            self.broker.db.execute("INSERT OR IGNORE INTO meta VALUES (?, ?)",
+                                   (f"ended-session:{session}", self.lib.iso(self.broker.clock())))
+        ended = []
+        for item in self.broker.assignments():
+            if item["session_id"] not in session_ids:
+                continue
+            if item["state"] in ("active", "suspended"):
+                receipt = self.broker.end(item, "revoked", "session deleted")
+                ended.append(dict(receipt, session=item["session_id"]))
+            else:
+                ended.append({"id": item["id"], "state": item["state"], "session": item["session_id"],
+                              "unconfirmed_revocations": self.broker.unconfirmed(item["id"])})
+        return {"ended": ended}
+
+    def bound_sessions(self, **_):
+        return {"sessions": sorted(i["session_id"] for i in self.broker.assignments()
+                                   if i["state"] in ("active", "suspended") and i["session_id"])}
+
+    def orphans(self, session_ids=None, **_):
+        """Record, once, sessions the server does not have. Nothing is revoked on absence alone."""
+        found = []
+        for item in self.broker.assignments():
+            if item["state"] in ("active", "suspended") and item["session_id"] in (session_ids or []) \
+                    and not item.get("session_missing_since"):
+                item["session_missing_since"] = self.lib.iso(self.broker.clock())
+                self.broker.save(item, item["state"])
+                self.broker.audit("session_missing", assignment=item["id"], session=item["session_id"])
+                found.append(item["id"])
+        return {"recorded": found}
 
     # ------------------------------------------------------ after approval
 
@@ -381,6 +517,11 @@ class Launch:
             return self.plan(**args)
         if op == "launch-approve":
             return self.approve(**args)
+        plain = {"launch-pending": self.pending, "launch-request": self.open_request,
+                 "launch-request-status": self.request_status, "launch-session-ended": self.session_ended,
+                 "launch-bound-sessions": self.bound_sessions, "launch-orphans": self.orphans}
+        if op in plain:
+            return plain[op](**args)
         item = self.held(args.get("id"), args.get("bind_token"))
         if op == "launch-bind":
             return self.broker.bind(item["id"], args.get("session_id"))

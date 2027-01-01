@@ -240,6 +240,49 @@ class SearchSafetyTests(unittest.TestCase):
         self.assertFalse(target.exists())
 
 
+class RenewalTests(unittest.TestCase):
+    """An expired Omnigent login is renewed by Omnigent's own refresh, or nothing is searched."""
+
+    setUp = MemoryTests.setUp
+    server = "https://omnigent.example.invalid"
+
+    def login(self, **record):
+        folder = self.paths.home / ".omnigent"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "auth_tokens.json").write_text(json.dumps({self.server: dict(
+            {"token": "synthetic-old", "expires_at": 1}, **record)}))
+
+    def python(self, script):
+        """Stands in for the Omnigent virtualenv's interpreter."""
+        path = self.paths.home / "python"
+        path.write_text("#!/bin/sh\n" + script + "\n")
+        path.chmod(0o755)
+        patched = mock.patch.dict(os.environ, {"AGENTWORKS_MEMORY_OMNIGENT_PYTHON": str(path),
+                                              "OMNIGENT_REMOTE_AUTH_TOKEN": "", "OMNIGENT_DATA_DIR": ""})
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_renews_with_a_refresh_grant_and_otherwise_asks_for_a_sign_in(self):
+        self.login(refresh_token="synthetic-grant")
+        self.python('printf synthetic-new')
+        self.assertEqual(memory.token_for(self.server, self.paths), "synthetic-new")
+        for script in ('printf ""', "exit 1"):  # grant refused or revoked; identity provider or server unavailable
+            self.python(script)
+            with self.assertRaisesRegex(memory.MemoryError_, "omnigent login"):
+                memory.token_for(self.server, self.paths)
+        self.login()  # the server issued no grant: nothing is run
+        self.python('printf synthetic-new')
+        with self.assertRaisesRegex(memory.MemoryError_, "omnigent login"):
+            memory.token_for(self.server, self.paths)
+
+    def test_only_this_accounts_own_conversations_are_listed(self):
+        asked = []
+        api = types.SimpleNamespace(call=lambda method, path, body=None, query=None: asked.append(query) or {"data": []})
+        memory.membership(api, ["A"])
+        memory.omnigent_records(api, ["A"], self.paths.state / "cache")
+        self.assertEqual([q["visibility"] for q in asked], ["mine", "mine"])
+
+
 class ConversationPolicyTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -294,13 +337,13 @@ class ConversationPolicyTests(unittest.TestCase):
 
     def test_the_claude_restriction_and_host_admission_apply_only_to_the_chat_folder(self):
         folder = os.path.realpath(self.folder)
-        self.assertFalse(claude.is_chat_directory(folder, folder))  # no chat folder named for the account
+        self.assertIsNone(claude.offered_tools(folder, folder))  # no chat folder named for the account
         named = Path(folder) / claude.HOST_CONFIG
         named.parent.mkdir(parents=True)
         named.write_text(json.dumps({"workspace": folder}))
         named.chmod(0o600)
-        self.assertTrue(claude.is_chat_directory(folder, folder))
-        self.assertFalse(claude.is_chat_directory("/tmp", folder))
+        self.assertEqual(claude.offered_tools(folder, folder), [])
+        self.assertIsNone(claude.offered_tools("/tmp", folder))
         spawn = lambda **change: host_gate.chat_spawn({"PATH": "/usr/bin", "HOME": folder}, **{
             "workspace": folder, "harness": "openai-agents", "inference_config": None, "session_env": None,
             **change})
@@ -315,6 +358,73 @@ class ConversationPolicyTests(unittest.TestCase):
         with self.assertRaises(authz.Refused):
             host_gate.chat_spawn({"ANTHROPIC_API_KEY": "x", "HOME": folder}, workspace=folder, harness="claude-sdk",
                                  inference_config=None, session_env=None)
+
+
+class WebSearchTests(unittest.TestCase):
+    """A separate agent with the provider's web search and nothing else, in a folder of its own."""
+
+    def setUp(self):
+        self.catalog = chat.load_catalog()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(os.path.realpath(temporary.name))
+
+    def test_one_tool_no_history_and_only_for_a_qualified_harness(self):
+        spec = chat.spec(self.catalog["claude"], None, web=True)
+        self.assertEqual(spec["name"], "chat-claude-web")
+        for key in ("os_env", "terminals", "tools"):
+            self.assertNotIn(key, spec)
+        expression = spec["guardrails"]["policies"]["deny_other_tools"]["function"]["arguments"]["expression"]
+        self.assertIn('event.data.name != "WebSearch"', expression)
+        self.assertNotIn("WebFetch", json.dumps(spec))
+        for entry, scope in ((self.catalog["groq"], None), (self.catalog["claude"], "rootedops")):
+            with self.assertRaises(chat.ChatError):
+                chat.spec(entry, scope, web=True)
+        with self.assertRaises(chat.ChatError):
+            chat.parse_scopes(["web"])  # would take the web agent's name
+
+    def test_each_agent_is_admitted_only_in_its_own_folder(self):
+        plain, web = str(self.base / "chat"), str(self.base / "web")
+        specs, _ = chat.plan(self.catalog, ["claude"], {}, web=("claude",))
+        out = self.base / "agents"
+        with self.assertRaises(chat.ChatError):
+            chat.render(out, specs, self.catalog, [plain], claude_hosts=["host_a"])  # no web folder named
+        with self.assertRaises(chat.ChatError):
+            chat.render(out, specs, self.catalog, [plain], claude_hosts=["host_a"], web_workspaces=[plain])
+        chat.render(out, specs, self.catalog, [plain], claude_hosts=["host_a"], web_workspaces=[web])
+        manifest = lock.load_manifest({"ROOTEDOPS_CHAT_MANIFEST": str(out / chat.MANIFEST)})
+        self.assertEqual(manifest["workspaces"], [plain])
+        for name, right, wrong in (("chat-claude-web", web, plain), ("chat-claude", plain, web)):
+            agent = types.SimpleNamespace(name=name, session_id=None)
+            loaded = types.SimpleNamespace(workdir=str(out / name))
+            conv = types.SimpleNamespace(parent_conversation_id=None, sub_agent_name=None, terminal_launch_args=None)
+            check = lambda folder: lock.check_session(manifest, agent=agent, loaded=loaded, conv=conv,
+                                                      harness="claude-sdk", model="claude-haiku-5-5",
+                                                      workspace=folder, host_id="host_a")
+            self.assertEqual(check(right), "chat:" + name)
+            with self.assertRaises(authz.Refused):
+                check(wrong)
+
+    def test_the_host_gives_only_web_search_in_the_web_folder(self):
+        config = self.base / ".config/agentworks"
+        config.mkdir(parents=True)
+        plain, web = str(self.base / "chat"), str(self.base / "web")
+        for folder in (plain, web):
+            Path(folder).mkdir()
+        file = config / "chat-host.json"
+        file.write_text(json.dumps({"workspace": plain, "web_workspace": web}))
+        file.chmod(0o600)
+        home = str(self.base)
+        self.assertEqual(claude.offered_tools(web, home), ["WebSearch"])
+        self.assertEqual(claude.offered_tools(plain, home), [])
+        spawn = lambda workspace, harness: host_gate.chat_spawn(
+            {"PATH": "/usr/bin", "HOME": home}, workspace=workspace, harness=harness, inference_config=None,
+            session_env=None)
+        self.assertTrue(spawn(web, "claude-sdk"))
+        self.assertFalse(spawn(web, "openai-agents"))
+        file.write_text(json.dumps({"workspace": plain, "web_workspace": plain}))
+        with self.assertRaises(ValueError):
+            claude.offered_tools(plain, home)
 
 
 class HarnessLockTests(unittest.TestCase):

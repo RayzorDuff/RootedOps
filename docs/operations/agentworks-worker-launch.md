@@ -16,6 +16,10 @@ Access that **persists** (authorizing a repository for a worker account, or wide
 - **Omnigent's own authorization.** Omnigent sign-in and session permissions are not a boundary between worker accounts and the operator. Do not rely on them for that; approval here does not.
 - **Plugin skills.** Skills from account-synced plugins still load in managed sessions. Connectors of harnesses other than Claude Code are not turned off.
 
+## Which hosts and agents can be chosen
+
+The agent's harness must be reported ready by the chosen host (`configured_harnesses` in `GET /v1/hosts`). Omnigent's own **New session** list treats a harness that is not signed in as a warning; AgentWorks refuses it. The server checks this before the preview, again before approval takes effect, and when any session, including one created through the API, starts in a managed workspace (`RootedOps [incompatible_host]`). The browser is not trusted for it. An agent whose harness cannot be determined is refused. Readiness does not show remaining quota or that a provider request will succeed.
+
 Requirements that keep a worker from approving its own access:
 
 - No approver password, passkey or identity-provider browser session on a worker account, or in a browser a worker can drive.
@@ -74,7 +78,7 @@ Operator, with no worker session active on a host that will be restarted. Use th
    }
    ```
 
-   `GET /v1/hosts` lists host IDs. Optional: `max_login_age` (seconds since sign-in, default 900) and `require_amr` (authentication methods that must appear in the token; set it only after seeing the values your provider sends).
+   `GET /v1/hosts` lists host IDs. Optional: `max_login_age` (seconds since sign-in, default 900), `require_amr` (authentication methods that must appear in the token; set it only after seeing the values your provider sends), `bind_minutes` (how long a launch may wait for its session, default 30), `server_uid` (the host user ID the Omnigent server uses on the launcher socket, default 0) and [`templates`](#automation-requests).
 
 2. As the operator, add `docker/docker-compose.omnigent-launch.yml` from the deployment checkout to `compose_override_files` in the private [rollout configuration](omnigent.md#repeatable-rollout).
 3. Run the preflight, deploy the approved commit, then restart each worker host when it is idle:
@@ -106,9 +110,50 @@ Rollback restores the broker files and configuration saved before that deploymen
 
 The plan lists the account, workspace, expiry, each repository's permissions and starting commit. If a step fails, **Retry** (completed steps are not repeated and the task is never sent twice) or **Revoke access**. The task is not sent before the checks pass. The agent process may not exist until then, so the page checks it after sending the task and says if it could not verify it, or if it started without the connector restrictions. Before the task is sent the session is checked for the right account and assignment, a standalone checkout at the approved commit, the managed credential helper, fetch, `gh` and, where the plan allows writing, a **dry-run push** that authenticates the push path and writes nothing. Commits use the Git identity already configured for the account; with none, the clone records the account name and a GitHub noreply address.
 
-A clone left half-finished is never overwritten: revoke and start again. Keep the tab open until "Ready"; a closed tab leaves an assignment that expires by itself. **Renew** needs another approval, keeps the repositories, permissions, workspace and session, and is offered in the tab that started the worker. Expired assignments are not revived.
+A clone left half-finished is never overwritten: revoke and start again. Keep the tab open until "Ready"; a closed tab leaves an assignment that is revoked after `bind_minutes` if no session was bound to it, and otherwise expires by itself. **Renew** needs another approval, keeps the repositories, permissions, workspace and session, and is offered in the tab that started the worker. Expired assignments are not revived.
 
 A maintenance `ai_worker_orchestration.py hold` (including the one `deploy` takes) also holds new launches and renewals until `resume-work`; its output says `launch_page: updated`, or why not. Running sessions are not touched.
+
+## What ends access
+
+Delete, archive and the rest are Omnigent's own controls. The server reports a deletion to the broker; nothing else ends a lease early.
+
+| Event | The session's assignment |
+| --- | --- |
+| Delete the session (or a parent of it) | Revoked; its GitHub tokens are revoked and no more are issued |
+| Stop, archive | Kept until it expires |
+| Resume | Same session, same assignment; nothing is extended |
+| Fork | The new session gets nothing |
+| Switch host or Linux account | Nothing moves; the other account has no assignment |
+| Disconnect, server or host restart | Nothing is revoked |
+| Launch that never got a session | Revoked after `bind_minutes` |
+| Expiry | No new credentials. Renewal needs a new approval; an expired assignment is not revived |
+
+A deletion the broker could not be told about is kept on the server's data volume and retried. If GitHub does not confirm a token revocation, no further token is issued, the broker retries, and `rootedops-github health` lists `unconfirmed_revocations`; such a token still expires within an hour. A session that is missing without a reported deletion, for example after restoring an older database, is only flagged (`session_missing_since` in `rootedops-github list`). Confirm it, then run `sudo rootedops-github end-session SESSION_ID`.
+
+## Automation requests
+
+A template lets an authenticated client ask for a worker for one issue. A request grants nothing: it waits for the same approval as any launch, on the page opened as `/agentworks/launch?request=ID`.
+
+   ```json
+   "templates": {"rootedops-issues": {"host_id": "<host id>", "repositories": {"OWNER/NAME": ["develop"]},
+                                      "primary": "OWNER/NAME", "hours": 4, "max_open": 1}}
+   ```
+
+`POST /agentworks/launch/api` with `{"op": "request", "args": {"template": "rootedops-issues", "repository": "OWNER/NAME", "issue": 12}}`, signed in to Omnigent. The template alone decides repositories, permissions, host and lifetime; issue text is never read. The same template and issue is one request, so a repeated event adds nothing and does not restart finished work. `max_open` limits open requests per template, and a maintenance hold refuses new ones. `request-status` reports `awaiting-approval`, `active` or `ended`. `sudo rootedops-github requests` lists them and `clear-request ID` removes one so that it can be asked again.
+
+Omnigent 0.24.0 has no event trigger or hook that runs before a session starts, so nothing here watches GitHub, starts a session unattended or reports back to the issue.
+
+## Sign-ins and leases
+
+Four things expire separately. Renewing one never renews or widens another.
+
+| What | Renewal |
+| --- | --- |
+| Omnigent sign-in (browser, CLI, host) | The browser signs in again. A CLI sign-in with a refresh token renews itself until the server ends the grant; then `omnigent login` |
+| Model provider (`claude`, `codex` and so on) | The harness's own sign-in on that account. AgentWorks never copies it |
+| GitHub App token | Issued on demand, at most an hour, only while the assignment is active |
+| Assignment | A person approves **Renew** |
 
 ## Check a worker session
 
@@ -141,7 +186,7 @@ Run these in order and stop at the first that resolves it. None widens access wi
 | --- | --- |
 | See what is wrong, in the worker session | `rootedops-workspace check` |
 | Access ends soon, launch page tab still open | **Renew** on that page, with a new approval |
-| Ended, revoked or hand-made assignment | [Recover by hand](#recover-by-hand): a new assignment on the same folder and session |
+| Ended, revoked or hand-made assignment | [Recover by hand](#recover-by-hand): a new assignment on the same folder and session. A deleted session is never bound again |
 | List or stop assignments | [Inspect and revoke](omnigent-github-app.md#inspect-and-revoke) |
 
 Recovery never moves or resets the folder, so unpublished work stays. A single recovery command does not exist yet.
@@ -150,6 +195,7 @@ Recovery never moves or resets the folder, so unpublished work stays. A single r
 
 | What you see | What to do |
 |---|---|
+| "Refused before any access was granted" or `[incompatible_host]` | Choose a host that reports the harness ready, or install and sign it in on that account. |
 | "could not be exchanged: … HTTP 403 without an OAuth answer" | Something in front of the provider refused the server. Check the edge's security events for the server's address. |
 | "… invalid_client" | Client ID wrong, provider not **Public**, or redirect URI differs from `redirect_uri`. |
 | "… invalid_grant" on a real approval | The code expired or was used twice: preview and approve again. If it repeats, check the server's clock. |

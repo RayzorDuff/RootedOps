@@ -51,6 +51,7 @@ from integrations.omnigent_migration.planner import (
     build_omnigent_session_items,
     execute_migration_plan,
 )
+from integrations.omnigent_migration.review import remove_imports, write_review
 from integrations.omnigent_migration.redaction import (
     PrivateFileError,
     RedactionRule,
@@ -243,6 +244,11 @@ class MockOmnigentV024Server:
             rec = {"id": f"file_{len(self.session_files.get(sid, [])) + 1}", "filename": filename, "bytes": len(body or b""), "raw_body": raw_text}
             self.session_files.setdefault(sid, []).append(rec)
             return self._json_resp(201, rec)
+
+        if path.startswith("/v1/sessions/") and path.count("/") == 3 and method == "DELETE":
+            if self.sessions.pop(path.split("/")[3], None) is None:
+                return self._json_resp(404, {"error": {"message": "Session not found"}})
+            return self._json_resp(200, {"deleted": True})
 
         if path.startswith("/v1/sessions/") and path.count("/") == 3 and method == "PATCH":
             sid = path.split("/")[3]
@@ -635,6 +641,53 @@ class MigrationWorkflowAndOmnigentContractTests(unittest.TestCase):
             )
             self.assertEqual(len(hits), 1)
             self.assertEqual(hits[0]["labels"][IMPORT_EXTERNAL_SESSION_ID_LABEL_KEY], "synth-conv-rootedops-002")
+
+    def test_review_shows_what_would_be_sent_and_removal_is_not_undone_by_reimporting(self) -> None:
+        server = MockOmnigentV024Server(memory_enabled=False)
+        client = OmnigentClient("https://omnigent.example.invalid", bearer_token="tok", transport=server.transport)
+        inventory = load_export_inventory(SYNTHETIC_EXPORT_DIR)
+        manifest = load_manifest(SYNTHETIC_MANIFEST_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ledger = ImportStateLedger(root / "private" / "state.json")
+
+            def plan() -> object:
+                return build_migration_plan(inventory, manifest, ledger=ledger, client=client)
+
+            review = write_review(plan(), manifest.redaction_rules, root / "review")
+            self.assertEqual(server.mutating_requests, [])
+            self.assertEqual(len(review["conversations"]), 2)
+            for row in review["conversations"]:
+                preview = root / "review" / row["file"]
+                self.assertEqual(stat.S_IMODE(preview.stat().st_mode), 0o600)
+                self.assertIn("NON-EXECUTABLE", preview.read_text(encoding="utf-8"))
+            with self.assertRaisesRegex(ValueError, "empty"):
+                write_review(plan(), manifest.redaction_rules, root / "review")
+
+            def run() -> list:
+                return execute_migration_plan(
+                    source_path=SYNTHETIC_EXPORT_DIR, inventory=inventory, manifest=manifest, plan=plan(),
+                    client=client, ledger=ledger, apply=True, confirm_import=True,
+                    staged_output_dir=root / "private" / "staged",
+                )["imported_sessions"]
+
+            imported = run()
+            server.sessions["conv_not_imported"] = {"id": "conv_not_imported", "labels": {}, "archived": False}
+            target = imported[0]["conversation_id"]
+            preview = remove_imports(client, ledger, conversation_ids=(target, "absent"))
+            self.assertEqual((preview["mode"], len(preview["sessions"]), preview["not_found"]),
+                             ("dry_run", 1, ["absent"]))
+            self.assertEqual(len(server.sessions), 3)
+            with self.assertRaises(ValueError):
+                remove_imports(client, ledger, apply=True)
+            # Removed from a machine with no record of the import: it still must not come back.
+            ledger = ImportStateLedger(root / "private" / "other-machine.json")
+            removed = remove_imports(client, ledger, conversation_ids=(target,), apply=True)
+            self.assertEqual(removed["failures"], [])
+            self.assertEqual(len(server.sessions), 2)
+            self.assertIn("conv_not_imported", server.sessions)
+            self.assertEqual(run(), [])
+            self.assertEqual(len(server.sessions), 2)
 
     def test_changed_conversation_is_added_as_a_revision_and_older_exports_add_nothing(self) -> None:
         server = MockOmnigentV024Server(memory_enabled=False)

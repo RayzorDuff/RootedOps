@@ -108,7 +108,7 @@ python3 scripts/ai_worker_orchestration.py resume-work
 ## Acceptance checklist
 
 - [ ] `sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"` run again reports `"changed": []` and every check true.
-- [ ] `python3 scripts/agentworks_release.py installed /usr/local/libexec/rootedops-github` shows the version in `config/agentworks/VERSION` (0.1.2) and `$SHA`.
+- [ ] `python3 scripts/agentworks_release.py installed /usr/local/libexec/rootedops-github` shows the version in `config/agentworks/VERSION` and `$SHA`.
 - [ ] `bash scripts/omnigent_rollout.sh verify` passes.
 - [ ] Sign-in through the production identity provider works, and a conversation from before the deployment opens with its history.
 - [ ] Every worker host is online under the same name as before.
@@ -119,6 +119,39 @@ python3 scripts/ai_worker_orchestration.py resume-work
 - [ ] `drain-status` shows the hold you expect before `resume-work`, and none after.
 
 Record the results with the commit ID. A check that was not run is not accepted.
+
+## Deploying 0.1.4
+
+Use the procedure above; these are the additions. The installed version decides what else applies: run `agentworks_release.py installed` first. 0.1.4 includes the chat time zone and history-search client name changes ([#401](https://github.com/RayzorDuff/RootedOps/pull/401), [#402](https://github.com/RayzorDuff/RootedOps/pull/402)).
+
+**Before deploying**
+
+1. For every listed host, check in `GET /v1/hosts` that each harness you use there is `true` in `configured_harnesses`. With the launch page enabled, 0.1.4 refuses to start or resume a managed session otherwise, including one that `needs-auth` but worked before.
+2. Wait until no managed worker or chat session is running. Note `rootedops-github list`.
+3. Optional: add `templates` to `/etc/agentworks/launch.json`. To offer web search, create nothing by hand; add `"web_workspace": "/home/ACCOUNT/agentworks-web"` to `/etc/agentworks/chat.json`.
+4. If the operator keeps `timezone` in `/etc/agentworks/chat.json`, confirm it is the intended IANA zone.
+
+**Restarts**
+
+| Component | Applied by | Restarts |
+| --- | --- | --- |
+| Server gate, admission, deletion reporting | Deploy, then `omnigent_rollout.sh apply` if the deploy reported the server `unchanged` | Server once |
+| Broker | Deploy | Broker |
+| Worker host launcher | Deploy | Each host in `restart_when_idle`, when idle |
+| Chat host gates, search program, web folder | `sudo python3 scripts/agentworks_chat_host.py host apply` | That account's host service, when idle |
+| Chat agents | `python3 scripts/agentworks_chat_host.py server apply`, then a rollout | Server once |
+
+**Then verify** (each is outstanding until recorded with the commit)
+
+- [ ] `agentworks_chat_host.py host verify` and `server verify` pass.
+- [ ] With the chat account's stored sign-in, `agentworks-memory sync` succeeds, `status` shows records only for the named projects, and a new, a renamed and a deleted test conversation are reflected by the next search. An HTTP 401 without a login proves nothing.
+- [ ] Again after the sign-in has expired (more than eight hours later), a search succeeds without `omnigent login`, or fails saying so.
+- [ ] A chat reply states the correct local date, time and zone.
+- [ ] `chat-claude-web`, if offered, answers a search with sources and refuses a command and a page fetch.
+- [ ] On a disposable repository: launch a worker; delete its session; `rootedops-github list` shows the assignment revoked. Launch another, stop and archive it, and confirm it keeps access. Do not try this on a working session.
+- [ ] A host that lacks a harness is refused before approval.
+
+**Rollback:** the steps below, then `host rollback` and `server rollback` for chat if it was changed. Revocations already made stay revoked. Deletion reports still waiting are ignored by the previous server; revoke those assignments by hand.
 
 ## Rollback
 

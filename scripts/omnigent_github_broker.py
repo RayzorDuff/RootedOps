@@ -60,11 +60,12 @@ CAPABILITIES = {"read": {}, "contents": {"contents": "write"}, "pulls": {"pull_r
                 "issues": {"issues": "write"}, "checks": {"checks": "write"}, "actions": {"actions": "write"}}
 ALIASES = {"develop": ("contents", "pulls"), "review": ("pulls", "checks")}
 MAX_HOURS = 72
+REVOKE_RETRY = 60           # between attempts at a token revocation GitHub has not confirmed
 RENEW_MARGIN = 600          # hand out only tokens with more than ten minutes left
 ADMIN_OPS = ("authorize-repo", "withdraw-repo", "deauthorize-repo", "assign", "grant", "bind", "suspend", "resume",
              "revoke", "list",
              "leases", "health", "export-policy", "import-policy", "audit", "hold-launches", "resume-launches",
-             "check-approval")
+             "check-approval", "end-session", "requests", "clear-request")
 WORKER_OPS = ("credential", "erase", "context")
 
 SCHEMA = """
@@ -175,6 +176,8 @@ class Broker:
         self.actor = None           # operator UID of the request being served
         self.tokens = {}            # (assignment, repo) -> (token, expires)
         self.unrevoked = []         # (token, expires) whose revocation GitHub has not confirmed
+        self.unrevoked_of = {}      # token -> the assignment it was issued to
+        self.retry_at = 0
         self.revoke_leftovers()
         self.refuse_moved_state(machine or machine_id())
         self.launcher = (launching.Launch(self, types.SimpleNamespace(**globals()), config["launch"])
@@ -343,15 +346,36 @@ class Broker:
             if not self.drop(token):
                 unconfirmed += 1
                 self.unrevoked.append((token, expires))
+                self.unrevoked_of[token] = assignment_id
         self.persist_tokens()
         return unconfirmed
 
+    def unconfirmed(self, assignment_id):
+        return sum(1 for token, expires in self.unrevoked
+                   if self.unrevoked_of.get(token) == assignment_id and expires > self.clock())
+
+    def retry_revocations(self):
+        """Bounded: one pass a minute, and GitHub's own expiry ends the list within the hour."""
+        if not self.unrevoked or self.clock() < self.retry_at:
+            return
+        self.retry_at = self.clock() + REVOKE_RETRY
+        before = len(self.unrevoked)
+        self.unrevoked = [(t, e) for t, e in self.unrevoked if e > self.clock() and not self.drop(t)]
+        self.persist_tokens()
+        if len(self.unrevoked) < before:
+            self.audit("token_revocation_retried", settled=before - len(self.unrevoked), pending=len(self.unrevoked))
+
     def expire(self):
         for item in self.assignments():
-            if item["state"] in ("active", "suspended") and item["expires_at"] <= self.clock():
+            if item["state"] not in ("active", "suspended"):
+                continue
+            if item["expires_at"] <= self.clock():
                 self.save(item, "expired")
                 self.forget(item["id"])
                 self.audit("assignment_expired", assignment=item["id"])
+            elif item["session_id"] is None and (item.get("launch") or {}).get("bind_by", float("inf")) <= self.clock():
+                self.end(item, "revoked", "no session was bound to the launch in time")
+        self.retry_revocations()
 
     # --------------------------------------------------------- operator ops
 
@@ -511,6 +535,8 @@ class Broker:
         require(item["state"] == "active", "The assignment is not active")
         require(re.fullmatch(r"[A-Za-z0-9_-]{4,128}", session_id or ""), "Invalid session ID")
         require(item["session_id"] in (None, session_id), "The assignment is bound to another session")
+        require(not self.db.execute("SELECT 1 FROM meta WHERE key=?", (f"ended-session:{session_id}",)).fetchone(),
+                "That session was deleted")
         require(all(o["session_id"] != session_id or o["id"] == id for o in self.assignments(state="active")),
                 "The session is bound to another assignment")
         item["session_id"] = session_id
@@ -542,7 +568,8 @@ class Broker:
         return self.describe(dict(item, state="active"))
 
     def describe(self, item):
-        launched = {k: item[k] for k in ("project", "checkouts") if item.get(k)}  # set by browser launches
+        launched = {k: item[k] for k in ("project", "checkouts", "session_missing_since")
+                    if item.get(k)}  # set by browser launches and their sessions
         return {k: item.get(k) for k in ("id", "account", "workspace", "isolation", "task", "session_id", "state",
                                          "primary")} | launched | {
             "repositories": {n: r["capabilities"] for n, r in item["repositories"].items()},
@@ -570,7 +597,8 @@ class Broker:
                     "app_permissions": registered,
                     "pending_installation_approval": missing_permissions(registered,
                                                                          install.get("permissions") or {}),
-                    "active_assignments": len(self.assignments(state="active")), "live_tokens": len(self.tokens)}
+                    "active_assignments": len(self.assignments(state="active")), "live_tokens": len(self.tokens),
+                    "unconfirmed_revocations": len([1 for _, e in self.unrevoked if e > self.clock()])}
         if op == "hold-launches":
             reason = str(args.get("reason") or "maintenance")[:300]
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('launch_hold', ?)", (reason,))
@@ -583,6 +611,16 @@ class Broker:
             self.db.execute("DELETE FROM meta WHERE key='launch_hold'")
             self.audit("launches_resumed", operator_uid=self.actor)
             return {"held": None}
+        if op in ("end-session", "requests", "clear-request"):
+            require(self.launcher, "No launch page is configured")
+            if op == "end-session":  # a deletion the server could not report, or from before it did
+                return self.launcher.session_ended([args.get("session_id")])
+            if op == "clear-request":
+                item = self.launcher.request(args.get("request"))
+                require(item["status"] != "active", "That request has a running worker; revoke it first")
+                self.db.execute("DELETE FROM meta WHERE key=?", (f"request:{item['id']}",))
+                self.audit("launch_request_cleared", request=item["id"], operator_uid=self.actor)
+            return {"requests": self.launcher.requests()}
         if op == "export-policy":
             return {"kind": "rootedops.github_broker_policy", "repositories": self.repositories()}
         if op == "import-policy":
@@ -671,12 +709,15 @@ class Broker:
                                repository=args.get("repository"))
                 raise
 
-    def launch(self, request):
+    def launch(self, request, uid=None):
         """A request from the launcher socket. The caller is not trusted and gets no operator operation."""
         op, args = request.get("op"), request.get("args") or {}
         with self.lock:
             self.expire()
             require(self.launcher and op in launching.OPS, "Unknown operation")
+            # Session lifecycle is the server's report. A worker must not end another account's work with it.
+            require(op not in launching.LIFECYCLE_OPS or uid not in self.workers
+                    or uid == self.config["launch"].get("server_uid", 0), "Only the Omnigent server may report that")
             self.actor = None
             try:
                 return self.launcher.handle(op, args)
@@ -712,7 +753,7 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             line = self.rfile.readline(1024 * 1024)
             request = json.loads(line)
-            result = (self.server.broker.launch(request) if self.server.launcher
+            result = (self.server.broker.launch(request, uid) if self.server.launcher
                       else self.server.broker.handle(uid, pid, request))
             reply = {"ok": True, "result": result}
         except Refused as exc:
@@ -800,6 +841,9 @@ def build_parser():
     sub.add_parser("hold-launches", help="refuse new browser launches and renewals").add_argument("--reason",
                                                                                               default="maintenance")
     sub.add_parser("resume-launches")
+    sub.add_parser("end-session", help="revoke the access of a deleted Omnigent session").add_argument("session_id")
+    sub.add_parser("requests", help="automation launch requests and their status")
+    sub.add_parser("clear-request", help="forget a request so that its issue can ask again").add_argument("request")
     sub.add_parser("check-approval", help="test that the token endpoint is reachable and refuses an invalid code; not a live approval")
     return p
 

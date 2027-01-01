@@ -61,8 +61,10 @@ def chat_spawn(runner_env, *, workspace, harness, inference_config, session_env)
     """A conversation runner in the chat folder named for this host daemon needs no worker authorization. The server
     gate decides whether the session really is a chat agent; this only admits the harness that has no shell."""
     home = runner_env.get("HOME") or os.path.expanduser("~")
-    folder = chat.chat_folder(home)
-    if not folder or workspace != folder or harness not in ("openai-agents", "claude-sdk"):
+    allowed = {chat.chat_folder(home): ("openai-agents", "claude-sdk"), chat.web_folder(home): ("claude-sdk",)}
+    allowed.pop(None, None)
+    folder = workspace if workspace in allowed else None
+    if not folder or harness not in allowed[folder]:
         return False
     if inference_config is not None or session_env or os.path.realpath(folder) != folder:
         return False
