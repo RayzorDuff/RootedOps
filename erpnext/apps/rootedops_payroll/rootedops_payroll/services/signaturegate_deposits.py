@@ -30,11 +30,12 @@ from uuid import UUID
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, now_datetime
+from frappe.utils import getdate, now_datetime, today
 
 
 SOURCE_SYSTEM = "signaturegate"
 SOURCE_TYPE = "deposit_batch"
+REVERSAL_SOURCE_TYPE = "deposit_batch_reversal"
 COMPANY = "Rooted Psyche"
 DONATION_INCOME_ACCOUNT = "Donation Income - RP"
 MATCH_WINDOW_DAYS = 7
@@ -548,6 +549,7 @@ def _replay_response(event_doc) -> dict[str, Any]:
         "posting_date": metadata.get("posting_date"),
         "bank_transactions": metadata.get("bank_transactions") or [],
         "actual_amount_cents": metadata.get("actual_amount_cents"),
+        "reversed_by": metadata.get("reversed_by"),
     }
 
 
@@ -557,11 +559,13 @@ def _record_failure(
     fingerprint: str,
     attempt_number: int,
     error: str,
+    source_type: str = SOURCE_TYPE,
+    metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     existing = _existing_event(event["source_key"])
     values = {
         "source_system": SOURCE_SYSTEM,
-        "source_type": SOURCE_TYPE,
+        "source_type": source_type,
         "source_id": event["deposit_batch_id"],
         "source_key": event["source_key"],
         "status": "Failed",
@@ -570,7 +574,8 @@ def _record_failure(
         "last_attempt_at": now_datetime(),
         "last_error": str(error)[:2000],
         "metadata_json": json.dumps(
-            {
+            metadata
+            or {
                 "deposit_date": event["deposit_date"],
                 "actual_amount_cents": event["actual_amount_cents"],
                 "deposit_slip_number": event["deposit_slip_number"],
@@ -612,7 +617,13 @@ def sync_signaturegate_cash_deposit_event(
     actual_amount_cents: int,
     confirmed_at: str | None = None,
     dry_run: bool = False,
+    originating_user: str | None = None,
 ) -> dict[str, Any]:
+    """Post one confirmed deposit, or return the document already posted for it.
+
+    ``originating_user`` is SignatureGate's actor ID. It is recorded for audit and
+    left out of the fingerprint, so events posted before it existed still replay.
+    """
     event = _canonical_event(
         source_key=source_key,
         deposit_batch_id=deposit_batch_id,
@@ -747,6 +758,7 @@ def sync_signaturegate_cash_deposit_event(
             "actual_amount_cents": event["actual_amount_cents"],
             "deposit_slip_number": event["deposit_slip_number"],
             "destination_bank_account": event["destination_bank_account"],
+            "originating_user": str(originating_user or "").strip() or None,
             "bank_transactions": [
                 {
                     "name": row["name"],
@@ -781,4 +793,216 @@ def sync_signaturegate_cash_deposit_event(
             fingerprint=fingerprint,
             attempt_number=attempt_number,
             error=str(exc),
+        )
+
+
+def _reversal_event(
+    *,
+    source_key: str,
+    deposit_batch_id: str,
+    original_source_key: str,
+    original_erp_name: str,
+    reason: str,
+    requested_by: str,
+) -> dict[str, Any]:
+    batch_id = _validate_uuid(deposit_batch_id)
+    event = {
+        "source_key": f"{SOURCE_SYSTEM}:{REVERSAL_SOURCE_TYPE}:{batch_id}",
+        "deposit_batch_id": batch_id,
+        "original_source_key": f"{SOURCE_SYSTEM}:{SOURCE_TYPE}:{batch_id}",
+        "original_erp_name": str(original_erp_name or "").strip(),
+        "reason": str(reason or "").strip(),
+        "requested_by": _validate_uuid(requested_by),
+    }
+    for field, value in (("source_key", source_key), ("original_source_key", original_source_key)):
+        if str(value or "").strip() != event[field]:
+            raise SignatureGateDepositError(
+                _("{0} must be {1} for this deposit batch.").format(field, event[field])
+            )
+    if not event["original_erp_name"] or not event["reason"]:
+        raise SignatureGateDepositError(_("The original ERP document and a reason are required."))
+    return event
+
+
+def _original_posting(event: dict[str, Any]):
+    """The registry record and Journal Entry being reversed, or an actionable refusal."""
+    original = _existing_event(event["original_source_key"])
+    if not original or original.status != "Succeeded":
+        raise SignatureGateDepositError(_("This deposit has no successful ERP posting to reverse."))
+    if original.erp_doctype != "Journal Entry" or original.erp_name != event["original_erp_name"]:
+        raise SignatureGateDepositError(
+            _("The registry records a different ERP document for this deposit; manual review is required.")
+        )
+    entry = frappe.get_doc("Journal Entry", original.erp_name)
+    if entry.docstatus != 1:
+        raise SignatureGateDepositError(
+            _("Journal Entry {0} is not submitted; manual review is required.").format(entry.name)
+        )
+    found = frappe.db.exists("Journal Entry", {"reversal_of": entry.name, "docstatus": 1})
+    if found:
+        raise SignatureGateDepositError(
+            _("Journal Entry {0} was already reversed outside this event; manual review is required.").format(entry.name)
+        )
+    return original, entry
+
+
+def _release_bank_transactions(entry_name: str, transactions: list[dict[str, Any]]) -> None:
+    """Undo only this posting's reconciliation, so the bank rows can be matched again."""
+    if not transactions:
+        raise SignatureGateDepositError(_("The original posting records no bank transactions; manual review is required."))
+    for row in transactions:
+        bank_transaction = frappe.get_doc("Bank Transaction", row["name"])
+        links = list(bank_transaction.payment_entries)
+        if len(links) != 1 or (links[0].payment_document, links[0].payment_entry) != ("Journal Entry", entry_name):
+            raise SignatureGateDepositError(
+                _("Bank Transaction {0} is no longer reconciled only to {1}; manual review is required.").format(
+                    bank_transaction.name, entry_name)
+            )
+        bank_transaction.remove_payment_entry(links[0])
+        bank_transaction.save(ignore_permissions=True)
+        bank_transaction.reload()
+        if bank_transaction.payment_entries or _to_cents(bank_transaction.unallocated_amount) != int(row["amount_cents"]):
+            raise SignatureGateDepositError(
+                _("Bank Transaction {0} was not fully released.").format(bank_transaction.name)
+            )
+
+
+def _create_reversing_entry(event: dict[str, Any], entry) -> Any:
+    """An opposite entry dated today: the original and its period stay as posted."""
+    accounts = [
+        {
+            "account": row.account,
+            "cost_center": row.get("cost_center"),
+            "debit_in_account_currency": row.credit_in_account_currency,
+            "credit_in_account_currency": row.debit_in_account_currency,
+        }
+        for row in entry.accounts
+    ]
+    reversing = frappe.get_doc(
+        {
+            "doctype": "Journal Entry",
+            "voucher_type": entry.voucher_type,
+            "company": entry.company,
+            "posting_date": today(),
+            "cheque_no": entry.cheque_no,
+            "cheque_date": entry.cheque_date,
+            "reversal_of": entry.name,
+            "user_remark": (
+                f"Reversal of {entry.name} for SignatureGate cash deposit "
+                f"{event['deposit_batch_id']}: {event['reason']}"
+            ),
+            "accounts": accounts,
+        }
+    )
+    reversing.flags.ignore_permissions = True
+    reversing.insert(ignore_permissions=True)
+    reversing.submit()
+    return reversing
+
+
+def reverse_signaturegate_cash_deposit_event(
+    *,
+    source_key: str,
+    deposit_batch_id: str,
+    original_source_key: str,
+    original_erp_name: str,
+    reason: str,
+    requested_by: str,
+) -> dict[str, Any]:
+    """Reverse one deposit posting at most once.
+
+    The reversal is its own registry event. The original event, Journal Entry and
+    SignatureGate's physical deposit are kept; nothing is reposted.
+    """
+    event = _reversal_event(
+        source_key=source_key,
+        deposit_batch_id=deposit_batch_id,
+        original_source_key=original_source_key,
+        original_erp_name=original_erp_name,
+        reason=reason,
+        requested_by=requested_by,
+    )
+    fingerprint = _event_fingerprint(event)
+    metadata = {key: event[key] for key in ("original_source_key", "original_erp_name", "reason", "requested_by")}
+
+    existing = _existing_event(event["source_key"])
+    if existing:
+        if _fingerprint_change_requires_review(existing, fingerprint):
+            return {
+                "ok": False, "source_key": event["source_key"], "status": existing.status,
+                "error": "The existing reversal event has a different request fingerprint; manual review is required.",
+            }
+        if existing.status == "Succeeded":
+            if frappe.db.exists(existing.erp_doctype, existing.erp_name):
+                return {**_replay_response(existing), "original_erp_name": event["original_erp_name"]}
+            return {
+                "ok": False, "source_key": event["source_key"], "status": existing.status,
+                "error": "The integration registry says this reversal succeeded, but the recorded ERP document is missing.",
+            }
+
+    attempt_number = int(existing.attempt_count or 0) + 1 if existing else 1
+    try:
+        # The registry row's unique key makes a concurrent first attempt fail here, before any posting.
+        event_doc = existing or frappe.get_doc(
+            {
+                "doctype": INTEGRATION_EVENT_DOCTYPE,
+                "source_key": event["source_key"],
+                "source_system": SOURCE_SYSTEM,
+                "source_type": REVERSAL_SOURCE_TYPE,
+                "source_id": event["deposit_batch_id"],
+            }
+        )
+        event_doc.update(
+            {
+                "status": "Processing", "request_fingerprint": fingerprint, "attempt_count": attempt_number,
+                "last_attempt_at": now_datetime(), "last_error": None,
+                "metadata_json": json.dumps(metadata, sort_keys=True),
+            }
+        )
+        if existing:
+            event_doc.save(ignore_permissions=True)
+        else:
+            event_doc.insert(ignore_permissions=True)
+
+        original, entry = _original_posting(event)
+        original_metadata = _metadata(original)
+        transactions = original_metadata.get("bank_transactions") or []
+        _release_bank_transactions(entry.name, transactions)
+        reversing = _create_reversing_entry(event, entry)
+
+        metadata.update(
+            posting_date=str(reversing.posting_date),
+            actual_amount_cents=original_metadata.get("actual_amount_cents"),
+            bank_transactions=transactions,
+        )
+        event_doc.update(
+            {
+                "status": "Succeeded", "erp_doctype": "Journal Entry", "erp_name": reversing.name,
+                "completed_at": now_datetime(), "metadata_json": json.dumps(metadata, sort_keys=True, default=str),
+            }
+        )
+        event_doc.save(ignore_permissions=True)
+        original.metadata_json = json.dumps({**original_metadata, "reversed_by": reversing.name}, sort_keys=True)
+        original.save(ignore_permissions=True)
+        return {
+            "ok": True,
+            "idempotent_replay": False,
+            "source_key": event["source_key"],
+            "status": "Succeeded",
+            "erp_doctype": "Journal Entry",
+            "erp_name": reversing.name,
+            "original_erp_name": entry.name,
+            "posting_date": str(reversing.posting_date),
+            "actual_amount_cents": metadata["actual_amount_cents"],
+            "bank_transactions": transactions,
+        }
+    except Exception as exc:
+        frappe.db.rollback()
+        # A concurrent attempt may have finished first; its success must not become a failure.
+        current = _existing_event(event["source_key"])
+        if current and current.status == "Succeeded" and current.request_fingerprint == fingerprint:
+            return {**_replay_response(current), "original_erp_name": event["original_erp_name"]}
+        return _record_failure(
+            event=event, fingerprint=fingerprint, attempt_number=attempt_number, error=str(exc),
+            source_type=REVERSAL_SOURCE_TYPE, metadata=metadata,
         )
