@@ -121,6 +121,9 @@ done
 bench_ set-config allow_tests true
 bench_ run-tests --app rootedops_commerce
 
+step "Payroll app tests on the recreated services"
+bench_ run-tests --app rootedops_payroll
+
 step "Restore the pre-promotion backup into this disposable site"
 database="$(sed -n 's/^Database *: *\([^ ]*\).*/\1/p' "$WORK/backup.log")"
 [[ -n "$database" ]]

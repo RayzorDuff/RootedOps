@@ -293,6 +293,7 @@ class TaxMetadataLifecycleTests(unittest.TestCase):
                         errors.append(f'writer:{exc}')
                 stop.set()
 
+            # The second part of this test writes the same cache, so no thread may outlive the first part.
             def reader():
                 while not stop.is_set():
                     try:
@@ -302,12 +303,18 @@ class TaxMetadataLifecycleTests(unittest.TestCase):
                             errors.append(f'reader_bad:{st}:{body}')
                     except Exception as exc:
                         errors.append(f'reader_exc:{exc}')
+                    stop.wait(0.005)  # do not starve the writer on a slow runner
 
             threads = [threading.Thread(target=writer)] + [threading.Thread(target=reader) for _ in range(4)]
             for t in threads:
                 t.start()
-            for t in threads:
-                t.join(timeout=15)
+            try:
+                threads[0].join(timeout=60)
+            finally:
+                stop.set()
+                for t in threads:
+                    t.join(timeout=60)
+            self.assertFalse([t.name for t in threads if t.is_alive()], 'a concurrency thread did not finish')
             self.assertEqual(errors, [])
 
             # 2. Automatic bounded unmatched-municipality reconciliation (cooldown-protected!)
