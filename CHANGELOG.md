@@ -16,6 +16,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - AgentWorks: add a supervised operator CLI launcher for read-only smoke tests and JSON wave manifests, including device-token renewal, scoped per-job grants, pinned checkouts, readiness checks, one batch approval and durable failure/duplicate-dispatch receipts. The single read-only smoke passed on the live 0.1.2 deployment; supervised multi-job, write-capable launches ran on AgentWorks 0.1.3 and workers published draft PRs.
 
+- ERPNext services wait for the shared site configuration to be complete, and starting one service no longer empties `common_site_config.json` while others read it: the configurator replaces site files whole and only when they change. A configurator that fails now stops the backend from starting (#377).
 - AgentWorks: conversational chat can be given the user's local date, time and zone (#368).
 - AgentWorks: history search names its client, so that a proxy refusing Python's default name (HTTP 403, Cloudflare error 1010) no longer blocks recall (#208, #368).
 - Backups now verify external mounts, the destination and existing outages before stopping anything, and require applications to be running, healthy, able to read their documents and answering afterwards. Failures keep redacted diagnostics, can run an alert command, and never advance `latest` or prune (#394). Minecraft is restarted on failure like other services.
