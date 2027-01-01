@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add a versioned, read-only ERPNext contract for Purchase Receipt lines, which MushroomProcess uses to link received ingredients (#1, MushroomProcess #84). It reports units, UTC times, batches, returns and cancellations, and no prices. Disabled until `mp_purchase_receipt_read_enabled` is set; no integration user or permission is added.
 - AgentWorks: conversational chat can be given the user's local date, time and zone (#368).
 - AgentWorks: history search names its client, so that a proxy refusing Python's default name (HTTP 403, Cloudflare error 1010) no longer blocks recall (#208, #368).
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
