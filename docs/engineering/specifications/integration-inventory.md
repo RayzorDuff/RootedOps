@@ -7,7 +7,7 @@ This guide lists every integration between applications, says where each one sho
 ## Findings
 
 1. **Seven host timers run business schedules:** order admission, stock publication, customer notifications, postage accounting, USPS tracking, catalog tax and the WooCommerce scheduler. An eighth buys postage and should stay a restricted worker. Apart from a status on some pages, failures are visible only in the host journal.
-2. **Some installed units have no maintained source.** The customer sync service and timer exist only in an archived guide, yet backup fencing and ERPNext upgrades depend on the timer.
+2. **Customer sync is installed by hand.** Its units are now in `config/systemd/`, but no tool installs them, and backup fencing and ERPNext upgrades depend on the timer.
 3. **Stock publication needs the WordPress container on the same host.** Source allows a second writer, but only one was active on 2027-01-01.
 4. **The replacement pattern already exists.** Catalog requests and Colorado tax metadata use an n8n schedule and a socket-activated endpoint. The ERPNext bank account list shows the pattern for selection lists: read on demand, keep no copy.
 5. **SignatureGate writes MushroomProcess tables directly** from its workflows instead of calling an interface that MushroomProcess owns.
@@ -99,7 +99,7 @@ The migration moves the schedules of **Host timers and services** to n8n and kee
 | WooCommerce background work and missed webhook redelivery | business | systemd-timer | Timer, 60 s after the previous run | hybridize | Keep the native background runner as host maintenance. Move the comparison of orders with the inbox to the order workflow when admission moves. ([#408](https://github.com/RayzorDuff/RootedOps/issues/408)) |
 | Customer fulfillment and shipment notifications | business | systemd-timer | Timer, 60 s after the previous run | hybridize | First migration. The endpoint and the inactive n8n workflow exist in source and run the same code, settings and ledger as the timer. Installation, standing record and backup fence follow before activation. ([#405](https://github.com/RayzorDuff/RootedOps/issues/405)) |
 | Actual postage accounting to ERPNext | business | systemd-timer | Timer, 2 min after the previous run | hybridize | Same endpoint pattern as notifications, after that migration is accepted. Make the ERPNext origin a reviewed setting. ([#405](https://github.com/RayzorDuff/RootedOps/issues/405)) |
-| Customer profile sync between WooCommerce and ERPNext | business | untracked-host-units | Webhook receiver dank-customer-inbox, timer dank-customer-sync (15 s), ERPNext scheduler (5 min) | hybridize | Put the units under version control first. Then n8n schedules the inbound worker; ERPNext keeps validation and requests projection through n8n. ([#406](https://github.com/RayzorDuff/RootedOps/issues/406)) |
+| Customer profile sync between WooCommerce and ERPNext | business | systemd-timer | Webhook receiver dank-customer-inbox, timer dank-customer-sync (15 s), ERPNext scheduler (5 min) | hybridize | The endpoint and the inactive n8n workflow exist in source. Next: managed installation with settings projection and authorization, then activation. After that, ERPNext requests projection to WooCommerce through n8n. ([#406](https://github.com/RayzorDuff/RootedOps/issues/406)) |
 | Hand-installed legacy commerce units | business | untracked-host-units | dank-woo-stock, dank-woo-order-inbox and dank-woo-mp-publication units | retire | Replace the running order inbox receiver with the maintained one first: confirm one receiver, the same inbox and no pending work. Then remove both old units in an approved change. ([#403](https://github.com/RayzorDuff/RootedOps/issues/403)) |
 | Commerce resume and shutdown observation | infrastructure | systemd-service | Boot and shutdown | retain | Host lifecycle. Approved in docs/engineering/decisions/commerce-standing-authorization.md. Each migration must update its unit map. |
 | Google and Meta replacement feeds | business | manual | Operator command; writes local files | migrate | If recurring feeds are approved in #155, schedule and publish them with n8n, not a timer. ([#155](https://github.com/RayzorDuff/RootedOps/issues/155)) |
@@ -162,7 +162,7 @@ Risk and remote visibility set the order: notifications change no money or stock
 | 1 | Hand-installed legacy commerce units | No unit source in Git. On 2027-01-01 the order inbox receiver was running, the stock timer was disabled, and no publication unit was installed. | none | [#403](https://github.com/RayzorDuff/RootedOps/issues/403) |
 | 2 | ERPNext Item Group refresh | A schedule, endpoint and stored copy only to fill a selection list. | none | [MushroomProcess#217](https://github.com/RayzorDuff/MushroomProcess/issues/217) |
 | 2 | Customer fulfillment and shipment notifications | Notifications and a business schedule outside n8n; failures are not visible remotely. | none | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
-| 2 | Customer profile sync between WooCommerce and ERPNext | The installed units match an archived guide and have no maintained source. Backup fencing and ERPNext upgrades name the timer, and fencing refuses a host without it, so a rebuilt host is incomplete. ERPNext calls WooCommerce from its own scheduler. | none | [#406](https://github.com/RayzorDuff/RootedOps/issues/406) |
+| 2 | Customer profile sync between WooCommerce and ERPNext | Business schedule outside n8n. The units are in Git now, but no tool installs them and they use private files and a Python environment outside the checkout. The installed receiver and timer start at boot without an authorization. ERPNext calls WooCommerce from its own scheduler. | none | [#406](https://github.com/RayzorDuff/RootedOps/issues/406) |
 | 3 | Catalog tax reconciliation and four participant services | One timer and up to four resident services distribute data that changes rarely. Release 1.8.0 does not enable the four-participant path. | `checkout-tax` | [#252](https://github.com/RayzorDuff/RootedOps/issues/252) |
 | 3 | Actual postage accounting to ERPNext | Business schedule outside n8n. The unit and the code pin the ERPNext origin. | `commerce-notifications` | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
 | 3 | USPS tracking poll | Read-only carrier polling needs neither purchase authority nor a host timer. | `commerce-notifications` | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
@@ -196,18 +196,32 @@ Risk and remote visibility set the order: notifications change no money or stock
 
 ### Worker endpoints
 
-`scripts/commerce_worker_endpoint.py` runs one worker once for an n8n schedule. Customer notifications are the first worker (#405).
+`scripts/commerce_worker_endpoint.py` runs one worker once for an n8n schedule: customer notifications (#405) and customer sync (#406).
 
 | Topic | Contract |
 | --- | --- |
-| Result | The same command, settings, authorization and ledger as the host timer, so nothing is replayed at the change |
-| One scheduler | The socket and the timer have a systemd conflict: starting one stops the other. A lock beside the ledger refuses an overlapping run |
+| Result | The same command, settings and durable state as the host timer, so nothing is replayed at the change |
+| One scheduler | The socket and the timer have a systemd conflict: starting one stops the other. A lock refuses an overlapping run |
 | Access | Its own token, a current authorization for the exact policy, loopback by default. A run takes no options |
-| Interrupted run | The ledger keeps the unfinished delivery, and the next run asks WooCommerce before it sends |
-| Visibility | n8n ends on Done, Attention, Busy or Off; a failed or unauthorized run is an error. Answers hold order numbers and states, no customer data |
-| Rollback | Unpublish the workflow, then start the timer. The ledger stays in place |
+| Interrupted run | Notifications: the ledger keeps the unfinished delivery, and the next run asks WooCommerce before it sends. Customer sync: the inbox lease expires after five minutes and ERPNext compares the profile again |
+| Visibility | n8n ends on Done, Attention, Busy or Off; a failed or unauthorized run is an error. Answers hold order numbers, states and counts, no customer data |
+| Rollback | Unpublish the workflow, then start the timer. The ledger and the inbox stay in place |
 
-**Not ready for installation.** The deployment tool, standing record and backup fence do not know the new socket yet. Until they do, a backup would not stop it and a reboot would not resume it. Add all three in one change after the fence changes of #394 are merged.
+**Not ready for installation.** The deployment tool, standing record and backup fence do not know the new sockets yet. Until they do, a backup would not stop them and a reboot would not resume them. No tool writes the customer sync authorization either, so that endpoint always answers `disabled`. Add all three in one change after the fence changes of #394 are merged.
+
+### Customer sync units
+
+`dank-customer-inbox.service`, `dank-customer-sync.service` and `dank-customer-sync.timer` in `config/systemd/` are the units installed on 2027-01-01 without their `[Install]` sections. They need the private files and the Python environment in `/home/dankmushrooms/commerce-migration/customer-pilot`, which are not in Git. Compare a host with them, without a change:
+
+```bash
+for unit in dank-customer-inbox.service dank-customer-sync.service dank-customer-sync.timer; do
+  diff "config/systemd/$unit" "/etc/systemd/system/$unit" && echo "$unit matches"
+done
+```
+
+The only expected difference is `[Install]`. The installed receiver and timer are enabled, so they start at boot without an authorization, also on a restored host. Other commerce units never do that. Keep the installed units until the managed installation adds customer sync to the [standing authorization](../decisions/commerce-standing-authorization.md); removing `[Install]` alone would leave customer sync off after a reboot.
+
+The timer names the site `shop-test.danks.store`. Confirm that this is the site key for live customer changes before the migration.
 
 ## Acceptance of each migration
 

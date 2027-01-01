@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Keep the customer sync units in Git, without automatic start at boot, and add an n8n-callable endpoint with an inactive workflow for them (#406). The timer stays in use; no tool installs the endpoint yet.
 - Add an n8n-callable endpoint and an inactive workflow for customer notifications (#405). They run the same code, settings and ledger as the host timer, and a lock refuses overlapping runs. The timer stays in use; the endpoint is not installed by any tool yet.
 - Add an inventory of every integration with its planned disposition, migration order and acceptance criteria, and a check in `make validate` that refuses unlisted schedules, workflows and unauthenticated n8n webhooks (#293). Record which paths stay outside n8n and their review triggers (#404). The exported bank CSV workflow now requires header authentication: select a Header Auth credential before publishing it and send that header from the uploader. No installed service or workflow changes.
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).

@@ -1,0 +1,12 @@
+[Unit]
+Description=Deliver Dank Woo customer events to ERP
+After=dank-customer-inbox.service
+Requires=dank-customer-inbox.service
+
+[Service]
+Type=oneshot
+User=dankmushrooms
+EnvironmentFile=/home/dankmushrooms/commerce-migration/customer-pilot/inbox.env
+EnvironmentFile=/home/dankmushrooms/commerce-migration/customer-pilot/erp-worker.env
+UnsetEnvironment=WOO_CUSTOMER_WEBHOOK_SECRET
+ExecStart=/home/dankmushrooms/commerce-migration/customer-pilot/venv/bin/python /home/dankmushrooms/RootedOps/integrations/commerce/runtime.py work-customers-once --config /home/dankmushrooms/commerce-migration/customer-pilot/inbox.json --customer-site shop-test.danks.store
