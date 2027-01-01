@@ -10,6 +10,9 @@ Boundaries, all inside the server process where workers cannot alter them:
 
 ``ROOTEDOPS_ENFORCEMENT``: ``off`` (default), ``audit`` (log decisions, allow) or ``enforce``. Any patch or
 configuration failure in ``audit``/``enforce`` aborts start-up.
+
+Conversation-only sessions (``rootedops_chat_lock``) need no authorization record; their own rules apply in every
+mode, and the gate is armed in ``off`` too when a chat manifest is configured.
 """
 
 import asyncio
@@ -23,6 +26,7 @@ import re
 import sys
 
 import rootedops_authz as authz
+import rootedops_chat_lock as chat
 
 TARGET = "omnigent.server.app"
 MODES = ("off", "audit", "enforce")
@@ -58,6 +62,34 @@ class Gate:
         self.state = env.get("ROOTEDOPS_AUTHZ_STATE") or "/data/rootedops-authz"
         self.uids = authz.trusted_uids(env)
         self.allow_qualification = authz.allow_qualification(env)
+        self.chat = chat.load_manifest(env)
+
+    def chat_agent(self, session_id):
+        """The name of the chat agent this session runs, or None for every other session."""
+        if self.chat is None:
+            return None
+        conv = self.conversations.get_conversation(session_id)
+        agent = self.agents.get(conv.agent_id) if conv is not None and conv.agent_id else None
+        return agent.name if agent is not None and chat.is_chat(agent.name) else None
+
+    def decide_chat(self, session_id, *, frame=None, model=None):
+        from omnigent.harness_aliases import canonicalize_harness
+
+        conv = self.conversations.get_conversation(session_id)
+        agent = self.agents.get(conv.agent_id)
+        loaded = self.cache.load(agent.id, agent.bundle_location, expand_env=agent.operator_authored)
+        executor = loaded.spec.executor
+        harness = canonicalize_harness(conv.harness_override or executor.harness_kind)
+        workspace, host_id = conv.workspace, conv.host_id
+        if frame is not None:
+            workspace, host_id = frame["workspace"], frame["host_id"]
+            if frame["harness"] and canonicalize_harness(frame["harness"]) != harness:
+                raise authz.Refused("chat_policy", "the launch names another harness")
+            if frame["inference_config"] is not None or frame["session_env_handoff_id"]:
+                raise authz.Refused("chat_policy", "the launch carries provider configuration or environment")
+        return chat.check_session(self.chat, agent=agent, loaded=loaded, conv=conv, harness=harness,
+                                  model=model or conv.model_override or executor.model, workspace=workspace,
+                                  host_id=host_id)
 
     def _agent(self, conv):
         agent = self.agents.get(conv.agent_id) if conv.agent_id else None
@@ -124,20 +156,28 @@ class Gate:
         return record["authorization_id"]
 
     def refusal(self, session_id, boundary, **kw):
-        """The refusal to act on (None = proceed). Audit mode logs and proceeds."""
+        """The refusal to act on (None = proceed). Audit mode logs and proceeds, except for chat sessions."""
+        is_chat = False
         try:
-            auth_id = self.decide(session_id, **kw)
+            is_chat = self.chat_agent(session_id) is not None
+            if not is_chat and self.mode == "off":
+                return None
+            if is_chat and boundary == "terminal-attach":
+                raise authz.Refused("chat_policy", "a conversation has no terminal")
+            auth_id = (self.decide_chat if is_chat else self.decide)(session_id, **kw)
         except authz.Refused as exc:
             refused = exc
         except Exception as exc:  # noqa: BLE001 - an unexpected failure must not authorize execution
             LOG.exception("authorization check failed")
             refused = authz.Refused("gate_error", type(exc).__name__)
+            is_chat = is_chat or self.chat is not None and self.mode == "off"
         else:
             LOG.info("authorized %s at %s under %s", session_id, boundary, auth_id)
             return None
-        LOG.warning("%s session %s at %s: %s", "refused" if self.mode == "enforce" else "audit (would refuse)",
+        blocking = is_chat or self.mode == "enforce"
+        LOG.warning("%s session %s at %s: %s", "refused" if blocking else "audit (would refuse)",
                     session_id, boundary, refused.message)
-        return refused if self.mode == "enforce" else None
+        return refused if blocking else None
 
 
 def _omnigent_error(message):
@@ -174,6 +214,19 @@ def patch_transport(transport_cls, gate_ref):
         import httpx
 
         match = SESSION_PATH.match(request.url.path)
+        gate = gate_ref["gate"]
+        if match and gate.chat is not None:
+            name = await asyncio.to_thread(gate.chat_agent, match.group(1))
+            if name is not None:
+                raw = await request.aread()
+                reason = chat.request_refusal(gate.chat, name, request.method, match.group(2),
+                                              lambda: json.loads(raw))
+                if reason:
+                    refused = authz.Refused("chat_policy", reason)
+                    LOG.warning("refused session %s %s %s: %s", match.group(1), request.method, match.group(2),
+                                refused.message)
+                    return httpx.Response(403, request=request,
+                                          json={"error": {"code": "forbidden", "message": refused.message}})
         if match and request.method not in ("GET", "HEAD", "OPTIONS", "DELETE"):
             control, model, forbidden_event = False, None, None
             if match.group(2) == "/events":
@@ -227,9 +280,13 @@ class AttachGate:
         await self.app(scope, receive, send)
 
 
+def armed(mode, env=None):
+    return mode != "off" or bool((os.environ if env is None else env).get("ROOTEDOPS_CHAT_MANIFEST"))
+
+
 def _apply(module, env=None):
     mode = mode_of(env)
-    if mode == "off":
+    if not armed(mode, env):
         return module
     from omnigent.runner.transports.ws_tunnel.transport import WSTunnelTransport
     from omnigent.server import _runner_ws_tunnel
@@ -286,7 +343,7 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 def install(env=None):
     mode = mode_of(env)
-    if mode != "off" and not any(isinstance(f, _Finder) for f in sys.meta_path):
+    if armed(mode, env) and not any(isinstance(f, _Finder) for f in sys.meta_path):
         if TARGET in sys.modules:
             _apply(sys.modules[TARGET], env)
         else:
