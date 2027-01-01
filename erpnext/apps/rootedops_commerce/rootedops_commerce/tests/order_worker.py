@@ -12,10 +12,15 @@ IDENTITY = Path('/opt/identity')
 USER = 'order-worker@example.com'
 
 
-def _identity():
+def load_provisioning():
     spec = importlib.util.spec_from_file_location('erpnext_identity_frappe', IDENTITY / 'erpnext_identity_frappe.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def _identity():
+    module = load_provisioning()
     profile = json.loads((IDENTITY / 'profiles/order-worker.json').read_text())
     return module, module.FrappeAPI(frappe), profile
 

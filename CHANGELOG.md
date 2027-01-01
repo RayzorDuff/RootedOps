@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Commerce CI checks every reviewed ERPNext integration identity on a real site: each adds exactly its listed grants over a plain user, a second credential is refused, and after a real backup and restore the check writes nothing and refuses a wrong encryption key (#302). No application behavior changes.
 - AgentWorks 0.1.4 (development increment toward 0.2.0): refuse hosts that cannot run the chosen agent before granting access, revoke a session's assignment when it is deleted, recover abandoned launches and failed revocations, accept approval-gated automation requests, renew the history-search sign-in, add a web-search-only Claude chat agent, and review and remove ChatGPT imports (#368, #208, #318, #216). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 
 - AgentWorks: allow an explicit native Claude Auto permission-mode selection for supervised manifest launches; retain Accept Edits by default and record the requested mode in the approved wave receipt. A live supervised batch launched with native Auto requested; effective mode remains an operator UI check.
