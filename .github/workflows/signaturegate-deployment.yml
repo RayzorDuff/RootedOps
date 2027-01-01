@@ -7,6 +7,8 @@ on:
       - 'scripts/clean_install_apps.py'
       - 'tests/test_signaturegate_database.py'
       - 'tests/signaturegate_acceptance.py'
+      - 'scripts/*n8n*.py'
+      - 'tests/*n8n_project*.py'
       - '.github/workflows/signaturegate-deployment.yml'
   workflow_dispatch:
 permissions:
@@ -37,5 +39,40 @@ jobs:
         working-directory: rootedops
       - name: Plan, apply, verify and refusal against a disposable PostgreSQL
         run: python rootedops/tests/signaturegate_acceptance.py
+        env:
+          SG_REPO: ${{ github.workspace }}/signaturegate
+  disposable-n8n:
+    # Production runs 2.16.1 (the image below is the installed one); 3.7.9 covers a later upgrade.
+    name: disposable-n8n (${{ matrix.version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '2.16.1'
+            image: n8nio/n8n@sha256:ad20607cdd24bac004ec44804b6b8ded9a2fbf92ed46c4496bf007762c883af2
+          - version: '3.7.9'
+            image: n8nio/n8n@sha256:99c1425f3661ec39acabcb81d0155957a928e4b56a484c29cf15272bb1153bdc
+    env:
+      N8N_IMAGE: ${{ matrix.image }}
+      N8N_EXPECTED_VERSION: ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: rootedops
+      - uses: actions/checkout@v4
+        with:
+          repository: RayzorDuff/SignatureGate
+          ref: ${{ env.SIGNATUREGATE_REVISION }}
+          path: signaturegate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest tests/test_n8n_project_workflows.py tests/test_n8n_catalog_workflows.py -v
+        working-directory: rootedops
+      - name: Managed update of SignatureGate workflows in a disposable n8n
+        run: python rootedops/tests/n8n_project_acceptance.py
         env:
           SG_REPO: ${{ github.workspace }}/signaturegate
