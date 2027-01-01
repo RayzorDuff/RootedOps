@@ -31,7 +31,7 @@ Severity: P0 blocks correct 2027 payroll; P1 is a compliance or accounting risk 
 - Colorado UI wage base for 2027 against a primary CDLE source (CDLE refused retrieval, and the rate notices do not state it). $32,100 is used on operator-supplied secondary sources.
 - Employer rate notices were not examined here; actual rates belong only in ERPNext.
 - FAMLI employee and employer split and the small-employer exemption against a current CDLE publication.
-- 2026 values were moved from the old code unchanged and not re-checked against 2026 publications.
+- 2026 values were moved from the old code unchanged. The federal weekly tables were later [checked against the 2026 Publication 15-T](us-payroll-upstream-evaluation.md#also-checked) and match; the other 2026 values were not re-checked.
 - 2027 W-2/W-3 instructions were not obtained.
 
 ## Year-end close: questions for the accountant
@@ -67,7 +67,7 @@ Read from upstream repositories on 2026-12-31 (branch heads, not the deployed ve
 | Form 941, W-2 | None | Quarterly report only | Not expected |
 | Background salary slip email | Native on develop | Own notification records (#357) | Upstream records per-slip outcome and retry |
 
-Third-party apps [frappe_us_payroll](https://github.com/animan1/frappe_us_payroll) (federal and Washington, GPL-3.0) and [US-Payroll](https://github.com/Bizmap-Technologies-Pvt-Ltd/US-Payroll) (MIT) were not code-audited; neither shows the Colorado, payment-date and household coverage needed.
+Third-party apps [frappe_us_payroll](https://github.com/animan1/frappe_us_payroll) (federal and Washington, GPL-3.0) and [US-Payroll](https://github.com/Bizmap-Technologies-Pvt-Ltd/US-Payroll) (MIT) were not code-audited here; neither shows the Colorado, payment-date and household coverage needed. Their source was reviewed later: see the [upstream evaluation](us-payroll-upstream-evaluation.md).
 
 **Contribution proposal (needs operator approval before anything is sent).** Offer one generic change: let HRMS select tax slabs and year-to-date by a payroll payment date, with tests, and no organization-specific rates, names or data. Start with an issue: HRMS restricts pull requests to collaborators and is GPL-3.0; ERPNext and Frappe accept them from vouched users. US withholding tables are better kept in a localization app than proposed for core.
 
