@@ -5,6 +5,11 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 ## [Unreleased]
 
 - AgentWorks 0.1.4 (development increment toward 0.2.0): refuse hosts that cannot run the chosen agent before granting access, revoke a session's assignment when it is deleted, recover abandoned launches and failed revocations, accept approval-gated automation requests, renew the history-search sign-in, add a web-search-only Claude chat agent, and review and remove ChatGPT imports (#368, #208, #318, #216). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
+
+- AgentWorks: allow an explicit native Claude Auto permission-mode selection for supervised manifest launches; retain Accept Edits by default and record the requested mode in the approved wave receipt. A live supervised batch launched with native Auto requested; effective mode remains an operator UI check.
+
+- AgentWorks: add a supervised operator CLI launcher for read-only smoke tests and JSON wave manifests, including device-token renewal, scoped per-job grants, pinned checkouts, readiness checks, one batch approval and durable failure/duplicate-dispatch receipts. The single read-only smoke passed on the live 0.1.2 deployment; supervised multi-job, write-capable launches ran on AgentWorks 0.1.3 and workers published draft PRs.
+
 - AgentWorks: conversational chat can be given the user's local date, time and zone (#368).
 - AgentWorks: history search names its client, so that a proxy refusing Python's default name (HTTP 403, Cloudflare error 1010) no longer blocks recall (#208, #368).
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
