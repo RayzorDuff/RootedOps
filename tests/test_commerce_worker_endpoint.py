@@ -1,4 +1,4 @@
-"""The n8n endpoint runs the same notification worker as the timer, once, and never beside it (#405)."""
+"""The n8n endpoint runs the same notification worker as the timer, once, and never beside it (#405, #406)."""
 import configparser
 import contextlib
 import fcntl
@@ -134,6 +134,92 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual('off', json.loads(answer.split(b'\r\n\r\n', 1)[1])['status'])
 
 
+class CustomerSyncTests(unittest.TestCase):
+    """The same worker as dank-customer-sync.service, called until the inbox is empty."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.credentials, self.state = Path(directory.name) / 'credentials', Path(directory.name) / 'state'
+        self.credentials.mkdir()
+        self.state.mkdir()
+        (self.credentials / 'inbox.env').write_text('COMMERCE_INBOX_DSN="host=127.0.0.1 dbname=commerce_test"\n'
+                                                    'COMMERCE_STAGING_ONLY=1\nWOO_CUSTOMER_WEBHOOK_SECRET=receiver-only\n')
+        (self.credentials / 'erp-worker.env').write_text(f'ERP_AUTHORIZATION=token a:b\nCOMMERCE_CUSTOMER_SYNC_TOKEN={TOKEN}\n')
+        self.sites({'shop.example.test': {}})
+        self.calls = []
+
+    def sites(self, sites):
+        policy = self.credentials / 'inbox.json'
+        policy.write_text(json.dumps({'customer_sites': sites}))
+        digest = hashlib.sha256(policy.read_bytes()).hexdigest()
+        (self.credentials / 'authorized').write_text(f'customer-sync:{digest}\n')
+
+    def post(self, waiting=0, states=(), fail=False):
+        remaining = [waiting]
+
+        def run(command, **options):
+            self.calls.append((command, options))
+            if fail:
+                return subprocess.CompletedProcess(command, 1, stdout='')
+            if 'status' in command:
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(list(states)))
+            remaining[0] -= 1
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps({'worked': remaining[0] >= 0}))
+        endpoint = ep.Endpoint('customer-sync', self.credentials, self.state, run=run)
+        with contextlib.redirect_stderr(io.StringIO()):
+            return endpoint.handle('POST', '/v1/run', {'Authorization': 'Bearer ' + TOKEN}, b'{}')
+
+    def test_it_empties_the_inbox_with_the_command_of_the_timer(self):
+        code, body = self.post(waiting=3, states=[['done', None, 9]])
+        self.assertEqual((200, 'ok', 3, 5), (code, body['status'], body['handled'], len(self.calls)))
+        command, options = self.calls[0]
+        start = unit('dank-customer-sync.service')['Service']['ExecStart'].split()
+        self.assertEqual([a for a in start[2:] if a.startswith('--') or a == 'work-customers-once'],
+                         [a for a in command[3:] if a.startswith('--') or a == 'work-customers-once'])
+        self.assertEqual('shop.example.test', command[command.index('--customer-site') + 1])
+        # As the installed unit: the worker never holds the receiver's webhook secret.
+        self.assertEqual({'COMMERCE_INBOX_DSN', 'COMMERCE_STAGING_ONLY', 'ERP_AUTHORIZATION', 'PATH', 'PYTHONPATH',
+                          'CREDENTIALS_DIRECTORY'}, set(options['env']))
+
+    def test_one_call_is_bounded_and_reports_what_waits(self):
+        code, body = self.post(waiting=10 ** 6, states=[['dead', 'mapping_review', 2], ['pending', 'target_error', 4]])
+        self.assertEqual((200, 'attention', ep.CUSTOMER_LIMIT, 2, 4),
+                         (code, body['status'], body['handled'], body['attention_total'], body['pending']))
+        self.assertEqual([{'reason': 'mapping_review', 'count': 2}], body['attention'])
+        self.assertEqual('idle', self.post()[1]['status'])
+
+    def test_failure_overlap_and_an_unclear_site_deliver_nothing_more(self):
+        self.assertEqual((502, 'error'), (lambda r: (r[0], r[1]['status']))(self.post(fail=True)))
+        self.assertEqual(1, len(self.calls))
+        with open(self.state / 'run.lock', 'a') as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.assertEqual(409, self.post(waiting=1)[0])
+        for sites in ({}, {'a.example.test': {}, 'b.example.test': {}}):
+            self.sites(sites)
+            self.assertEqual(502, self.post(waiting=1)[0])
+        (self.credentials / 'inbox.json').write_text('{}')
+        self.assertEqual(503, self.post(waiting=1)[0])
+        self.assertEqual(1, len(self.calls))
+
+    def test_time_limits_fit_inside_each_other(self):
+        longest = ep.CUSTOMER_START + ep.CUSTOMER_DELIVERY + ep.CUSTOMER_COUNT
+        workflow = renderer.workflows()['RootedOps - Customer Sync.json']
+        n8n = next(n for n in workflow['nodes'] if n['type'].endswith('.httpRequest'))['parameters']['options']['timeout'] / 1000
+        self.assertTrue(longest <= ep.SERVICES['customer-sync']['seconds'] < n8n
+                        < int(unit('rootedops-customer-sync-run@.service')['Service']['RuntimeMaxSec']))
+
+    def test_versioned_units_keep_the_names_the_backup_fence_expects(self):
+        fence = (ROOT / 'backup/commerce-timer-fence.sh').read_text()
+        self.assertIn('dank-customer-sync.timer', fence)
+        self.assertEqual('15s', unit('dank-customer-sync.timer')['Timer']['OnUnitInactiveSec'])
+        self.assertEqual('dank-customer-inbox.service', unit('dank-customer-sync.service')['Unit']['Requires'])
+        self.assertEqual('dank-customer-sync.timer', unit('rootedops-customer-sync-run.socket')['Unit']['Conflicts'])
+        self.assertNotIn('Install', unit('rootedops-customer-sync-run.socket'))
+        for name in ('dank-customer-inbox.service', 'dank-customer-sync.service'):
+            self.assertNotIn('\nEnvironment=', (UNITS / name).read_text())  # settings stay in private files
+
+
 class WorkerLockTests(unittest.TestCase):
     def sync(self, folder):
         path = folder / 'commerce-notifications.json'
@@ -223,8 +309,9 @@ class WorkflowTests(unittest.TestCase):
     def test_the_export_is_current_inactive_and_holds_no_secret(self):
         from install_n8n_workflows import validate
         self.assertEqual(0, renderer.main(['--check']))
-        self.assertIs(False, self.workflow['active'])
-        self.assertEqual([], validate(ROOT / 'n8n/RootedOps - Customer Notifications.json')[1])
+        for name in renderer.workflows():
+            self.assertIs(False, json.loads((ROOT / 'n8n' / name).read_text())['active'])
+            self.assertEqual([], validate(ROOT / 'n8n' / name)[1])
         self.assertNotIn('credentials', json.dumps(self.workflow))
         http = next(n for n in self.workflow['nodes'] if n['type'].endswith('.httpRequest'))
         self.assertFalse(http['retryOnFail'])
