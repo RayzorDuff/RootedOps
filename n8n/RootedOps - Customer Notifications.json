@@ -1,0 +1,268 @@
+{
+  "id": "RoNotifyRun00001",
+  "name": "RootedOps - Customer Notifications",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "rcn-manual",
+      "name": "Manual Trigger - Run Now (administrators)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "rcn-schedule",
+      "name": "Schedule - Every Minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ `${$env.COMMERCE_NOTIFICATIONS_URL}/v1/run` }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ `Bearer ${$env.COMMERCE_NOTIFICATIONS_TOKEN}` }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ `n8n-${$execution.id}` }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "timeout": 140000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "rcn-http",
+      "name": "HTTP - Run Once",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        110
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn one endpoint answer into one outcome. No credential is read or stored.\nconst item = $input.first().json;\nconst label = 'Customer notifications';\nconst outcome = (name, extra = {}) => {\n  try {\n    $execution.customData.set('outcome', name);\n    for (const [k, v] of Object.entries(extra)) $execution.customData.set(k, String(v).slice(0, 255));\n  } catch (e) { /* custom execution data unavailable: the last node still names the outcome */ }\n};\nif (item.error) {\n  const message = typeof item.error === 'string' ? item.error : (item.error.message || 'connection failed');\n  outcome('failed', { reason: 'unreachable' });\n  throw new Error(`${label}: endpoint unreachable (${String(message).slice(0, 200)}). Check its socket and the n8n firewall rule.`);\n}\nconst code = Number(item.statusCode);\nconst body = item.body && typeof item.body === 'object' ? item.body : {};\nif (code === 409) {\n  outcome('busy');\n  return [{ json: { outcome: 'busy' } }];\n}\nif (code === 200 && ['idle', 'ok', 'attention', 'off'].includes(body.status)) {\n  const name = ['idle', 'ok'].includes(body.status) ? 'done' : body.status;\n  outcome(name, { status: body.status, attention: body.attention_total || 0 });\n  return [{ json: { ...body, outcome: name } }];\n}\nconst detail = String(body.error || body.detail || body.status || 'no detail').slice(0, 300);\nif (code === 503) {\n  outcome('disabled');\n  throw new Error(`${label}: not authorized (${detail}). Authorize it or unpublish this workflow.`);\n}\noutcome('failed', { reason: `http_${code}` });\nthrow new Error(`${label}: run failed (HTTP ${code}): ${detail}`);\n"
+      },
+      "id": "rcn-classify",
+      "name": "Code - Classify Run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        110
+      ]
+    },
+    {
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.outcome }}",
+        "fallbackOutput": -1,
+        "rules": {
+          "rules": [
+            {
+              "value2": "done",
+              "output": 0
+            },
+            {
+              "value2": "attention",
+              "output": 1
+            },
+            {
+              "value2": "busy",
+              "output": 2
+            },
+            {
+              "value2": "off",
+              "output": 3
+            }
+          ]
+        }
+      },
+      "id": "rcn-route",
+      "name": "Switch - Route Outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        780,
+        110
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "rcn-done",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "rcn-attention",
+      "name": "Attention - Items to Review",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        180
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "rcn-busy",
+      "name": "Busy - Previous Run Still Active",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        360
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "rcn-off",
+      "name": "Off - Disabled in the Policy",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        540
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger - Run Now (administrators)": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Run Once",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule - Every Minute": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Run Once",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Run Once": {
+      "main": [
+        [
+          {
+            "node": "Code - Classify Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Classify Run": {
+      "main": [
+        [
+          {
+            "node": "Switch - Route Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch - Route Outcome": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attention - Items to Review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Busy - Previous Run Still Active",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Off - Disabled in the Policy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "executionTimeout": 180
+  },
+  "pinData": {},
+  "tags": [],
+  "meta": {
+    "rootedops_owner": "RootedOps",
+    "rootedops_contract": "docs/engineering/specifications/integration-inventory.md",
+    "rootedops_generator": "scripts/render_worker_n8n_workflows.py",
+    "rootedops_source_sha256": "85142cdb60bc1db7748d73e4988e03401d00fab1f694eb232c4b07dbffd0714e"
+  }
+}

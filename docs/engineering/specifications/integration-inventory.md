@@ -97,7 +97,7 @@ The migration moves the schedules of **Host timers and services** to n8n and kee
 | Catalog tax reconciliation and four participant services | reference-data | systemd-timer | Timer, 60 s after the previous run; four resident services | consolidate | Do not enable this path further before #252 and #364 decide it. Read classifications on demand; keep only versioned policy evidence for calculation and audit. ([#252](https://github.com/RayzorDuff/RootedOps/issues/252)) |
 | MushroomProcess stock publication to WooCommerce | business | systemd-timer | Timer, 60 s after the previous run | hybridize | Publish through an authenticated WooCommerce interface instead of docker exec; then let n8n schedule the bounded run. Exactly one stock writer stays active. ([#407](https://github.com/RayzorDuff/RootedOps/issues/407)) |
 | WooCommerce background work and missed webhook redelivery | business | systemd-timer | Timer, 60 s after the previous run | hybridize | Keep the native background runner as host maintenance. Move the comparison of orders with the inbox to the order workflow when admission moves. ([#408](https://github.com/RayzorDuff/RootedOps/issues/408)) |
-| Customer fulfillment and shipment notifications | business | systemd-timer | Timer, 60 s after the previous run | hybridize | First migration. n8n schedules one bounded run of the unchanged code through an authenticated endpoint and shows failed and held events. The ledger stays authoritative and is not replayed. ([#405](https://github.com/RayzorDuff/RootedOps/issues/405)) |
+| Customer fulfillment and shipment notifications | business | systemd-timer | Timer, 60 s after the previous run | hybridize | First migration. The endpoint and the inactive n8n workflow exist in source and run the same code, settings and ledger as the timer. Installation, standing record and backup fence follow before activation. ([#405](https://github.com/RayzorDuff/RootedOps/issues/405)) |
 | Actual postage accounting to ERPNext | business | systemd-timer | Timer, 2 min after the previous run | hybridize | Same endpoint pattern as notifications, after that migration is accepted. Make the ERPNext origin a reviewed setting. ([#405](https://github.com/RayzorDuff/RootedOps/issues/405)) |
 | Customer profile sync between WooCommerce and ERPNext | business | untracked-host-units | Webhook receiver dank-customer-inbox, timer dank-customer-sync (15 s), ERPNext scheduler (5 min) | hybridize | Put the units under version control first. Then n8n schedules the inbound worker; ERPNext keeps validation and requests projection through n8n. ([#406](https://github.com/RayzorDuff/RootedOps/issues/406)) |
 | Hand-installed legacy commerce units | business | untracked-host-units | dank-woo-stock, dank-woo-order-inbox and dank-woo-mp-publication units | retire | Replace the running order inbox receiver with the maintained one first: confirm one receiver, the same inbox and no pending work. Then remove both old units in an approved change. ([#403](https://github.com/RayzorDuff/RootedOps/issues/403)) |
@@ -193,6 +193,21 @@ Risk and remote visibility set the order: notifications change no money or stock
 - Workflow installation is owned by [#303](https://github.com/RayzorDuff/RootedOps/issues/303). Workflows with credentials need that work first.
 - Several workers accept only the production ERPNext and shop addresses. These checks prevent writes to a wrong system. Replace them with a reviewed setting, never with an open one.
 - The n8n image follows `latest`. Record and pin the accepted version before n8n runs more business schedules.
+
+### Worker endpoints
+
+`scripts/commerce_worker_endpoint.py` runs one worker once for an n8n schedule. Customer notifications are the first worker (#405).
+
+| Topic | Contract |
+| --- | --- |
+| Result | The same command, settings, authorization and ledger as the host timer, so nothing is replayed at the change |
+| One scheduler | The socket and the timer have a systemd conflict: starting one stops the other. A lock beside the ledger refuses an overlapping run |
+| Access | Its own token, a current authorization for the exact policy, loopback by default. A run takes no options |
+| Interrupted run | The ledger keeps the unfinished delivery, and the next run asks WooCommerce before it sends |
+| Visibility | n8n ends on Done, Attention, Busy or Off; a failed or unauthorized run is an error. Answers hold order numbers and states, no customer data |
+| Rollback | Unpublish the workflow, then start the timer. The ledger stays in place |
+
+**Not ready for installation.** The deployment tool, standing record and backup fence do not know the new socket yet. Until they do, a backup would not stop it and a reboot would not resume it. Add all three in one change after the fence changes of #394 are merged.
 
 ## Acceptance of each migration
 
