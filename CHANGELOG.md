@@ -5,6 +5,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 ## [Unreleased]
 
 - Completing an undelivered order by hand in WooCommerce now shows a notice and keeps the order's status, instead of WordPress's critical error page (#355). The reviewed historical batch can also complete a delivered order that was paid in cash, from its posted receipt and without asking Clover. Automatic completion, payment and delivery checks are unchanged. Not deployed.
+- AgentWorks: conversational chat can be given the user's local date, time and zone (#368).
+- AgentWorks: history search names its client, so that a proxy refusing Python's default name (HTTP 403, Cloudflare error 1010) no longer blocks recall (#208, #368).
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
 - AgentWorks 0.1.3 (development increment toward 0.2.0): opt-in conversational chat agents without execution tools, scoped history search through a pinned Dejavu release, and selective ChatGPT import with linked revisions of changed conversations (#368, #208). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - CI runs component acceptance suites only when a change can affect them, with shared and unrecognised paths running everything, weekly and release-candidate full runs, and one gate check per workflow. No required-check settings change.
