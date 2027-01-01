@@ -59,7 +59,7 @@ An administrator can correct slabs, formulas and the wage base by hand on a site
 | Several companies | Yes | Bank, wage-base and ACH settings are site-wide; Form 941 and W-2 queries do not filter by company | Year-to-date is not separated by company |
 | Salary Slip integration | Own preparation that bypasses native calculation on its slips | Class extension; recalculates and saves again after insert | Native regional hook and employer contributions |
 | Accounting | Own previewed journal entries | Native accrual | Native |
-| Forms | None. Quarterly report; UI and FAMLI wage files | W-2, W-3 and 941 preparation and printing | None |
+| Forms | None. Quarterly report; UI and FAMLI wage files | W-2, W-3 and 941 preparation and printing; the W-2 has no state boxes (15 to 17) or SSA upload file | None |
 | ACH | PPD, balanced or unbalanced; profile for each company; chosen effective date; totals reconciled to net pay; export record with hash | PPD credits only; effective date is always tomorrow; file attached to the payroll without an export record; includes draft and cancelled slips; a split between two accounts can differ from net pay by a cent | Out of scope |
 | Paper checks, leave accrual | No | Yes | No |
 | Automated tests | Calculation, NACHA and a native lifecycle on two version sets | 15 files containing no tests | Calculation and adapter tests |

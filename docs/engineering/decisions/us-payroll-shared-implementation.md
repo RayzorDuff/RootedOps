@@ -1,6 +1,6 @@
 # Shared US payroll implementation
 
-**Status: proposed (RootedOps #386). Needs the operator's decision.** No code has been extracted, relicensed or offered to another project.
+**Status: proposed (RootedOps #386).** The operator has approved contacting Bizmap and will send the message. The other decisions below are open. No code has been extracted, relicensed or offered to another project.
 
 ## Recommendation
 
@@ -46,7 +46,7 @@ Each step is a separate approval. Steps 1 and 2 need no change to RootedOps code
    4. Social Security and Medicare components that use the capped wages, with the retirement adjustment optional.
    5. ACH: submitted slips only, refuse a missing account, keep names, choose the effective date, reconcile to net pay.
    6. Attribution for `python-ach`.
-3. **Decide.** Continue with Bizmap only if the first fixes are reviewed and merged, CI passes and they accept the package. Otherwise use the separate repository. Suggested limit: 30 days after first contact.
+3. **Decide.** Continue with Bizmap only if the first fixes are reviewed and merged, CI passes and they accept the package. Otherwise use the separate repository. **Bizmap has until January 8, 2027 to answer.** 2026 W-2 work does not wait for them.
 4. **Share the component**, then propose W-4 Steps 4(a) to 4(c), FUTA, dated employer settings and Colorado as Bizmap features.
 5. **RootedOps uses the published version**, as described next.
 
@@ -63,7 +63,7 @@ Payroll stays on the current engine until the last step. Production acceptance o
 
 No field, setting, submitted slip, voucher or export record changes, so there is no data migration and nothing is reposted. To roll back, redeploy the previous image. Keep the yearly files in the image as long as any slip refers to them.
 
-Using Bizmap's forms is a separate, later decision. W-2 and 941 preparation is the likeliest candidate, but the two apps' Salary Slip handling must not both be active on the payroll site.
+RootedOps prepares its own 2026 W-2 amounts, because they are due February 1, 2027 and Bizmap's W-2 has no state boxes. Using Bizmap's forms later is a separate decision, and the two apps' Salary Slip handling must not both be active on the payroll site.
 
 ## Tests
 
@@ -87,9 +87,8 @@ Publish the limits with the component: no filing or remittance, federal and Colo
 ## Decisions needed from the operator
 
 1. Approve this direction, or choose another option.
-2. Approve contacting Bizmap, and from which account.
-3. Confirm who holds the copyright to the shared files and that they may be offered under MIT.
-4. Approve the 30-day limit and the separate repository as the fallback.
+2. Agree that `tax/`, `nacha_file.py` and `nacha_export_core.py` may be offered under MIT, on behalf of their copyright holder. Needed before step 4, not before contacting Bizmap.
+3. Approve a separate repository as the fallback.
 
 ## Not verified
 
