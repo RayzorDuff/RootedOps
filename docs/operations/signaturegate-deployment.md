@@ -53,7 +53,7 @@ Read both reports: `blockers`, the migrations listed, `row_count_changes` (expla
 
 ## First coordinated deployment
 
-Each step needs the one before. Steps 1 to 3 change nothing in the installation; they write private files and start throwaway containers.
+Each step needs the one before. Steps 1 and 3 and the rehearsal change nothing in the installation; they write private files and start throwaway containers. The backup in step 2 briefly stops services, so run it in a planned service window.
 
 Set these first. `ROOTEDOPS` and `SIGNATUREGATE` are clean checkouts of the approved commits. `PRIVATE_DIR` and `DEPLOYMENT` are mode 700 directories outside any checkout. `DEPLOYMENT` is the directory with the installation's `.env` and `receipt.json` if `host_recovery.py` prepared it; otherwise it is a new empty directory and the plan takes `--existing-installation`. Never write a `receipt.json` by hand: recovery tooling reads it and assumes a test host.
 
@@ -67,10 +67,17 @@ git rev-parse HEAD; git -C "$SIGNATUREGATE" rev-parse HEAD     # the approved co
 
 ```sh
 python3 scripts/inventory_installed_applications.py --sudo-docker \
-  --signaturegate ../SignatureGate --out "$PRIVATE_DIR/inventory.json"
+  --signaturegate "$SIGNATUREGATE" --out "$PRIVATE_DIR/inventory.json"
 ```
 
-**2. Backup and rehearsal.** Take the pre-upgrade backup and its receipt ([Backup and recovery](backup-and-recovery.md)); `RECEIPT` names that receipt. Then:
+**2. Backup and rehearsal.** Take the pre-upgrade backup from the installation's operational checkout, not `$ROOTEDOPS`, as the [backup account](backup-and-recovery.md#run-and-monitor). Keep its log under `PRIVATE_DIR` as the receipt (`RECEIPT`), and continue only if it reports `Backup complete`:
+
+```sh
+( cd "$OPERATIONAL_CHECKOUT" && set -o pipefail && bash backup/backup-stack.sh 2>&1 | tee "$RECEIPT" ) &&
+  grep 'Backup complete:' "$RECEIPT"
+```
+
+Then rehearse:
 
 ```sh
 sudo docker exec signaturegate-postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d signaturegate' > "$PRIVATE_DIR/rehearsal.dump"
