@@ -46,6 +46,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Expose customer shipping, returns, terms and privacy policies in the Dank storefront footer and preserve the previous privacy policy URL with a permanent redirect.
 - Verify matched MailFlow custom image builds, isolated upgrade and recovery, and immutable image-pair deployment preflight (#144). Not deployed.
 - Add OrgWorks email and authentication provisioning for isolated evaluation (#178): native Appsmith controls behind Authentik admission, organization-scoped approvals, a PostgreSQL lifecycle ledger, n8n workflows, private credential delivery to MailFlow and encrypted recovery. Browser sessions check Authentik token revocation. Not deployed.
+- Add OrgWorks workforce contracts for isolated evaluation (#186, #185, #184, #164): approved employee onboarding, own-record attendance and salary slips, ten-minute reviews and organization-owned calendars, tested against synthetic providers. Not deployed.
 
 ## [1.8.0] - 2026-12-28
 

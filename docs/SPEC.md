@@ -16,5 +16,6 @@ These maintained specifications define boundaries and invariants. Operational co
 | Approved publication and WordPress delivery | [Publication](engineering/specifications/publication.md) | `wordpress/`, deployment/approval/promotion scripts; BookWorks owns content |
 | Selective ChatGPT migration and cross-agent continuation | [Omnigent migration](engineering/specifications/omnigent-migration.md) | `integrations/omnigent_migration/`, `scripts/omnigent_chatgpt_migrate.py` |
 | Email and authentication provisioning | [OrgWorks](engineering/specifications/orgworks.md) | OrgWorks migrations, gateway, broker and workflows |
+| Workforce onboarding, attendance, reviews and calendars (synthetic only) | [OrgWorks workforce](engineering/specifications/orgworks-workforce.md) | OrgWorks workforce migrations and workflow |
 
 Examples, manifests, Frappe metadata and fixtures keep their source paths. The [engineering source index](engineering/archive/README.md) preserves complete historical sections for detailed rationale and earlier contract versions; current source and these maintained specifications take priority over old rollout instructions.
