@@ -2,9 +2,32 @@
 /**
  * Plugin Name: BookWorks Original HTML Renderer
  * Description: Displays approved, same-origin BookWorks HTML inside a WordPress page without reformatting the publication.
- * Version: 0.1.0
+ * Version: 0.2.0
  */
 if (!defined('ABSPATH')) exit;
+
+/** The stored candidate an editor asked to review on this managed page, or null. */
+function bookworks_original_candidate($parameter) {
+    $sha = $_GET[$parameter] ?? null;
+    if (!is_string($sha) || !preg_match('/^[a-f0-9]{64}$/D', $sha) || !is_singular('page')) return null;
+    $page = get_queried_object();
+    if (!$page || !current_user_can('edit_post', $page->ID) || !get_post_meta($page->ID, '_bookworks_original_key', true)
+        || !preg_match('/^[a-z0-9][a-z0-9-]*$/D', $page->post_name)) return null;
+    $path = ABSPATH . "bookworks/.approved-history/.candidates/{$page->post_name}/$sha.html";
+    return is_file($path) && !is_link($path) ? ['sha' => $sha, 'path' => $path, 'page' => $page] : null;
+}
+
+// The candidate file itself. The store is closed to direct requests, and visitors never reach this.
+add_action('template_redirect', function () {
+    if (!isset($_GET['bookworks_candidate_file'])) return;
+    $candidate = bookworks_original_candidate('bookworks_candidate_file');
+    nocache_headers();
+    if (!$candidate) wp_die('Candidate not available.', '', ['response' => 404]);
+    header('Content-Type: text/html; charset=utf-8');
+    header('X-Robots-Tag: noindex');
+    readfile($candidate['path']);
+    exit;
+}, 0);
 
 add_shortcode('bookworks_publication', function ($atts) {
     $atts = shortcode_atts(['file' => ''], $atts, 'bookworks_publication');
@@ -12,9 +35,18 @@ add_shortcode('bookworks_publication', function ($atts) {
     // Fixed public directory and HTML filenames only; no arbitrary URL or filesystem paths.
     if (!preg_match('/^[a-z0-9][a-z0-9-]*\.html$/', $file)) return '';
     $url = home_url('/bookworks/' . $file);
+    $candidate = bookworks_original_candidate('bookworks_candidate');
+    if ($candidate && $file === $candidate['page']->post_name . '.html') {
+        $url = add_query_arg('bookworks_candidate_file', $candidate['sha'], get_permalink($candidate['page']));
+    } else {
+        $candidate = null;
+    }
     $id = 'bookworks-' . substr(hash('sha256', $file), 0, 12);
     ob_start();
     ?>
+    <?php if ($candidate) : ?>
+      <p role="status"><strong>Preview of a candidate revision.</strong> Visitors still see the published version.</p>
+    <?php endif; ?>
     <div class="bookworks-publication-frame" style="width:100%;max-width:100%;margin:0 auto">
       <iframe id="<?php echo esc_attr($id); ?>" title="<?php echo esc_attr(get_the_title() ?: 'BookWorks publication'); ?>"
         src="<?php echo esc_url($url); ?>" loading="eager"

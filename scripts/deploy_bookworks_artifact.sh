@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # Consume an approved BookWorksArtifacts WordPress release. Never publish.
 set -Eeuo pipefail
-usage() { echo "Usage: bash scripts/deploy_bookworks_artifact.sh --release DIRECTORY [--mode check|stage]" >&2; exit 2; }
-RELEASE="" MODE=check
+usage() { echo "Usage: bash scripts/deploy_bookworks_artifact.sh (--release DIRECTORY | --publication NAME --profile NAME [--revision COMMIT]) [--mode check|stage]" >&2; exit 2; }
+RELEASE="" MODE=check SELECT=()
 while (($#)); do
   case "$1" in
     --release) (($# >= 2)) || usage; RELEASE="$2"; shift 2 ;;
+    --artifact-root|--publication|--profile|--revision) (($# >= 2)) || usage; SELECT+=("$1" "$2"); shift 2 ;;
     --mode) (($# >= 2)) || usage; MODE="$2"; shift 2 ;;
     *) usage ;;
   esac
 done
 [[ "$MODE" == check || "$MODE" == stage ]] || usage
+if ((${#SELECT[@]})); then
+  [[ -z "$RELEASE" ]] || usage
+  RELEASE="$(python3 "$(dirname "${BASH_SOURCE[0]}")/bookworks_release.py" --style wordpress-native "${SELECT[@]}")"
+fi
 [[ -n "$RELEASE" && -d "$RELEASE" ]] || usage
 RELEASE="$(realpath "$RELEASE")"
 # Refuse release files without a matching approval receipt and checksums.
