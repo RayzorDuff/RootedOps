@@ -1,0 +1,126 @@
+{
+ "schema": 1,
+ "jurisdiction": "US-CO",
+ "tax_year": 2026,
+ "revision": 1,
+ "status": "approved",
+ "effective_from": "2026-01-01",
+ "effective_to": "2026-12-31",
+ "notes": "Transcribed unchanged from the constants RootedOps used for 2026 payroll, so that 2026 amounts stay reproducible. Not independently re-verified against 2026 publications.",
+ "sources": [
+  {
+   "id": "rootedops-2026",
+   "title": "RootedOps payroll_engine.py 2026 constants",
+   "url": "https://github.com/RayzorDuff/RootedOps/blob/9fb3ae8a/erpnext/apps/rootedops_payroll/rootedops_payroll/services/payroll_engine.py",
+   "edition": "9fb3ae8a"
+  }
+ ],
+ "social_security": {
+  "rate": "0.062",
+  "wage_base": "184500"
+ },
+ "medicare": {
+  "rate": "0.0145",
+  "additional_rate": "0.009",
+  "additional_threshold": "200000"
+ },
+ "futa": {
+  "rate": "0.06",
+  "maximum_state_credit": "0.054",
+  "wage_base": "7000"
+ },
+ "household": {
+  "fica_cash_wage_threshold": "3000",
+  "futa_quarter_threshold": "1000"
+ },
+ "missing_certificate": "no_withholding",
+ "federal_withholding": {
+  "method": "weekly_percentage",
+  "tables": {
+   "standard": {
+    "married_filing_jointly": [
+     ["0", "0", "0.00", "0"],
+     ["619", "0", "0.10", "619"],
+     ["1096", "47.7", "0.12", "1096"],
+     ["2558", "223.14", "0.22", "2558"],
+     ["4685", "691.08", "0.24", "4685"],
+     ["8380", "1577.88", "0.32", "8380"],
+     ["10474", "2247.96", "0.35", "10474"],
+     ["15402", "3972.76", "0.37", "15402"]
+    ],
+    "single_or_married_filing_separately": [
+     ["0", "0", "0.00", "0"],
+     ["310", "0", "0.10", "310"],
+     ["548", "23.8", "0.12", "548"],
+     ["1279", "111.52", "0.22", "1279"],
+     ["2342", "345.38", "0.24", "2342"],
+     ["4190", "788.9", "0.32", "4190"],
+     ["5237", "1123.94", "0.35", "5237"],
+     ["12629", "3711.14", "0.37", "12629"]
+    ],
+    "head_of_household": [
+     ["0", "0", "0.00", "0"],
+     ["464", "0", "0.10", "464"],
+     ["805", "34.1", "0.12", "805"],
+     ["1762", "148.94", "0.22", "1762"],
+     ["2497", "310.64", "0.24", "2497"],
+     ["4344", "753.92", "0.32", "4344"],
+     ["5391", "1088.96", "0.35", "5391"],
+     ["12784", "3676.51", "0.37", "12784"]
+    ]
+   },
+   "step2": {
+    "married_filing_jointly": [
+     ["0", "0", "0.00", "0"],
+     ["310", "0", "0.10", "310"],
+     ["548", "23.8", "0.12", "548"],
+     ["1279", "111.52", "0.22", "1279"],
+     ["2342", "345.38", "0.24", "2342"],
+     ["4190", "788.9", "0.32", "4190"],
+     ["5237", "1123.94", "0.35", "5237"],
+     ["7701", "1986.34", "0.37", "7701"]
+    ],
+    "single_or_married_filing_separately": [
+     ["0", "0", "0.00", "0"],
+     ["155", "0", "0.10", "155"],
+     ["274", "11.9", "0.12", "274"],
+     ["639", "55.7", "0.22", "639"],
+     ["1171", "172.74", "0.24", "1171"],
+     ["2095", "394.5", "0.32", "2095"],
+     ["2619", "562.18", "0.35", "2619"],
+     ["6314", "1855.43", "0.37", "6314"]
+    ],
+    "head_of_household": [
+     ["0", "0", "0.00", "0"],
+     ["232", "0", "0.10", "232"],
+     ["402", "17", "0.12", "402"],
+     ["881", "74.48", "0.22", "881"],
+     ["1249", "155.44", "0.24", "1249"],
+     ["2172", "376.96", "0.32", "2172"],
+     ["2696", "544.64", "0.35", "2696"],
+     ["6392", "1838.24", "0.37", "6392"]
+    ]
+   }
+  }
+ },
+ "colorado_withholding": {
+  "method": "flat",
+  "rate": "0.044",
+  "default_subtraction": {
+   "married_filing_jointly": "11000",
+   "single_or_married_filing_separately": "5500",
+   "head_of_household": "5500"
+  }
+ },
+ "colorado_famli": {
+  "total_rate_percent": "0.88",
+  "employee_rate_percent": "0.44",
+  "employer_rate_percent": "0.44",
+  "small_employer_max_employees": 9,
+  "wage_base": "184500"
+ },
+ "colorado_ui": {
+  "wage_base": "30600",
+  "wage_base_verified": true
+ }
+}

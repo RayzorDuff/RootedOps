@@ -391,7 +391,8 @@ class TestEmployeePaymentAccountingConsistency(TestCase):
             ],
         }
 
-    def test_matching_payment_je_reconciles_to_salary_slip(self):
+    @patch("rootedops_payroll.services.employee_payments.frappe.db.get_value", return_value="Payable")
+    def test_matching_payment_je_reconciles_to_salary_slip(self, _get_value):
         result = assess_employee_payment_journal_entry(self._je(), self.expected)
         self.assertTrue(result["consistent"])
         self.assertEqual(result["status"], PAYMENT_ACCOUNTING_MATCH)

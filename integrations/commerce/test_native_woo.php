@@ -13,6 +13,8 @@ if ( 'prepare' === $args[0] ) {
     }
     $old_product = wc_get_product_id_by_sku( 'NATIVE-WOO-SYN' );
     if ( $old_product ) wc_get_product( $old_product )->delete( true );
+    $old_coupon = wc_get_coupon_id_by_code( 'native-zero-fixture' );
+    if ( $old_coupon ) (new WC_Coupon( $old_coupon ))->delete( true );
     $fixture_webhooks = array();
 	foreach ( array( 'order.created', 'order.updated' ) as $topic ) {
 		$webhook = new WC_Webhook();
@@ -34,7 +36,8 @@ if ( 'create' === $args[0] ) {
 	$product->set_name( 'Synthetic webhook order product' );
 	$product->set_sku( 'NATIVE-WOO-SYN' );
 	$product->set_regular_price( '12.00' );
-	$product->set_virtual( true );
+	$zero = ($args[1] ?? '') === 'zero';
+	$product->set_virtual( ! $zero );
 	$product->save();
 
 	$order = new WC_Order();
@@ -46,6 +49,18 @@ if ( 'create' === $args[0] ) {
 	$order->set_billing_address_1( '1 Synthetic Street' );
 	$order->calculate_totals();
 	$order->save();
+	if ( $zero ) {
+		$coupon = new WC_Coupon();
+		$coupon->set_code( 'native-zero-fixture' );
+		$coupon->set_discount_type( 'percent' );
+		$coupon->set_amount( 100 );
+		$coupon->save();
+		$result = $order->apply_coupon( $coupon );
+		if ( is_wp_error( $result ) || $order->needs_payment() || ! $order->payment_complete()
+			|| ! $order->has_status( 'processing' ) ) {
+			throw new RuntimeException( 'Expected an active physical order with zero checkout balance' );
+		}
+	}
 	echo wp_json_encode( array( 'id' => $order->get_id(), 'product' => $product->get_id() ) );
 } elseif ( 'deliver' === $args[0] ) {
 	$deliveries = array();

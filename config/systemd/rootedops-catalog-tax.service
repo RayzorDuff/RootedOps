@@ -1,0 +1,33 @@
+[Unit]
+Description=Reconcile reviewed commerce product tax classifications
+After=network-online.target
+ConditionPathExists=/run/rootedops/catalog-tax-authorized
+ConditionPathExists=/run/rootedops/catalog-tax.json
+
+[Service]
+Type=oneshot
+User=dankmushrooms
+Group=dankmushrooms
+StateDirectory=rootedops-catalog-tax
+StateDirectoryMode=0700
+LoadCredential=catalog.json:/run/rootedops/catalog-tax.json
+WorkingDirectory=/home/dankmushrooms/RootedOps
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/scripts/commerce_catalog_reconcile.py %d/catalog.json
+TimeoutStartSec=240
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/scripts
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/backup
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

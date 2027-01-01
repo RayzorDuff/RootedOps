@@ -108,11 +108,52 @@ class VolumeArchiveTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('Unsafe archive member underneath Authentik media symlink', result.stderr)
 
+    def test_erpnext_v16_assets_symlink_allowed_only_exact_and_blocks_nested_payloads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for archive_name, member_name, destination, valid in (
+                ('erpnext_sites.tgz', './assets', '/home/frappe/frappe-bench/assets', True),
+                ('erpnext_sites.tgz', './assets', '/etc', False),
+                ('erpnext_sites.tgz', './other', '/home/frappe/frappe-bench/assets', False),
+                ('appsmith_stacks.tgz', './assets', '/home/frappe/frappe-bench/assets', False),
+            ):
+                path = Path(directory) / archive_name
+                with tarfile.open(path, 'w:gz') as archive:
+                    cfg = tarfile.TarInfo('common_site_config.json')
+                    cfg.size = 2
+                    archive.addfile(cfg, io.BytesIO(b'{}'))
+                    link = tarfile.TarInfo(member_name)
+                    link.type = tarfile.SYMTYPE
+                    link.linkname = destination
+                    archive.addfile(link)
+                result = subprocess.run(
+                    ['bash', '-c', 'source backup/volume-tools.sh; validate_managed_volume_archive "$1"',
+                     'test', str(path)], cwd=ROOT, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, valid,
+                                 f'{archive_name} {member_name} -> {destination}: {result.stderr}')
+
+            nested_path = Path(directory) / 'erpnext_sites.tgz'
+            with tarfile.open(nested_path, 'w:gz') as archive:
+                cfg = tarfile.TarInfo('common_site_config.json')
+                cfg.size = 2
+                archive.addfile(cfg, io.BytesIO(b'{}'))
+                link = tarfile.TarInfo('assets')
+                link.type = tarfile.SYMTYPE
+                link.linkname = '/home/frappe/frappe-bench/assets'
+                archive.addfile(link)
+                payload = tarfile.TarInfo('assets/escape.txt')
+                payload.size = 1
+                archive.addfile(payload, io.BytesIO(b'x'))
+            result = subprocess.run(
+                ['bash', '-c', 'source backup/volume-tools.sh; validate_managed_volume_archive "$1"',
+                 'test', str(nested_path)], cwd=ROOT, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Unsafe archive member underneath ERPNext v16 assets symlink', result.stderr)
+
 
     def test_authentik_optional_archives_may_be_empty_without_weakening_required_volumes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ('authentik_data.tgz', 'authentik_certs.tgz', 'appsmith_stacks.tgz'):
+            for name in ('authentik_data.tgz', 'authentik_certs.tgz', 'omnigent_data.tgz', 'appsmith_stacks.tgz'):
                 path = root / name
                 with tarfile.open(path, 'w:gz') as archive:
                     folder = tarfile.TarInfo('./')
@@ -120,7 +161,7 @@ class VolumeArchiveTests(unittest.TestCase):
                     archive.addfile(folder)
                 command = ['bash', '-c', 'source backup/volume-tools.sh; validate_managed_volume_archive "$1"', 'test', str(path)]
                 result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
-                if name.startswith('authentik_'):
+                if name.startswith(('authentik_', 'omnigent_')):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 else:
                     self.assertNotEqual(result.returncode, 0)
@@ -163,6 +204,28 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Partially installed'):
             bundle.make_inventory(partial, [])
         self.assertIn('mailflow-postgres', bundle.LIVE_DATABASES)
+
+    def test_omnigent_optional_inventory_and_database_dump_contract(self):
+        absent = bundle.make_inventory(containers(set(bundle.GROUPS) - {'omnigent'}), [])
+        self.assertEqual(absent['groups']['omnigent'], 'not-installed')
+        self.assertNotIn('db/omnigent-postgres.sql.gz', absent['required_payloads'])
+        self.assertFalse(any('omnigent' in r['archive'] for r in absent['volumes']))
+        present = bundle.make_inventory(containers(), [])
+        self.assertEqual(present['groups']['omnigent'], 'installed')
+        self.assertIn('db/omnigent-postgres.sql.gz', present['required_payloads'])
+        archives = {r['archive'] for r in present['volumes']}
+        self.assertIn('volumes/omnigent_data.tgz', archives)
+        self.assertFalse(any('omnigent_pgdata' in a for a in archives))
+        partial = [c for c in containers() if c['Name'] != '/omnigent']
+        with self.assertRaisesRegex(ValueError, 'Partially installed'):
+            bundle.make_inventory(partial, [])
+        for orphan in ('docker_omnigent_pgdata', 'docker_omnigent_data'):
+            with self.assertRaisesRegex(ValueError, 'Missing source containers'):
+                bundle.make_inventory(containers(set(bundle.GROUPS) - {'omnigent'}), [orphan])
+        self.assertIn('omnigent-postgres', bundle.LIVE_DATABASES)
+        self.assertNotIn('omnigent-postgres', {s for s, _ in bundle.PG})
+        self.assertEqual(bundle.snapshot_group('core', 'omnigent'), 'chat')
+        self.assertEqual(bundle.snapshot_group('core', 'omnigent-postgres'), 'chat')
 
     def test_rallly_null_ca_is_recorded_as_non_data_and_never_archived(self):
         inventory = bundle.make_inventory(containers(), [])
@@ -241,9 +304,43 @@ class InventoryTests(unittest.TestCase):
             recovery = full_restore.Recovery(output, backup)
             recovery.bundle = inventory
             recovery.preflight = Mock(); recovery.volume = Mock()
-            recovery.run(None)
+            with patch.object(full_restore, 'fence_commerce_workers') as fence:
+                recovery.run(None)
+            fence.assert_called_once_with(backup)
             self.assertEqual([call.args for call in recovery.volume.call_args_list],
                              [('core', 'erpnext-backend', bundle.ERP_ASSETS_TARGET, 'erpnext_assets_00.tgz')])
+
+    def test_historical_multi_volume_restore_replaces_fresh_shared_assets_mount(self):
+        # Fresh host_recovery.prepare() injects a shared erpnext_assets mount into core.yml.
+        # Restoring a historical multi-volume production snapshot must replace that mount cleanly.
+        config = {
+            'volumes': {'erpnext_sites': None, 'erpnext_assets': None},
+            'services': {
+                'erpnext-backend': {'volumes': ['erpnext_sites:/home/frappe/frappe-bench/sites',
+                                                'erpnext_assets:/home/frappe/frappe-bench/sites/assets']},
+                'erpnext-frontend': {'volumes': ['erpnext_sites:/home/frappe/frappe-bench/sites',
+                                                 'erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro']},
+            },
+        }
+        manifest = {
+            'volumes': [
+                {'kind': 'erp-assets', 'project': 'core', 'service': 'erpnext-backend',
+                 'destination': bundle.ERP_ASSETS_TARGET, 'volume': 'old-anon-0',
+                 'archive': 'volumes/erpnext_assets_00.tgz', 'consumers': ['erpnext-backend'], 'read_only_consumers': []},
+                {'kind': 'erp-assets', 'project': 'core', 'service': 'erpnext-frontend',
+                 'destination': bundle.ERP_ASSETS_TARGET, 'volume': 'old-anon-1',
+                 'archive': 'volumes/erpnext_assets_01.tgz', 'consumers': ['erpnext-frontend'], 'read_only_consumers': ['erpnext-frontend']},
+            ],
+        }
+        bundle.configure_asset_volumes(config, manifest)
+        self.assertIn('recovered_erp_assets_00:/home/frappe/frappe-bench/sites/assets',
+                      config['services']['erpnext-backend']['volumes'])
+        self.assertNotIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets',
+                         config['services']['erpnext-backend']['volumes'])
+        self.assertIn('recovered_erp_assets_01:/home/frappe/frappe-bench/sites/assets:ro',
+                      config['services']['erpnext-frontend']['volumes'])
+        self.assertNotIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro',
+                         config['services']['erpnext-frontend']['volumes'])
 
     def test_every_installed_service_image_and_persistent_volume_is_in_contract(self):
         source = containers()
@@ -755,7 +852,8 @@ class NightlyScriptTests(unittest.TestCase):
         for key in ('ERPNEXT_DB_ROOT_PASSWORD', 'ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD', 'DANK_WP_DB_ROOT_PASSWORD'):
             values[key] = 'fixture'
         for key in ('MAILFLOW_ENCRYPTION_KEY', 'MAILFLOW_SESSION_SECRET', 'MAILFLOW_DB_PASSWORD',
-                    'ROOTEDOPS_AUTHENTIK_DB_PASSWORD', 'ROOTEDOPS_AUTHENTIK_SECRET_KEY'):
+                    'ROOTEDOPS_AUTHENTIK_DB_PASSWORD', 'ROOTEDOPS_AUTHENTIK_SECRET_KEY',
+                    'OMNIGENT_DB_PASSWORD', 'OMNIGENT_OIDC_COOKIE_SECRET'):
             values[key] = 'fixture'
         (checkout / '.env').write_text(''.join(k + '=' + v + '\n' for k, v in values.items()))
         state = containers()

@@ -7,15 +7,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt
 
-from rootedops_payroll.services.payroll_engine import (
-    MEDICARE_RATE,
-    calculate_colorado_famli_premium,
-    colorado_ui_amount,
-    colorado_ui_company_profile,
-    ss_employer_amount,
-    ytd_gross_before_period,
-    ytd_ui_gross_before_period,
-)
+from rootedops_payroll.services import tax_context
 
 
 QUARTER_START_MONTH = {
@@ -92,26 +84,9 @@ def _get_docstatus_filter(status):
 
 
 def _get_rows(company, start_date, end_date, docstatus_filter):
-    slips = frappe.get_all(
-        "Salary Slip",
-        filters={
-            "company": company,
-            "posting_date": ["between", [start_date, end_date]],
-            "docstatus": ["in", docstatus_filter],
-        },
-        fields=[
-            "name",
-            "employee",
-            "employee_name",
-            "posting_date",
-            "start_date",
-            "end_date",
-            "gross_pay",
-            "total_deduction",
-            "net_pay",
-            "docstatus",
-        ],
-        order_by="posting_date asc, employee asc, name asc",
+    slips = tax_context.slips_paid_between(
+        company, start_date, end_date, docstatus_filter,
+        fields=("employee_name", "total_deduction", "net_pay", "docstatus"),
     )
 
     if not slips:
@@ -135,27 +110,17 @@ def _get_rows(company, start_date, end_date, docstatus_filter):
         if key:
             deduction_map[row.parent][key] = flt(row.amount)
 
-    ui_profile = colorado_ui_company_profile(company, end_date)
     data = []
     for slip in slips:
         component_values = deduction_map.get(slip.name, {})
-        ui_ytd_before = ytd_ui_gross_before_period(
-            slip.employee, slip.start_date, exclude_slip_name=slip.name
-        )
-        fica_ytd_before = ytd_gross_before_period(
-            slip.employee, slip.start_date, exclude_slip_name=slip.name
-        )
-        employer_social_security = ss_employer_amount(slip.gross_pay, fica_ytd_before)
-        employer_medicare = flt(slip.gross_pay * MEDICARE_RATE, 2)
-        ui_detail = colorado_ui_amount(
-            slip.gross_pay,
-            ui_ytd_before,
-            ui_profile["rate_percent"] if ui_profile["enabled"] else 0.0,
-            ui_profile["wage_base"],
-        )
-        colorado_famli = calculate_colorado_famli_premium(
-            company, slip.gross_pay, fica_ytd_before, slip.posting_date
-        )
+        # Amounts recorded when the slip was calculated. A slip without a record
+        # is recalculated with the settings used before records existed.
+        slip.company = company
+        employer = tax_context.slip_employer_amounts(slip, legacy_date=slip.posting_date, legacy_ui_date=end_date)
+        employer_social_security = employer["social_security"]
+        employer_medicare = employer["medicare"]
+        ui_detail = employer["colorado_ui"]
+        colorado_famli = employer["colorado_famli"]
         data.append(
             {
                 "salary_slip": slip.name,
@@ -171,6 +136,7 @@ def _get_rows(company, start_date, end_date, docstatus_filter):
                 "social_security_employee": flt(component_values.get("social_security_employee")),
                 "medicare_employee": flt(component_values.get("medicare_employee")),
                 "colorado_famli_employee": flt(component_values.get("colorado_famli_employee")),
+                "payment_date": slip.paid_on,
                 "social_security_employer": employer_social_security,
                 "medicare_employer": employer_medicare,
                 "colorado_ui_gross_wages": ui_detail["gross_wages"],
@@ -180,6 +146,7 @@ def _get_rows(company, start_date, end_date, docstatus_filter):
                 "colorado_famli_employer": colorado_famli["employer_expense"],
                 "colorado_famli_total_remittance": colorado_famli["total_remittance"],
                 "colorado_famli_taxable_wages": colorado_famli["taxable_wages"],
+                "futa_informational": flt(employer.get("futa_informational")),
                 "employer_tax_total": flt(
                     employer_social_security
                     + employer_medicare
@@ -211,6 +178,7 @@ def _build_total_row(rows):
         "colorado_famli_employer",
         "colorado_famli_total_remittance",
         "colorado_famli_taxable_wages",
+        "futa_informational",
         "employer_tax_total",
         "total_deduction",
         "net_pay",
@@ -303,6 +271,12 @@ def _get_columns():
             "width": 160,
         },
         {
+            "fieldname": "payment_date",
+            "label": _("Paid / Reported"),
+            "fieldtype": "Date",
+            "width": 115,
+        },
+        {
             "fieldname": "posting_date",
             "label": _("Posting Date"),
             "fieldtype": "Date",
@@ -391,6 +365,12 @@ def _get_columns():
             "label": _("CO UI Taxable Wages"),
             "fieldtype": "Currency",
             "width": 145,
+        },
+        {
+            "fieldname": "futa_informational",
+            "label": _("FUTA (not accrued)"),
+            "fieldtype": "Currency",
+            "width": 135,
         },
         {
             "fieldname": "colorado_ui_employer",

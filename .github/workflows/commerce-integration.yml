@@ -1,11 +1,19 @@
 name: Commerce integration contracts
 on:
   pull_request:
-    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', '.github/workflows/commerce-integration.yml']
+  push:
+    branches: [main, 'release/**']
+  schedule:
+    - cron: '57 7 * * 1'  # weekly full run
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  impact:
+    uses: ./.github/workflows/change-impact.yml
   inbox:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -35,22 +43,40 @@ jobs:
       PGPASSWORD: synthetic-only
       PGDATABASE: commerce_test
       COMMERCE_STAGING_ONLY: '1'
+      MUSHROOMPROCESS_REVISION: 178a56ae8ca1d86c43299d9003f5a21966884790
       COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: RayzorDuff/MushroomProcess
-          ref: b9e639de7ed7719eeb9097103fa605dba267d2d0
+          ref: ${{ env.MUSHROOMPROCESS_REVISION }}
           path: .ci/mushroomprocess
+      - name: Verify the MushroomProcess dependency checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_revision=$(git -C .ci/mushroomprocess rev-parse HEAD)
+          printf 'MushroomProcess revision %s\n' "$actual_revision"
+          [[ "$MUSHROOMPROCESS_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$actual_revision" = "$MUSHROOMPROCESS_REVISION"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install 'psycopg[binary]==3.3.6'
       - run: |
           set -euo pipefail
-          for file in .ci/mushroomprocess/schema/pgsql/0*.sql; do psql -v ON_ERROR_STOP=1 -f "$file"; done
+          while IFS= read -r rel; do
+            psql -X -q -v ON_ERROR_STOP=1 -f ".ci/mushroomprocess/$rel"
+          done < <(python3 .ci/mushroomprocess/scripts/migration_manifest.py plan rebuild)
+          for check in 107_harvest_multiple_lots 108_application_settings 109_cash_orders 110_lifecycle_state_reconciliation 111_cash_deferral_shipping_methods 114_cash_collection 115_product_families 116_lc_package_to_order 117_mapping_stabilization; do
+            test "$(psql -X -At -v ON_ERROR_STOP=1 -f ".ci/mushroomprocess/schema/pgsql/operations/upgrade_checks/${check}.sql")" = "applied"
+          done
           psql -X -v ON_ERROR_STOP=1 -c 'SELECT public.mp_commerce_prepare_cash_packing()'
+      - name: Verify dispatch acknowledgments against PostgreSQL
+        run: python -m unittest discover -s tests -p test_commerce_dispatch_postgres.py -v
+      - name: Verify checkout admission and reservation against PostgreSQL
+        run: python -m unittest discover -s tests -p test_commerce_checkout_admission_postgres.py -v
       - name: Start native staging ERP for the Woo webhook test
         run: |
           set -euo pipefail
@@ -71,9 +97,107 @@ jobs:
           docker logs commerce-erp-http
           exit 1
       - run: COMMERCE_NATIVE_ERP_HTTP=1 bash scripts/commerce_woo_webhook_ci.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: storefront-product-family-screenshots
+          path: .ci/screenshots
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - if: failure()
+        run: docker logs commerce-erp-http
+  # Publish & Activate clicked in the real Appsmith application, against this disposable store and ERPNext.
+  # Two independent runners, so that one green run is not the only evidence.
+  appsmith-publish:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: commerce_test
+          POSTGRES_USER: commerce_test
+          POSTGRES_PASSWORD: synthetic-only
+        ports: ['5432:5432']
+        options: --health-cmd="pg_isready -U commerce_test" --health-interval=5s --health-retries=12
+      wordpress-db:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-ci-only
+          MARIADB_ROOT_HOST: "%"
+          MARIADB_DATABASE: woo_fixture
+          MARIADB_USER: woo_fixture
+          MARIADB_PASSWORD: synthetic-ci-only
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=20
+      redis:
+        image: redis:7.2-alpine
+        ports: ['6379:6379']
+    env:
+      PGHOST: localhost
+      PGUSER: commerce_test
+      PGPASSWORD: synthetic-only
+      PGDATABASE: commerce_test
+      COMMERCE_STAGING_ONLY: '1'
+      MUSHROOMPROCESS_REVISION: 178a56ae8ca1d86c43299d9003f5a21966884790
+      COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: RayzorDuff/MushroomProcess
+          ref: ${{ env.MUSHROOMPROCESS_REVISION }}
+          path: .ci/mushroomprocess
+      - name: Verify the MushroomProcess dependency checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_revision=$(git -C .ci/mushroomprocess rev-parse HEAD)
+          printf 'MushroomProcess revision %s\n' "$actual_revision"
+          [[ "$MUSHROOMPROCESS_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$actual_revision" = "$MUSHROOMPROCESS_REVISION"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'psycopg[binary]==3.3.6'
+      - name: Start native staging ERP for the Woo webhook test
+        run: |
+          set -euo pipefail
+          docker run -d --network host --name commerce-erp-http --entrypoint bash \
+            -e COMMERCE_NATIVE_CI=1 -e COMMERCE_HTTP_FIXTURE=1 \
+            -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
+            -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \
+            frappe/erpnext:v16.13.0 /opt/commerce_frappe_ci.sh
+          for attempt in {1..150}; do
+            if curl -fsS -H 'Host: erp-test.danks.store' http://127.0.0.1:8099/api/method/ping >/dev/null; then
+              exit 0
+            fi
+            if [[ "$(docker inspect -f '{{.State.Running}}' commerce-erp-http)" != true ]]; then
+              break
+            fi
+            sleep 2
+          done
+          docker logs commerce-erp-http
+          exit 1
+      - run: COMMERCE_NATIVE_ERP_HTTP=1 COMMERCE_APPSMITH_PUBLISH=1 bash scripts/commerce_woo_webhook_ci.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appsmith-publish-${{ matrix.attempt }}
+          path: .ci/appsmith-publish
+          include-hidden-files: true
+          if-no-files-found: ignore
       - if: failure()
         run: docker logs commerce-erp-http
   frappe:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -90,12 +214,87 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Native Frappe/ERPNext v16 disposable site
+        shell: bash
         run: |
+          set -o pipefail
           docker run --rm --network host --entrypoint bash -e COMMERCE_NATIVE_CI=1 \
             -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
             -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \
+            -v "$PWD/scripts/erpnext_identity_frappe.py:/opt/identity/erpnext_identity_frappe.py:ro" \
+            -v "$PWD/config/erpnext-integration-identities:/opt/identity/profiles:ro" \
+            -v "$PWD/scripts/commerce_history_accounting_erp.py:/opt/history/commerce_history_accounting_erp.py:ro" \
+            -v "$PWD/scripts/commerce_history_readback_erp.py:/opt/history/commerce_history_readback_erp.py:ro" \
             frappe/erpnext:v16.13.0 /opt/commerce_frappe_ci.sh
+  # An order staged earlier is posted over HTTP with the applications that production has installed: the versions that were
+  # recorded there, and the ones that a clean installation pins (scripts/host_recovery.py).
+  cash-posting:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: recorded, image: 'v16.13.0', hrms: be4178aa04054ceece66d2c9ea157552962bd663, ess: e13041752c1a218d6954ce9d7a2145031e762fa6}
+          - {name: pinned, image: 'version-16@sha256:84fe6a72aad9f0c43dd3244c6e8c49365cee34c8f193b5d42ab2121a757b0a00', hrms: e1cfb4c16c6370ef857a32c7898effe4c5387c2d, ess: 8c96161273541dce6a420489c32f402992f6634f}
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-ci-only
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=20
+      redis:
+        image: redis:7.2-alpine
+        ports: ['6379:6379']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Post a staged cash order (${{ matrix.name }} versions)
+        run: |
+          docker run --rm --network host --entrypoint bash -e COMMERCE_NATIVE_CI=1 -e COMMERCE_POSTING_HTTP=1 \
+            -e HRMS_COMMIT=${{ matrix.hrms }} -e ESS_COMMIT=${{ matrix.ess }} \
+            -v "$PWD/docker/fetch-frappe-app.sh:/opt/fetch-frappe-app.sh:ro" \
+            -v "$PWD/erpnext/apps/rootedops_payroll:/opt/rootedops_payroll:ro" \
+            -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
+            -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \
+            -v "$PWD/scripts/erpnext_identity_frappe.py:/opt/identity/erpnext_identity_frappe.py:ro" \
+            -v "$PWD/config/erpnext-integration-identities:/opt/identity/profiles:ro" \
+            frappe/erpnext:${{ matrix.image }} /opt/commerce_frappe_ci.sh
+  # Production images follow ERPNext version 16. Newer releases add permission checks to the documents the worker posts.
+  frappe-current:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-ci-only
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=20
+      redis:
+        image: redis:7.2-alpine
+        ports: ['6379:6379']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Post orders as the order worker on a recent ERPNext release
+        shell: bash
+        run: |
+          set -o pipefail
+          docker run --rm --network host --entrypoint bash -e COMMERCE_NATIVE_CI=1 \
+            -e COMMERCE_TEST_MODULE=rootedops_commerce.tests.test_routine_order \
+            -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
+            -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \
+            -v "$PWD/scripts/erpnext_identity_frappe.py:/opt/identity/erpnext_identity_frappe.py:ro" \
+            -v "$PWD/config/erpnext-integration-identities:/opt/identity/profiles:ro" \
+            frappe/erpnext:v16.64.1 /opt/commerce_frappe_ci.sh
   appsmith-harness-contracts:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
     name: SignatureGate offline harness contracts (not browser E2E)
     runs-on: ubuntu-latest
     services:
@@ -123,3 +322,21 @@ jobs:
       - run: npm run --prefix e2e test:guards
       - run: node e2e/database.test.mjs
       - run: npm run --prefix e2e test:list
+  result:
+    # One stable name. It passes only when the selection succeeded and every job did what the selection asked:
+    # succeeded when the suite is affected, was skipped when it is not.
+    name: Commerce Integration Acceptance
+    needs: [impact, inbox, appsmith-publish, frappe, cash-posting, frappe-current, appsmith-harness-contracts]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          test '${{ needs.impact.result }}' = success
+          case '${{ needs.impact.outputs.commerce }}' in
+            true) want=success ;;
+            false) want=skipped ;;
+            *) echo '::error::no selection'; exit 1 ;;
+          esac
+          for result in '${{ needs.inbox.result }}' '${{ needs.appsmith-publish.result }}' '${{ needs.frappe.result }}' '${{ needs.cash-posting.result }}' '${{ needs.frappe-current.result }}' '${{ needs.appsmith-harness-contracts.result }}'; do
+            test "$result" = "$want" || { echo "::error::a job ended $result, expected $want"; exit 1; }
+          done

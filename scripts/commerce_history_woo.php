@@ -13,7 +13,7 @@ if ($input['action'] === 'snapshot') {
     echo wp_json_encode(array('users' => $users, 'products' => $products));
     return;
 }
-if ($input['action'] !== 'apply' || !function_exists('rootedops_ecwid_historical_order')) {
+if (!in_array($input['action'], array('apply', 'status'), true) || !function_exists('rootedops_ecwid_historical_order')) {
     throw new RuntimeException('Install history guards before applying');
 }
 wp_set_current_user(1);
@@ -34,6 +34,45 @@ if ((int)$wpdb->get_var("SELECT GET_LOCK('rootedops_ecwid_history_import', 10)")
     throw new RuntimeException('Another history import is running');
 }
 $result = array();
+if ($input['action'] === 'status') {
+    // A correction states what already happened. It must not refund, restock, pay or date anything.
+    remove_action('woocommerce_order_status_refunded', 'wc_order_fully_refunded');
+    try {
+        foreach ($input['corrections'] as $row) {
+            $order = wc_get_order($row['woo_id']);
+            if (!$order || $order->get_meta('_rootedops_ecwid_history_key', true) !== $row['source_key']
+                || $order->get_created_via() !== 'rootedops-ecwid-history'
+                || wc_format_decimal($order->get_total(), 2) !== wc_format_decimal($row['total'], 2)
+                || !in_array($order->get_status(), array($row['from'], $row['to']), true)) {
+                throw new RuntimeException('Historical order changed since the review');
+            }
+            $before = array('status' => $order->get_status(),
+                'payment' => $order->get_meta('_rootedops_ecwid_payment_status', true),
+                'fulfillment' => $order->get_meta('_rootedops_ecwid_fulfillment_status', true));
+            $dates = array($order->get_date_paid(), $order->get_date_completed());
+            $refunds = count($order->get_refunds());
+            $log = (array) $order->get_meta('_rootedops_ecwid_history_correction', true);
+            $log[] = $before + array('at' => gmdate('c'), 'reference' => $row['reference']);
+            $order->update_meta_data('_rootedops_ecwid_history_correction', array_values(array_filter($log)));
+            $order->update_meta_data('_rootedops_ecwid_payment_status', $row['payment']);
+            $order->update_meta_data('_rootedops_ecwid_fulfillment_status', $row['fulfillment']);
+            $order->set_status($row['to'], 'Status corrected from the verified Ecwid record.');
+            $order->save();
+            $order->set_date_paid($dates[0]);
+            $order->set_date_completed($dates[1]);
+            $order->save();
+            $saved = wc_get_order($row['woo_id']);
+            if ($saved->get_status() !== $row['to'] || count($saved->get_refunds()) !== $refunds) {
+                throw new RuntimeException('Woo history status readback mismatch');
+            }
+            $result[] = array('woo_id' => $saved->get_id(), 'result' => $before['status'] === $row['to'] ? 'recorded' : 'corrected');
+        }
+        echo wp_json_encode($result);
+    } finally {
+        $wpdb->get_var("SELECT RELEASE_LOCK('rootedops_ecwid_history_import')");
+    }
+    return;
+}
 try {
     $existing = array();
     $page = 1;
@@ -92,6 +131,7 @@ try {
                 $item->set_subtotal($line['gross']);
                 $item->set_total($line['net']);
                 $item->set_taxes(array('subtotal' => array(0 => $line['tax']), 'total' => array(0 => $line['tax'])));
+                if (isset($line['variation'])) $item->add_meta_data('_ecwid_variation', $line['variation'], true);
                 $item->add_meta_data('_ecwid_line_id', $line['id'], true);
                 $item->add_meta_data('_ecwid_sku', $line['sku'], true);
                 $item->add_meta_data('_ecwid_original_line_tax', $line['original_tax'], true);
@@ -125,6 +165,9 @@ try {
             $order->update_meta_data('_rootedops_ecwid_reported_refund', $plan['reported_refund']);
             $order->update_meta_data('_rootedops_ecwid_order_id', $plan['id']);
             $order->update_meta_data('_rootedops_ecwid_tax_allocation', 'Order tax preserved; line allocation derived, not recalculated');
+            foreach (array('number','payment_reference','refund_reference') as $field) {
+                if (isset($plan[$field])) $order->update_meta_data('_rootedops_ecwid_' . $field, $plan[$field]);
+            }
             $order->save();
             $order->get_data_store()->set_stock_reduced($order->get_id(), true);
             $saved = wc_get_order($order->get_id());

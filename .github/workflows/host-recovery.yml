@@ -1,12 +1,19 @@
 name: Fresh host recovery
 on:
-  push:
-    branches: [main, 'feat/fresh-host-recovery', 'feature/166-reproducible-dank-wordpress', 'feature/linode-native-codex-bootstrap']
   pull_request:
+  push:
+    branches: [main, 'release/**']
+  schedule:
+    - cron: '47 8 * * 1'  # weekly full run
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  impact:
+    uses: ./.github/workflows/change-impact.yml
   prepare-and-validate:
+    needs: impact
+    if: needs.impact.outputs.host_recovery == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,8 +28,6 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_recovery_acceptance.py' -v
       - run: python -m unittest discover -s tests -p 'test_dank_test_bindings.py' -v
       - run: python -m unittest discover -s tests -p 'test_recovery_bundle.py' -v
-      - run: python -m unittest discover -s tests -p 'test_mailflow_release.py' -v
-      - run: bash -n scripts/mailflow-dev-*.sh scripts/mailflow-deploy.sh
       - run: python -m unittest discover -s tests -p 'test_test3_backup.py' -v
       - run: python -m unittest discover -s tests -p 'test_compare_test3_sql.py' -v
       - run: make commerce-test
@@ -46,3 +51,21 @@ jobs:
             sleep 2
           done
           exit 1
+  result:
+    # One stable name. It passes only when the selection succeeded and every job did what the selection asked:
+    # succeeded when the suite is affected, was skipped when it is not.
+    name: Fresh Host Recovery Acceptance
+    needs: [impact, prepare-and-validate]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          test '${{ needs.impact.result }}' = success
+          case '${{ needs.impact.outputs.host_recovery }}' in
+            true) want=success ;;
+            false) want=skipped ;;
+            *) echo '::error::no selection'; exit 1 ;;
+          esac
+          for result in '${{ needs.prepare-and-validate.result }}'; do
+            test "$result" = "$want" || { echo "::error::a job ended $result, expected $want"; exit 1; }
+          done

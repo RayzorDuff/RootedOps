@@ -15,6 +15,10 @@ RootedOps is a shared host/runtime and integration boundary. It combines indepen
 
 Commerce channel identity and payment processor identity are separate. A channel projection is not the authority for inventory or accounting. An accepted contribution/deposit or physical shipment does not become unconfirmed merely because downstream accounting synchronization fails.
 
+## Subsystems
+
+[AgentWorks](engineering/specifications/agentworks.md) deploys, orchestrates, secures and manages AI workers. It uses RootedOps' shared host, identity, backup and release services, and runs the upstream Omnigent software at a pinned version.
+
 ## Runtime organization
 
 The core Compose project contains application services and their PostgreSQL/MariaDB/MongoDB/Redis dependencies. WordPress sites and scheduling are separate projects. Authentik and MailFlow are optional profiles with their own networks/databases; Minecraft is a sidecar, not a business dependency.

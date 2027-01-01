@@ -1,0 +1,38 @@
+[Unit]
+Description=RootedOps Colorado tax administration metadata refresh (one n8n connection)
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+User=dankmushrooms
+Group=dankmushrooms
+# The projected role environment and the volatile authorization marker written
+# by deploy_commerce_release_b.py enable-catalog --component tax-metadata.
+# Without both the run does not start; the endpoint also verifies the marker digest.
+LoadCredential=tax-metadata.env:/run/rootedops/commerce-tax-metadata.env
+LoadCredential=authorized:/run/rootedops/tax-metadata-authorized
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+StateDirectory=rootedops-tax-metadata
+StateDirectoryMode=0750
+WorkingDirectory=/home/dankmushrooms/RootedOps
+Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/scripts/commerce_tax_metadata_endpoint.py
+RuntimeMaxSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/scripts
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0027

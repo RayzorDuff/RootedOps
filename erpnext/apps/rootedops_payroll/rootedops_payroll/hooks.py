@@ -45,6 +45,8 @@ app_license = "gpl-3.0"
 # include js in doctype views
 # doctype_js = {"doctype" : "public/js/doctype.js"}
 doctype_js = {
+    "Company": "public/js/employer_tax_setup.js",
+    "RootedOps Employer Tax Setting": "public/js/employer_tax_setup.js",
     "Payroll Entry": "public/js/payroll_entry.js",
     "Plaid Settings": "public/js/plaid_separate_item.js",
 }
@@ -159,13 +161,29 @@ extend_doctype_class = {
 # }
 
 doc_events = {
+    "Company": {
+        "validate": (
+            "rootedops_payroll.services.employer_registration."
+            "protect_historical_tax_fields"
+        ),
+    },
     "Bank": {
         "validate": (
             "rootedops_payroll.services.plaid_erpnext_compat."
             "bind_stock_linked_bank_profile"
         ),
     },
+    "Plaid Settings": {
+        "on_update": (
+            "rootedops_payroll.services.plaid_erpnext_compat."
+            "ensure_protected_plaid_scheduler"
+        ),
+    },
     "Journal Entry": {
+        "before_submit": (
+            "rootedops_payroll.services.tax_context."
+            "block_payment_in_another_tax_year"
+        ),
         "on_cancel": (
             "rootedops_payroll.services.tax_compliance."
             "release_tax_payment_key_on_cancel"
@@ -176,23 +194,14 @@ doc_events = {
 # Scheduled Tasks
 # ---------------
 
-# scheduler_events = {
-# 	"all": [
-# 		"rootedops_payroll.tasks.all"
-# 	],
-# 	"daily": [
-# 		"rootedops_payroll.tasks.daily"
-# 	],
-# 	"hourly": [
-# 		"rootedops_payroll.tasks.hourly"
-# 	],
-# 	"weekly": [
-# 		"rootedops_payroll.tasks.weekly"
-# 	],
-# 	"monthly": [
-# 		"rootedops_payroll.tasks.monthly"
-# 	],
-# }
+scheduler_events = {
+    "hourly_maintenance": [
+        "rootedops_payroll.services.plaid_sync.automatic_synchronization",
+    ],
+    "cron": {
+        "*/10 * * * *": ["rootedops_payroll.services.notifications.sweep_notifications"],
+    },
+}
 
 # Testing
 # -------
@@ -207,6 +216,10 @@ override_whitelisted_methods = {
         "erpnext.erpnext_integrations.doctype.plaid_settings."
         "plaid_settings.enqueue_synchronization"
     ): "rootedops_payroll.api.plaid_sync.enqueue_synchronization",
+    (
+        "erpnext.erpnext_integrations.doctype.plaid_settings."
+        "plaid_settings.sync_transactions"
+    ): "rootedops_payroll.api.plaid_sync.sync_transactions",
 }
 #
 # each overriding function accepts a `data` argument;
@@ -232,7 +245,9 @@ override_whitelisted_methods = {
 
 # Job Events
 # ----------
-# before_job = ["rootedops_payroll.utils.before_job"]
+before_job = [
+    "rootedops_payroll.services.plaid_erpnext_compat.block_unprotected_native_plaid_job",
+]
 # after_job = ["rootedops_payroll.utils.after_job"]
 
 # User Data Protection
@@ -279,4 +294,5 @@ override_whitelisted_methods = {
 # ignore_translatable_strings_from = []
 
 
+after_install = "rootedops_payroll.install.after_migrate"
 after_migrate = "rootedops_payroll.install.after_migrate"

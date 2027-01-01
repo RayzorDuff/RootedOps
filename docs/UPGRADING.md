@@ -24,4 +24,4 @@ Before rollback, account for writes made after the backup and any incompatible m
 
 Grouped backup mode can fall back to global capture without restoring application databases. Reconcile private configuration and scheduler overrides, preserving fencing where approved and all drift/verification checks.
 
-For releases, use [release maintenance](DEVELOPMENT.md#release-maintenance). The source version remains 1.6.0 through this documentation reconciliation. A later coordinated documentation milestone is planned separately; no new tag is implied by these edits.
+For releases, use [release maintenance](DEVELOPMENT.md#release-maintenance). Component versions need not match: each release names the revisions it was accepted with. Preparing a version in source creates no tag and deploys nothing.

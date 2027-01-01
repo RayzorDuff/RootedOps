@@ -51,7 +51,7 @@ def _location(location):
     return {k: location[k] for k in ("street1", "city", "state", "postal_code", "country")}
 
 
-def build_request(order, classifications, source_sha):
+def build_request(order, classifications, source_sha, *, shipping_item=None):
     """Return source-bound, immutable tax request; never infer product taxability."""
     if source_sha != "0b4eec40a1cfd1d62551e2ac951a42dac21984f34ffb2d03f9aea697d1d713a8":
         raise ValueError("Tax classification source snapshot changed")
@@ -75,15 +75,21 @@ def build_request(order, classifications, source_sha):
     if not isinstance(lines, list) or not lines:
         raise ValueError("Nonempty order lines required")
     request_lines = []
+    seen_freight = False
     for i, line in enumerate(lines):
         if not isinstance(line, dict):
             raise ValueError("Invalid order line")
         code = _required_string(line.get("item_code"), "item_code")
         tax_class = classifications.get(code)
-        if tax_class not in _CLASSES:
+        freight = code == shipping_item
+        if tax_class not in ({"shipping"} if freight else _CLASSES):
             raise ValueError("Missing owner-reviewed tax classification: " + code)
         qty = _decimal(line.get("quantity"), "quantity")
         unit = _decimal(line.get("unit_price"), "unit_price")
+        if freight:
+            if seen_freight or channel not in ("shipping", "delivery") or qty != 1:
+                raise ValueError("A single mapped freight line requires shipping or delivery")
+            seen_freight = True
         if qty <= 0:
             raise ValueError("Positive quantity required")
         if unit != unit.quantize(Decimal("0.01")):

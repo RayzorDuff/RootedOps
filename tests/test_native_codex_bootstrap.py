@@ -172,7 +172,7 @@ native_codex_apt_install tmux
         self.assertIn('tmux',result.stdout)
 
     def test_default_bootstrap_branch_never_sources_or_installs_optional_tools(self):
-        text=(ROOT/'linode_bootstrap.sh').read_text();start=text.index('if [[ ${2:-} == --with-codex ]]; then\n  source')
+        text=(ROOT/'linode_bootstrap.sh').read_text();start=text.index('if (( WITH_CODEX )); then\n  source')
         block=text[start:text.index('# Use Ubuntu',start)]
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);(root/'scripts').mkdir()
@@ -180,10 +180,8 @@ native_codex_apt_install tmux
 native_codex_apt_install() { echo OPTIONAL; }
 native_codex_install_user() { echo OPTIONAL; }
 ''')
-            for option,expected in (('',False),('--with-codex',True)):
-                script='set -- /fixture '+option+'\nREPO_ROOT="$1"\nSUDO_UID=1000\napt-get() { echo BASE; }\n'+block
-                # REPO_ROOT is separate from the deployment's first argument.
-                script=script.replace('REPO_ROOT="$1"','REPO_ROOT='+str(root))
+            for flag,expected in ((0,False),(1,True)):
+                script='WITH_CODEX='+str(flag)+'\nREPO_ROOT='+str(root)+'\nSUDO_UID=1000\napt-get() { echo BASE; }\n'+block
                 result=subprocess.run(['bash','-c',script],capture_output=True,text=True)
                 self.assertEqual(result.returncode,0,result.stderr)
                 self.assertEqual('OPTIONAL' in result.stdout,expected)

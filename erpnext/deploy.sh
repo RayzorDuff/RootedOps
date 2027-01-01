@@ -1,27 +1,35 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Deploy the version-controlled RootedOps ERPNext custom app into the shared
-# erpnext_apps Docker volume, then migrate, clear cache, restart the Python
-# processes, and verify that the runtime source matches the repository.
+# Deploy the RootedOps ERPNext apps from the persistent image built from the
+# committed source. The image is the only source of app code: the shared
+# erpnext_apps volume is mirrored from it, then services are recreated on it,
+# migrated and verified by hash. Nothing is copied from a checkout into a
+# volume or a running container, so recreation cannot revert a deployment.
 #
-# Run on the ERPNext host from anywhere inside the RootedOps repository:
-#   ./erpnext/deploy.sh
+# Build and promote the image first:
+#   scripts/erpnext_image_candidate.sh, scripts/erpnext_promote_persistent_image.sh
 #
-# Optional site / app selection:
-#   ./erpnext/deploy.sh erp.danks.store commerce
-#   ./erpnext/deploy.sh erp.danks.store all
+# Deploy an exact reviewed commit without pulling:
+#   ./erpnext/deploy.sh erp.danks.store commerce --revision <40-hex-sha>
+# Without --revision the checkout must be main and is fast-forwarded first.
 
 usage() {
   cat <<'USAGE'
-Usage: erpnext/deploy.sh [site] [payroll|commerce|all]
+Usage: erpnext/deploy.sh [site] [payroll|commerce|all] [--revision SHA]
        erpnext/deploy.sh [payroll|commerce|all]
        erpnext/deploy.sh [--site SITE] [--app payroll|commerce|all]
+       erpnext/deploy.sh prepare|plan|apply|status|rollback ...   (complete upgrade; see --help of each)
        erpnext/deploy.sh --help
 Aliases: rootedops_payroll, rootedops_commerce
 Defaults: site=erp.danks.store, app=payroll
 USAGE
 }
+# Full upgrade with backup, holds, acceptance, recovery and rollback: scripts/erpnext_lifecycle.py
+case "${1:-}" in
+  prepare|plan|apply|status|rollback)
+    exec python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/erpnext_lifecycle.py" "$@" ;;
+esac
 normalize_app() {
   case "$1" in
     payroll|rootedops_payroll) echo payroll ;;
@@ -35,9 +43,13 @@ SITE=erp.danks.store
 SELECTION=payroll
 site_set=false
 app_set=false
+REVISION=""
 while (($#)); do
   case "$1" in
     -h|--help) usage; exit 0 ;;
+    --revision)
+      (($# >= 2)) && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || { usage >&2; exit 2; }
+      REVISION="$2"; shift 2 ;;
     --site)
       (($# >= 2)) && [[ -n "$2" ]] || { usage >&2; exit 2; }
       "$site_set" && { echo "ERROR: site specified twice." >&2; exit 2; }
@@ -77,18 +89,22 @@ trap 'echo "ERROR: deployment failed at line $LINENO." >&2' ERR
 
 [[ -f .env ]] || die "Missing .env in $REPO_ROOT."
 [[ -f docker/docker-compose.yml ]] || die "Missing docker/docker-compose.yml."
-[[ "$(git branch --show-current)" == "main" ]] || die "Deployment must run from the main branch."
 
 log "Repository"
 echo "Repository: $REPO_ROOT"
 echo "Before:    $(git rev-parse --short HEAD)"
 
-log "Update repository"
-git pull --ff-only origin main
-
+if [[ -n "$REVISION" ]]; then
+  [[ "$(git rev-parse HEAD)" == "$REVISION" ]] ||
+    die "Checkout is not at the reviewed revision $REVISION."
+else
+  [[ "$(git branch --show-current)" == "main" ]] || die "Deployment must run from the main branch."
+  log "Update repository"
+  git pull --ff-only origin main
+  [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] ||
+    die "Local main is not identical to origin/main."
+fi
 LOCAL_HEAD="$(git rev-parse HEAD)"
-REMOTE_HEAD="$(git rev-parse origin/main)"
-[[ "$LOCAL_HEAD" == "$REMOTE_HEAD" ]] || die "Local main is not identical to origin/main."
 
 # Resolve 'all' only after pulling main so new committed RootedOps apps are
 # included automatically. Never deploy arbitrary untracked local directories.
@@ -128,13 +144,18 @@ sudo docker inspect "$BACKEND" --format '{{if .State.Running}}running{{else}}not
 
 commerce_selected=false
 for app in "${APPS[@]}"; do
-  if [[ "$app" == rootedops_commerce ]]; then
-    commerce_selected=true
-    log "Verify commerce imports across ERPNext processes"
-    bash scripts/erpnext-repair-commerce-imports.sh --no-restart
-    break
-  fi
+  if [[ "$app" == rootedops_commerce ]]; then commerce_selected=true; fi
 done
+
+IMAGE_TAG="$(awk -F= '/^ERPNEXT_IMAGE_TAG=/{print $2; exit}' .env | tr -d '[:space:]"'"'")"
+IMAGE="rootedops-erpnext:${IMAGE_TAG:-version-16}"
+APP_ARGS=()
+for app in "${APPS[@]}"; do APP_ARGS+=(--app "$app"); done
+PARITY=(python3 -B scripts/erpnext_image_parity.py)
+
+log "Check the persistent image matches the committed source"
+"${PARITY[@]}" report --image "$IMAGE" --revision "$LOCAL_HEAD" --image-only "${APP_ARGS[@]}" ||
+  die "$IMAGE does not contain this revision's app code. Build and promote a candidate first; nothing was changed."
 
 log "Check selected installed apps and package availability"
 for APP_NAME in "${APPS[@]}"; do
@@ -144,46 +165,21 @@ for APP_NAME in "${APPS[@]}"; do
     die "Cannot list installed apps on site $SITE."
   printf '%s\n' "$installed_apps" | grep -Eq "^$APP_NAME([[:space:]]|$)" ||
     die "$APP_NAME is not installed on $SITE; this script updates only installed apps."
-  # The app volume may have been updated after the image was built. Verify
-  # the actual running bench environment, which will execute the migration.
-  "${COMPOSE[@]}" exec -T "$BACKEND" \
-    /home/frappe/frappe-bench/env/bin/python -c \
-    'import importlib, sys; importlib.import_module(sys.argv[1])' "$APP_NAME" ||
-    die "$APP_NAME is not importable in the running ERPNext bench environment."
-
-  # Image drift is important for disaster recovery, but does not prevent
-  # source-only deployments into the existing shared apps volume.
-  IMAGE="$(sudo docker inspect "$BACKEND" --format '{{.Config.Image}}')"
-  if ! sudo docker run --rm \
-    --entrypoint /home/frappe/frappe-bench/env/bin/python "$IMAGE" \
-    -c 'import importlib, sys; importlib.import_module(sys.argv[1])' "$APP_NAME" >/dev/null 2>&1; then
-    echo "WARNING: $APP_NAME is absent from the persistent ERPNext image ($IMAGE)." >&2
-    echo "         Live source deployment can proceed, but rebuild the ERPNext" >&2
-    echo "         custom image before recreating services or disaster recovery." >&2
-  fi
 done
 
-log "Deploy selected RootedOps app sources"
-for APP_NAME in "${APPS[@]}"; do
-  APP_SOURCE="$REPO_ROOT/erpnext/apps/$APP_NAME"
-  APP_TARGET="/home/frappe/frappe-bench/apps/$APP_NAME"
-  # Copy only committed files; do not include local caches or untracked files.
-  git archive --format=tar HEAD "erpnext/apps/$APP_NAME" |
-    sudo docker exec -i -u 0 "$BACKEND" tar -xf - -C "$APP_TARGET" --strip-components=3
-  sudo docker exec -u 0 "$BACKEND" chown -R frappe:frappe "$APP_TARGET"
-  while IFS= read -r -d '' rel; do
-    host_hash="$(sha256sum "$REPO_ROOT/$rel" | awk '{print $1}')"
-    container_rel="${rel#erpnext/apps/$APP_NAME/}"
-    container_hash="$(sudo docker exec "$BACKEND" sha256sum "$APP_TARGET/$container_rel" | awk '{print $1}')"
-    [[ "$host_hash" == "$container_hash" ]] ||
-      die "Source mismatch after copy: $rel"
-  done < <(git ls-files -z "erpnext/apps/$APP_NAME")
-  echo "All tracked $APP_NAME files match the container."
-done
+SERVICES=("$BACKEND" erpnext-queue-short erpnext-queue-long erpnext-scheduler erpnext-websocket erpnext-frontend)
+log "Mirror app sources from the persistent image into the apps volume"
+"${PARITY[@]}" sync --image "$IMAGE" "${APP_ARGS[@]}"
+
+log "Recreate services that do not run the persistent image"
+"${COMPOSE[@]}" up -d --no-deps --no-build "${SERVICES[@]}"
 
 log "Run ERPNext migration"
 "${COMPOSE[@]}" exec -T "$BACKEND" \
   bench --site "$SITE" migrate
+
+log "Set the public URL from ERPNEXT_PUBLIC_URL"
+python3 -B scripts/erpnext_public_url.py apply --site "$SITE"
 
 log "Clear Frappe cache"
 "${COMPOSE[@]}" exec -T "$BACKEND" \
@@ -216,23 +212,17 @@ do
   echo "$service: $state"
 done
 
-log "Verify runtime source after restart"
-for APP_NAME in "${APPS[@]}"; do
-  APP_TARGET="/home/frappe/frappe-bench/apps/$APP_NAME"
-  while IFS= read -r -d '' rel; do
-    host_hash="$(sha256sum "$REPO_ROOT/$rel" | awk '{print $1}')"
-    container_rel="${rel#erpnext/apps/$APP_NAME/}"
-    container_hash="$(sudo docker exec "$BACKEND" sha256sum "$APP_TARGET/$container_rel" | awk '{print $1}')"
-    [[ "$host_hash" == "$container_hash" ]] ||
-      die "Runtime source mismatch after restart: $rel"
-  done < <(git ls-files -z "erpnext/apps/$APP_NAME")
-  echo "Runtime $APP_NAME source matches committed files."
-done
+log "Verify image, apps volume and every service against the committed source"
+"${PARITY[@]}" report --image "$IMAGE" --revision "$LOCAL_HEAD" "${APP_ARGS[@]}" ||
+  die "ERPNext does not match the committed source after deployment."
 
 if "$commerce_selected"; then
   log "Verify commerce imports after restart"
   bash scripts/erpnext-repair-commerce-imports.sh --verify-only
 fi
+
+log "Render PDFs from the backend and workers"
+python3 -B scripts/erpnext_public_url.py pdf --site "$SITE"
 
 log "Deployment complete"
 echo "Commit: $LOCAL_HEAD"

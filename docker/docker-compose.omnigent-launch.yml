@@ -1,0 +1,12 @@
+# Optional Compose override: the supervised worker launch page (RootedOps #368).
+# Requires the GitHub broker with a "launch" section on this host. List it in the rollout
+# configuration's compose_override_files; it works with or without the enforcement override.
+# Only the broker's launcher directory is mounted: its socket grants nothing without a signed approval.
+services:
+  omnigent:
+    environment:
+      PYTHONPATH: /opt/rootedops/enforcement
+      ROOTEDOPS_LAUNCH_SOCKET: /run/rootedops-launch/launch.sock
+    volumes:
+      - ./omnigent/enforcement:/opt/rootedops/enforcement:ro
+      - ${ROOTEDOPS_LAUNCH_SOCKET_DIR:-/run/rootedops-github-broker/launch}:/run/rootedops-launch

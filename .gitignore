@@ -17,3 +17,5 @@ __pycache__/
 # Private configuration regeneration journals and preserved attempts
 .test-deployment-*/
 .test-deployment-regeneration.*
+
+/.private/

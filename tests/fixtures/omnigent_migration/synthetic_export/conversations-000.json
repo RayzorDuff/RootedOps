@@ -1,0 +1,189 @@
+[
+  {
+    "id": "synth-conv-rootedops-001",
+    "conversation_id": "synth-conv-rootedops-001",
+    "title": "RootedOps backup quiescence design",
+    "create_time": 1762000000.0,
+    "update_time": 1762003600.0,
+    "is_archived": false,
+    "gizmo_id": "g-p-synth-rootedops-001",
+    "gizmo_type": "snorlax",
+    "default_model_slug": "gpt-5",
+    "current_node": "node-a2-active",
+    "mapping": {
+      "node-root": {
+        "id": "node-root",
+        "parent": null,
+        "children": ["node-u1-orig", "node-u1-edited"],
+        "message": null
+      },
+      "node-u1-orig": {
+        "id": "node-u1-orig",
+        "parent": "node-root",
+        "children": ["node-a1-orig"],
+        "message": {
+          "id": "msg-u1-orig",
+          "author": {"role": "user"},
+          "create_time": 1762000010.0,
+          "content": {
+            "content_type": "text",
+            "parts": ["Draft a quick script to dump Postgres while apps are writing."]
+          },
+          "metadata": {}
+        }
+      },
+      "node-a1-orig": {
+        "id": "node-a1-orig",
+        "parent": "node-u1-orig",
+        "children": [],
+        "message": {
+          "id": "msg-a1-orig",
+          "author": {"role": "assistant"},
+          "create_time": 1762000040.0,
+          "content": {
+            "content_type": "text",
+            "parts": ["Earlier superseded suggestion: take an unquiesced dump."]
+          },
+          "metadata": {"model_slug": "gpt-5"}
+        }
+      },
+      "node-u1-edited": {
+        "id": "node-u1-edited",
+        "parent": "node-root",
+        "children": ["node-a1-regen-1", "node-a1-active"],
+        "message": {
+          "id": "msg-u1-edited",
+          "author": {"role": "user"},
+          "create_time": 1762000100.0,
+          "content": {
+            "content_type": "multimodal_text",
+            "parts": [
+              "Design a quiesced backup plan for RootedOps PostgreSQL and volumes.",
+              {
+                "content_type": "image_asset_pointer",
+                "asset_pointer": "file-service://file-synth-001",
+                "name": "file-synth-001-architecture-note.txt",
+                "size_bytes": 112
+              }
+            ]
+          },
+          "metadata": {
+            "attachments": [
+              {
+                "id": "file-synth-001",
+                "name": "file-synth-001-architecture-note.txt",
+                "mimeType": "text/plain",
+                "size": 112
+              },
+              {
+                "id": "file-synth-expired-999",
+                "name": "old-diagram.png",
+                "mimeType": "image/png",
+                "size": 4096
+              }
+            ]
+          }
+        }
+      },
+      "node-a1-regen-1": {
+        "id": "node-a1-regen-1",
+        "parent": "node-u1-edited",
+        "children": [],
+        "message": {
+          "id": "msg-a1-regen-1",
+          "author": {"role": "assistant"},
+          "create_time": 1762000120.0,
+          "content": {
+            "content_type": "text",
+            "parts": ["Alternative response 1: stop all containers globally before dumping."]
+          },
+          "metadata": {"model_slug": "gpt-5"}
+        }
+      },
+      "node-a1-active": {
+        "id": "node-a1-active",
+        "parent": "node-u1-edited",
+        "children": ["node-tool-1"],
+        "message": {
+          "id": "msg-a1-active",
+          "author": {"role": "assistant"},
+          "create_time": 1762000200.0,
+          "content": {
+            "content_type": "text",
+            "parts": ["Stop application writers per dependency group while keeping Postgres up for pg_dump."]
+          },
+          "metadata": {"model_slug": "gpt-5"}
+        }
+      },
+      "node-tool-1": {
+        "id": "node-tool-1",
+        "parent": "node-a1-active",
+        "children": ["node-a2-active"],
+        "message": {
+          "id": "msg-tool-1",
+          "author": {"role": "tool", "name": "python"},
+          "create_time": 1762000250.0,
+          "content": {
+            "content_type": "execution_output",
+            "text": "synthetic verification check passed: pg_dump --clean --if-exists"
+          },
+          "metadata": {}
+        }
+      },
+      "node-a2-active": {
+        "id": "node-a2-active",
+        "parent": "node-tool-1",
+        "children": [],
+        "message": {
+          "id": "msg-a2-active",
+          "author": {"role": "assistant"},
+          "create_time": 1762003600.0,
+          "content": {
+            "content_type": "text",
+            "parts": ["Confirmed: capture db/omnigent-postgres.sql.gz and volumes/omnigent_data.tgz with SHA256SUMS. Contact ops-redacted@example.invalid if needed."]
+          },
+          "metadata": {"model_slug": "gpt-5"}
+        }
+      }
+    }
+  },
+  {
+    "id": "synth-conv-personal-001",
+    "conversation_id": "synth-conv-personal-001",
+    "title": "Personal medical notes (do not migrate)",
+    "create_time": 1762100000.0,
+    "update_time": 1762100500.0,
+    "is_archived": false,
+    "gizmo_id": null,
+    "gizmo_type": null,
+    "default_model_slug": "gpt-5",
+    "current_node": "p-a1",
+    "mapping": {
+      "p-root": {"id": "p-root", "parent": null, "children": ["p-u1"], "message": null},
+      "p-u1": {
+        "id": "p-u1",
+        "parent": "p-root",
+        "children": ["p-a1"],
+        "message": {
+          "id": "msg-p-u1",
+          "author": {"role": "user"},
+          "create_time": 1762100010.0,
+          "content": {"content_type": "text", "parts": ["Unrelated personal note that must remain unselected."]},
+          "metadata": {}
+        }
+      },
+      "p-a1": {
+        "id": "p-a1",
+        "parent": "p-u1",
+        "children": [],
+        "message": {
+          "id": "msg-p-a1",
+          "author": {"role": "assistant"},
+          "create_time": 1762100020.0,
+          "content": {"content_type": "text", "parts": ["Acknowledged."]},
+          "metadata": {"model_slug": "gpt-5"}
+        }
+      }
+    }
+  }
+]

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import hmac
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -77,7 +78,21 @@ class CustomerSignals(unittest.TestCase):
         run.return_value.stdout = 'private response body\n403'
         with patch('sys.stderr', new_callable=io.StringIO) as stderr, self.assertRaises(RuntimeError):
             request_erp_customer(url, token, 'POST', {'payload': '{}'})
-        self.assertEqual(stderr.getvalue(), 'ERP customer request: HTTP 403\n')
+        self.assertIn('operation=consume_signal', stderr.getvalue())
+        self.assertIn('status=403', stderr.getvalue())
+        self.assertNotIn('private response body', stderr.getvalue())
+
+    @patch.dict(os.environ, COMMERCE_ERP_LOCAL_TLS='1')
+    @patch('customer_signals.subprocess.run')
+    def test_local_erp_transport_routes_only_the_canonical_tls_origin(self, run):
+        run.return_value = SimpleNamespace(returncode=0, stdout='{}\n200')
+        for origin, local in (('erp.danks.store', True), ('erp-test.danks.store', False)):
+            request_erp_customer(f'https://{origin}/api/method/ping', 'synthetic', 'POST', {})
+            argv = run.call_args.args[0]
+            self.assertEqual('--resolve' in argv, local)
+            if local:
+                self.assertIn('erp.danks.store:443:127.0.0.1', argv)
+            self.assertNotIn('--insecure', argv)
 
     def test_customer_worker_does_not_apply_inventory_and_resumes_erp_receipt(self):
         raw, signature = signed()
@@ -238,7 +253,11 @@ class ProfileSync(unittest.TestCase):
                             conf={'commerce_customer_sync': conf},
                             local=SimpleNamespace(site='erp.danks.store'),
                             get_roles=lambda: ['Sales Manager']):
-            self.assertIs(self.sync.settings('shop-test.danks.store'), conf)
+            self.assertEqual(self.sync.settings('shop-test.danks.store'), conf)
+            with patch.dict(conf, woo_authorization='Basic synthetic', extra_secret='synthetic'):
+                settings = self.sync.settings('shop-test.danks.store')
+                self.assertNotIn('woo_authorization', settings)
+                self.assertNotIn('extra_secret', settings)
             with self.assertRaises(ValueError):
                 self.sync.settings('shop-test2.danks.store')
             with patch.dict(conf, woo_customer_ids=["invalid"]), self.assertRaises(ValueError):
@@ -270,11 +289,11 @@ class ProfileSync(unittest.TestCase):
                             conf={'commerce_customer_sync': conf},
                             local=SimpleNamespace(site='erp.danks.store'),
                             get_roles=lambda: ['Sales Manager']):
-            self.assertIs(self.sync.settings('shop-test.danks.store'), conf)
+            self.assertEqual(self.sync.settings('shop-test.danks.store'), conf)
             with patch.dict(conf, territory=''), self.assertRaisesRegex(ValueError, 'Territory'):
                 self.sync.settings('shop-test.danks.store')
             with patch.dict(conf, provision_new_woo_customers=False):
-                self.assertIs(self.sync.settings('shop-test.danks.store'), conf)
+                self.assertEqual(self.sync.settings('shop-test.danks.store'), conf)
 
     def test_ui_approved_link_syncs_without_a_file_allowlist_or_automatic_signup(self):
         conf = {'production_erp_pilot': True, 'woo_customer_ids': []}

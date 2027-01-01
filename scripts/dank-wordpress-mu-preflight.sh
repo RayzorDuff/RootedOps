@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Only the four tracked public-code MU plugins; never chmod secrets or backups.
+# Only the tracked public-code MU plugins; never chmod secrets or backups.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php rootedops-shipping-default.php)
+plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php rootedops-shipping-default.php rootedops-jurisdiction.php)
 target=/var/www/html/wp-content/mu-plugins
 usage() {
   echo "Usage: bash scripts/dank-wordpress-mu-preflight.sh --prepare | --check CONTAINER" >&2
@@ -15,7 +15,7 @@ case "${1:-}" in
 esac
 for name in "${plugins[@]}"; do
   file="$root/wordpress/dank-mu-plugins/$name"
-  if [[ ! -f "$file" || -L "$file" ]]; then
+  if [[ ! -f "$file" || ! -s "$file" || -L "$file" ]]; then
     echo "Missing or unexpected plugin source: $file" >&2
     exit 1
   fi
@@ -34,11 +34,28 @@ if [[ "$("${docker_cmd[@]}" inspect --format '{{index .Config.Labels "com.docker
   echo "Not the Dank WordPress Compose service: $container" >&2
   exit 1
 fi
+mounts="$("${docker_cmd[@]}" inspect --format '{{json .Mounts}}' "$container")"
 failed=0
 for name in "${plugins[@]}"; do
   file="$root/wordpress/dank-mu-plugins/$name"
+  if ! python3 -c '
+import json, pathlib, sys
+source, dest = sys.argv[1:]
+rows = [row for row in json.load(sys.stdin) if row["Destination"] == dest]
+sys.exit(0 if len(rows) == 1 and rows[0]["Type"] == "bind" and rows[0]["RW"] is False
+         and pathlib.Path(rows[0]["Source"]).resolve() == pathlib.Path(source).resolve() else 1)
+' "$file" "$target/$name" <<<"$mounts"; then
+    echo "MISSING OR UNEXPECTED READ-ONLY PLUGIN BIND: $name" >&2
+    failed=1
+    continue
+  fi
   if ! host_hash="$(sha256sum "$file")"; then
     echo "UNREADABLE HOST SOURCE: $name" >&2
+    failed=1
+    continue
+  fi
+  if ! "${docker_cmd[@]}" exec --user 33:33 "$container" test -s "$target/$name"; then
+    echo "EMPTY OR MISSING CONTAINER PLUGIN: $name" >&2
     failed=1
     continue
   fi

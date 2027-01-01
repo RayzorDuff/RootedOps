@@ -1,0 +1,31 @@
+[Unit]
+Description=Dank MushroomProcess USPS label worker (%i)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/run/rootedops/usps-%i-authorized
+
+[Service]
+Type=oneshot
+User=dankmushrooms
+Group=dankmushrooms
+CacheDirectory=dank-usps-label-%i
+CacheDirectoryMode=0700
+Environment=XDG_CACHE_HOME=/var/cache/dank-usps-label-%i
+LoadCredential=shipping.env:/run/rootedops/mp-shipping.env
+WorkingDirectory=/home/dankmushrooms/mushroomprocess
+ExecStart=/home/dankmushrooms/mushroomprocess/.shipping-venv/bin/python /home/dankmushrooms/mushroomprocess/integrations/shipping/worker.py --environment %i --env-file %d/shipping.env
+TimeoutStartSec=210
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/mushroomprocess/integrations/shipping
+BindReadOnlyPaths=/home/dankmushrooms/mushroomprocess/.shipping-venv
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077
