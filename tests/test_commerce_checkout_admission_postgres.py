@@ -224,6 +224,48 @@ class CheckoutAdmissionTest(unittest.TestCase):
                 self.assertEqual(self.available(mapping), 3)
         self.assertEqual(len(self.checkout['mappings']), 24)
 
+    def test_second_processor_waits_for_mushroomprocess_and_keeps_changed_tenders_held(self):
+        from payment_processors import ProcessorAdapter
+
+        class Simulated(ProcessorAdapter):
+            processor, environment, capabilities = 'simulated', 'production', frozenset({'evidence'})
+
+            def __init__(self, site, merchant, environ):
+                self.merchant = merchant
+
+        self.config['routine_order_policy']['processors'] = {
+            'simulated': dict(gateway='simulated_cards', merchant_id='synthetic-second')}
+        for patcher in (patch.dict(production_order.card_processors.QUALIFIED, simulated=Simulated),
+                        patch.dict(os.environ, COMMERCE_CAPTURE_EVIDENCE_KEY_SIMULATED='s' * 40)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        mapping, code = self.product(256, stock=3, review=SUPPLY)
+        waiting = dict(self.checkout_order(5451, 256, code), payment_method='simulated_cards')
+        self.deliver(waiting, 'processing')
+        self.assertIn(dict(processor='simulated', capture='inventory_cannot_match'), self.cycle())
+        self.assertEqual((self.last_error(5451), self.available(mapping)), ('gateway_review', 3))
+        self.assertNotIn('5451', self.staged)
+
+        def drop():
+            with self.connect() as db:
+                db.execute('DROP FUNCTION IF EXISTS public.mp_commerce_capture_processors()')
+        self.addCleanup(drop)
+        with self.connect() as db:
+            db.execute("""CREATE FUNCTION public.mp_commerce_capture_processors() RETURNS text[]
+                LANGUAGE sql AS $$ SELECT ARRAY['clover','simulated'] $$""")
+        self.deliver(dict(self.checkout_order(5452, 256, code), payment_method='simulated_cards'), 'processing')
+        self.assertIn(dict(order_id='5452', worked=True, capture='not_exercised'), self.cycle())
+        self.assertEqual((self.last_error(5452), self.available(mapping)), (None, 2))
+        self.assertIsInstance(production_order.reconcile_capture.call_args.args[3], Simulated)
+
+        # An admitted Clover order whose payment method changes is held, not moved to the other processor.
+        changed = self.checkout_order(5453, 256, code)
+        self.deliver(changed, 'processing')
+        self.cycle()
+        self.deliver(dict(changed, payment_method='simulated_cards'), 'processing', 'T12:05:00')
+        self.cycle()
+        self.assertEqual((self.last_error(5453), self.available(mapping)), ('gateway_review', 1))
+
     def test_unpaid_and_failed_payments_reserve_nothing(self):
         mapping, code = self.product(254, stock=2, review=SUPPLY)
         for order_id, status in ((5301, 'pending'), (5302, 'failed')):

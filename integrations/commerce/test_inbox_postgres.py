@@ -164,6 +164,15 @@ class NativeInboxTests(unittest.TestCase):
             db.execute("UPDATE commerce_delivery SET next_attempt_at=now()+interval '1 hour' WHERE event_id=%s",
                        (waiting,))
         self.assertEqual(self.inbox.routine_order_ids('synthetic', cutoff, due_only=True), ['10', '12'])
+        with self.connect() as db:
+            db.execute("""UPDATE commerce_inbox SET payload=payload||'{"payment_processor":"simulated"}'::jsonb
+                            WHERE event_id=%s""", (paid,))
+        self.assertEqual(self.inbox.routine_order_ids('synthetic', cutoff, due_only=True), ['12'])
+        self.assertEqual(self.inbox.routine_order_ids('synthetic', cutoff, due_only=True, processors={'simulated'}),
+                         ['10', '12'])
+        with self.connect() as db:
+            db.execute("""UPDATE commerce_inbox SET payload=payload||'{"payment_processor":"clover"}'::jsonb
+                            WHERE event_id=%s""", (paid,))
         claim = self.inbox.claim_routine_finance(key, paid)
         self.assertIsNotNone(claim)
         self.inbox.note_routine_financial_result(key, paid, claim)

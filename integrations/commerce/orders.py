@@ -97,7 +97,7 @@ def normalize_woo(raw, signature, secrets, site, mappings, gateways, tax_policy=
 NOT_PROCESSORS = ('cash', 'manual_unpaid', 'no_payment_required')
 
 
-def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False, catalog_revision=None, channel_tax_policy=None, channel_tax_policy_history=None, shipping_exception_method=None, inventory_required=True):
+def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False, catalog_revision=None, channel_tax_policy=None, channel_tax_policy_history=None, shipping_exception_method=None, inventory_required=True, capture_processors=frozenset()):
     exclude_history(order)
     statuses = {'pending', 'on-hold', 'processing', 'completed', 'cancelled', 'failed', 'refunded'}
     if order['status'] not in statuses:
@@ -118,7 +118,7 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
     elif processor == 'cash':
         if not reviewed_mapping or not cash_receipt_pilot or order.get('transaction_id'):
             raise OrderReview('cash_tender_review')
-    elif processor == 'clover':
+    elif processor == 'clover' or processor in capture_processors and processor not in NOT_PROCESSORS:
         if not reviewed_mapping or not clover_capture_pilot:
             raise OrderReview('gateway_review')
     elif processor != 'no_payment_required' and (
