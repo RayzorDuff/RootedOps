@@ -251,10 +251,20 @@ $complete = static function () use ($pickup, $when, $request, $first) {
 };
 $expect($refused($complete) && wc_get_order($pickup)->has_status('processing'), 'An unpaid order was completed');
 // Completing by hand: the real order screen and bulk hooks keep the order in Processing instead of ending in an error page.
-$_POST['order_status'] = 'wc-completed';
-do_action('woocommerce_process_shop_order_meta', $pickup, wc_get_order($pickup));
-$expect($_POST['order_status'] === 'wc-processing', 'The order screen would still complete an undelivered order');
-unset($_POST['order_status']);
+// WooCommerce loads these two files on every administration page; WP-CLI does not.
+require_once WC_ABSPATH . 'includes/admin/wc-admin-functions.php';
+require_once WC_ABSPATH . 'includes/admin/wc-meta-box-functions.php';
+$shown = wc_get_order($pickup);
+$created = $shown->get_date_created();
+$_POST = ['order_status' => 'wc-completed', '_payment_method' => $shown->get_payment_method(),
+    'customer_user' => (string) $shown->get_customer_id(), 'customer_note' => 'Synthetic note typed on the order screen',
+    'order_date' => $created->date('Y-m-d'), 'order_date_hour' => $created->date('H'),
+    'order_date_minute' => $created->date('i'), 'order_date_second' => $created->date('s')];
+do_action('woocommerce_process_shop_order_meta', $pickup, $shown);
+$_POST = [];
+$saved = wc_get_order($pickup);
+$expect($saved->has_status('processing'), 'The order screen completed an undelivered order');
+$expect($saved->get_customer_note() === 'Synthetic note typed on the order screen', 'The order screen lost the other edits');
 $expect(apply_filters('woocommerce_bulk_action_ids', [$pickup], 'mark_completed', 'order') === []
     && apply_filters('woocommerce_bulk_action_ids', [$pickup], 'mark_cancelled', 'order') === [$pickup],
     'The bulk action does not skip exactly the undelivered order');
