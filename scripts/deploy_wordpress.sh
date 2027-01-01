@@ -97,6 +97,16 @@ for cf in "${COMPOSE_FILES[@]}"; do
   fi
 done
 
+# An older override can hide settings added to this checkout since; find out before anything changes.
+config_args=(check --container "$CONTAINER")
+for cf in "${COMPOSE_FILES[@]}"; do config_args+=(--compose-file "$cf"); done
+if [[ -f "$ENV_FILE" ]]; then config_args+=(--env-file "$ENV_FILE"); fi
+if [[ "${DANK_WP_DOCKER_DIRECT:-0}" == "1" ]]; then config_args+=(--direct-docker); fi
+if ! python3 "$ROOT/scripts/dank_wordpress_config.py" "${config_args[@]}"; then
+  echo "WordPress configuration preflight failed; nothing was changed." >&2
+  exit 1
+fi
+
 TAX_ENFORCEMENT_BEFORE="$("${DOCKER[@]}" exec "$CONTAINER" sh -c 'printf "%s" "${WP_TAX_ENFORCEMENT_ACTIVE:-<unset>}"' </dev/null)"
 echo "  WP_TAX_ENFORCEMENT_ACTIVE_BEFORE=$TAX_ENFORCEMENT_BEFORE"
 

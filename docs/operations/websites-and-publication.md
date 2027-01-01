@@ -13,6 +13,44 @@ sudo docker compose --env-file .env -p YOUR_WEBSITE_PROJECT -f docker/docker-com
 
 Claim the first administrator through private access and set the site's canonical HTTPS URL. The commerce site uses `docker/docker-compose.dank-wordpress.yml` instead; run `scripts/dank-wordpress-mu-preflight.sh --prepare` to check required tracked plugin files before its reviewed startup. Keep customer/order/payment activation switches off until accepted. Use the production verifier with its documented installation arguments to compare runtime plugins, configuration and image identity; that does not establish functional checkout acceptance.
 
+### Preserved overrides
+
+The commerce site should run from `docker/docker-compose.dank-wordpress.yml` and the private `.env` alone. A host may still use an extra Compose file from an earlier cutover. Such an override replaces the whole PHP configuration, so a setting added to this repository later is silently missing in WordPress, even though its environment variable is present.
+
+Check before resuming order or notification workers, and after every change to `.env` or the Compose file. The check reads only, and prints names, never values. `deploy_wordpress.sh` runs it first and stops if it fails.
+
+```bash
+python3 scripts/dank_wordpress_config.py check
+```
+
+Run it as your usual account: it calls `sudo docker`, which can also read an override that only root can open. If your account has no `sudo`, run it as root with `--direct-docker`.
+
+| Result | What to do |
+|---|---|
+| `HIDDEN by an override` | Reconcile as shown below |
+| `PARTLY HIDDEN` | Correct that statement in the override by hand |
+| `DIFFERS from .env` | The override pins an older value. Decide which is right, then correct `.env` or the override |
+| `set only in an override` | Backups do not contain override files. Move the setting to the repository or `.env`, or keep a private copy |
+
+To reconcile, write one more private override. It repeats the current configuration and adds only the hidden statements; existing files stay as they are.
+
+```bash
+OVERRIDE=/etc/rootedops/dank-wordpress-config-YYYYMMDD.json   # new name, outside the repository
+sudo python3 scripts/dank_wordpress_config.py reconcile --direct-docker --output "$OVERRIDE"
+```
+
+It prints the full list of `-f` files. In an approved window, recreate only WordPress with that list, then verify:
+
+```bash
+FILES=(-f /path/printed/first.yml -f /path/printed/second.json -f "$OVERRIDE")
+sudo docker compose --env-file .env -p dank-store-test "${FILES[@]}" up -d --force-recreate --no-deps --pull never dank-wordpress
+python3 scripts/dank-wordpress-production.py
+```
+
+Docker records the files a container was created from, and later deployments and checks use that record. Leaving one out on a manual recreation drops it. To go back, recreate with the previous list.
+
+To retire the overrides, wait until the check reports no setting that exists only in an override and no difference from `.env`. Then recreate with the repository file alone and run the verifier. Keep the old files until a new backup has completed.
+
 ## Publish BookWorks content
 
 Select a specific approved immutable artifact, verify its receipts/checksums and first use the adapter's check mode. For the JSON artifact adapter:
