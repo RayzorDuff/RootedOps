@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Payroll: add the **W2 Preparation Report**, which lists Form W-2 box amounts by employee from submitted salary slips and names what to settle before filing (#386, [guide](docs/operations/w2-preparation.md)). It is read only and files nothing.
 - AgentWorks 0.1.3 (development increment toward 0.2.0): opt-in conversational chat agents without execution tools, scoped history search through a pinned Dejavu release, and selective ChatGPT import with linked revisions of changed conversations (#368, #208). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - CI runs component acceptance suites only when a change can affect them, with shared and unrecognised paths running everything, weekly and release-candidate full runs, and one gate check per workflow. No required-check settings change.
 - Payroll and commerce acceptance no longer depend on the date they run (historical fixtures are dated in their own period, both sides of New Year are tested with a controlled clock, and fiscal years cover UTC and site dates). Adds a read-only Fiscal Year readiness check. No application behavior changes.

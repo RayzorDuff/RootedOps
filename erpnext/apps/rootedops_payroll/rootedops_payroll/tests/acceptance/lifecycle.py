@@ -680,6 +680,73 @@ class Registration(PayrollCase):
         self.assertEqual(record["employer"]["colorado_famli"]["employer_expense"], 0.33)  # 55.00 * 0.60%
 
 
+class W2Preparation(PayrollCase):
+    def report(self, firm, year=2026, household=0, number="123456789"):
+        """Run the installed report as Desk does. ``number`` is a synthetic SSN or one for each employee."""
+        from frappe.desk.query_report import run
+        from rootedops_payroll.rootedops_payroll.report.w2_preparation_report import w2_preparation_report as module
+
+        find = number.get if isinstance(number, dict) else (lambda _employee: number)
+        filters = {"company": firm.name, "year": year, "household_employer": household}
+        with patch.object(module, "_get_ssn", side_effect=find):
+            result = run("W2 Preparation Report", filters=filters, ignore_prepared_report=True)
+        self.assertNotIn("123456789", str(result))
+        return {row["employee"]: row for row in result["result"] if isinstance(row, dict) and row.get("employee")}
+
+    def complete(self, *people):
+        for person in people:
+            frappe.db.set_value("Employee", person, {"last_name": "Synthetic", "current_address": "1 Example St"})
+        frappe.db.commit()
+
+    def test_w201_boxes_follow_the_payment_year(self):
+        firm, (person,), _names = paid_week()
+        self.complete(person)
+        fixtures.work(person, DECEMBER[0])
+        entry = fixtures.payroll_entry(firm, [person], DECEMBER, payment_date="2027-01-04")
+        prepare(entry)
+        request(actions.submit_draft_salary_slips, entry)
+        before = [snapshot(row.name) for row in slips(entry)]
+        for year in (2026, 2027):
+            row = self.report(firm, year)[person]
+            self.assertEqual([row[f"box_{box}"] for box in (1, 2, 3, 4, 5, 6, 16, 17)],
+                             [55.0, 0.0, 55.0, 3.41, 55.0, 0.80, 55.0, 0.0], year)
+            self.assertEqual((row["salary_slips"], row["review"]), (1, ""), year)
+        self.assertEqual([snapshot(row.name) for row in slips(entry)], before)
+
+    def test_w202_an_undated_december_slip_is_named_in_both_years(self):
+        firm, (person,), (name,) = paid_week(period=DECEMBER)
+        self.complete(person)
+        undated(name)
+        rows = {year: self.report(firm, year)[person] for year in (2026, 2027)}
+        self.assertEqual({year: row["box_1"] for year, row in rows.items()}, {2026: 55.0, 2027: 0.0})
+        for row in rows.values():
+            self.assertIn(name, row["review"])
+
+    def test_w203_drafts_cancelled_slips_and_other_companies_are_left_out(self):
+        firm, (kept, cancelled), names = paid_week((True, True))
+        other, (stranger,), _names = paid_week()
+        frappe.db.set_value("Salary Slip", names[1], "docstatus", 2)
+        drafted = fixtures.employee(firm, "Draft")
+        fixtures.work(drafted, DECEMBER[0])
+        entry = fixtures.payroll_entry(firm, [drafted], DECEMBER)
+        prepare(entry)
+        rows = self.report(firm)
+        self.assertEqual(sorted(rows), sorted([kept, drafted]))
+        self.assertEqual(rows[drafted]["box_1"], 0.0)
+        self.assertIn(slips(entry)[0].name, rows[drafted]["review"])
+        self.assertEqual(list(self.report(other)), [stranger])
+
+    def test_w204_household_and_identity_checks(self):
+        firm, people, _names = paid_week((True, True, True))
+        self.complete(*people)
+        rows = self.report(firm, household=1, number={
+            people[0]: "123456789", people[1]: "123456789", people[2]: "900000000"})
+        self.assertIsNone(rows[people[0]].get("box_3"))
+        self.assertIn("4.21", rows[people[0]]["review"])
+        self.assertIn(people[1], rows[people[0]]["review"])
+        self.assertIn("No valid Social Security number", rows[people[2]]["review"])
+
+
 class Recovery(PayrollCase):
     def recover(self, firm, apply=0):
         from rootedops_payroll.services.payment_recovery import recover_historical_payment_dates
