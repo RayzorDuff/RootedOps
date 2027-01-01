@@ -15,6 +15,7 @@ import os
 import sys
 
 import rootedops_authz as authz
+import rootedops_chat_claude as chat
 
 TARGET = "omnigent.host.connect"
 LOCKDOWN_ENV = "ROOTEDOPS_SESSION_LOCKDOWN"
@@ -56,6 +57,22 @@ def verify_spawn(runner_env, *, workspace, host_id, harness, inference_config, s
     return record
 
 
+def chat_spawn(runner_env, *, workspace, harness, inference_config, session_env):
+    """A conversation runner in the chat folder named for this host daemon needs no worker authorization. The server
+    gate decides whether the session really is a chat agent; this only admits the harness that has no shell."""
+    home = runner_env.get("HOME") or os.path.expanduser("~")
+    folder = chat.chat_folder(home)
+    if not folder or workspace != folder or harness not in ("openai-agents", "claude-sdk"):
+        return False
+    if inference_config is not None or session_env or os.path.realpath(folder) != folder:
+        return False
+    authz.check_environment({}, list(runner_env))  # no metered key may arrive through the environment
+    if harness == "claude-sdk":  # nor through Claude settings, which are copied into its environment
+        authz.check_provider_config({}, home=home, workspace=folder,
+                                    owner_uid=os.geteuid())
+    return True
+
+
 def lockdown_env(record, harness, settings):
     """Variables that confine an OpenCode runner to the authorized provider (applied by ``rootedops_runner_gate``)."""
     routes = [r for r in record.get("routes", []) if r.get("harness") == harness == authz.LOCAL_HARNESS]
@@ -94,6 +111,9 @@ def _apply(module, env=None):
         runner_env = build(*args, **kwargs)
         runner_env.pop(LOCKDOWN_ENV, None)
         try:
+            if chat_spawn(runner_env, workspace=kwargs.get("workspace"), harness=kwargs.get("harness"),
+                          inference_config=kwargs.get("inference_config"), session_env=kwargs.get("session_env")):
+                return runner_env
             record = verify_spawn(runner_env, workspace=kwargs.get("workspace"), host_id=kwargs.get("host_id"),
                          harness=kwargs.get("harness"), inference_config=kwargs.get("inference_config"),
                          session_env=kwargs.get("session_env"), registry=registry, uids=uids,
