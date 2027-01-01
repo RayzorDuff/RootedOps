@@ -224,6 +224,14 @@ if [[ ${#runtime_images[@]} -gt 0 ]]; then
 else
   log "All runtime images recover from verified registry digests; no image archive needed"
 fi
+
+# The producer seals OrgWorks separately while its own writers are fenced.
+# Carry the encrypted payload through the shared inventory and checksum path.
+if [[ -n "${BACKUP_ORGWORKS_PACKAGE:-}" ]]; then
+  python3 "$REPO_ROOT/scripts/recovery_bundle.py" stage-orgworks "$BACKUP_DIR" \
+    --orgworks-package "$BACKUP_ORGWORKS_PACKAGE"
+fi
+
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" finalize-images "$BACKUP_DIR"
 
 pg_dump_container() {
