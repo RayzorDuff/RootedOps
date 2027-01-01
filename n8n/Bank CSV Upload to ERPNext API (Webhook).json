@@ -5,6 +5,7 @@
       "parameters": {
         "httpMethod": "POST",
         "path": "bank-import-erpnext-api",
+        "authentication": "headerAuth",
         "responseMode": "responseNode",
         "options": {}
       },

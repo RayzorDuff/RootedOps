@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add an inventory of every integration with its planned disposition, migration order and acceptance criteria, and a check in `make validate` that refuses unlisted schedules, workflows and unauthenticated n8n webhooks (#293). Record which paths stay outside n8n and their review triggers (#404). The exported bank CSV workflow now requires header authentication: select a Header Auth credential before publishing it and send that header from the uploader. No installed service or workflow changes.
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
 - AgentWorks 0.1.3 (development increment toward 0.2.0): opt-in conversational chat agents without execution tools, scoped history search through a pinned Dejavu release, and selective ChatGPT import with linked revisions of changed conversations (#368, #208). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - CI runs component acceptance suites only when a change can affect them, with shared and unrecognised paths running everything, weekly and release-candidate full runs, and one gate check per workflow. No required-check settings change.
