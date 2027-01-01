@@ -33,6 +33,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Backups now verify external mounts, the destination and existing outages before stopping anything, and require applications to be running, healthy, able to read their documents and answering afterwards. Failures keep redacted diagnostics, can run an alert command, and never advance `latest` or prune (#394). Minecraft is restarted on failure like other services.
 - The Rooted Psyche Board documents are served by a dedicated read-only rclone mount installed from Git, with validation, migration of existing hosts, WordPress-only recreation, rebind after mount or host restarts and rollback; whole-Drive mounts stay owner-only (#148). Not deployed: see [websites and publication](docs/operations/websites-and-publication.md#board-document-mount).
 
+- SignatureGate deposits (SignatureGate #18): add an idempotent reversal of a posted deposit and record the originating SignatureGate user. No workflow calls the reversal yet. Not deployed.
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
 - SignatureGate: `deploy-plan --existing-installation` upgrades an installation that has no `receipt.json` by identifying its containers read-only; the runbook lists the full first-deployment sequence (#384).
 - Add a SignatureGate upgrade rehearsal on a throwaway, network-isolated copy of a database dump, with the operator sequence (#384).

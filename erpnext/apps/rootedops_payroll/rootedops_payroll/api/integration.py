@@ -4,6 +4,7 @@ from frappe.utils import cint
 
 from rootedops_payroll.services.signaturegate_deposits import (
     list_signaturegate_cash_deposit_bank_accounts,
+    reverse_signaturegate_cash_deposit_event,
     sync_signaturegate_cash_deposit_event,
 )
 
@@ -31,6 +32,7 @@ def sync_signaturegate_cash_deposit(
     destination_bank_account: str | None = None,
     confirmed_at: str | None = None,
     dry_run: int | bool = 0,
+    originating_user: str | None = None,
 ):
     """Create/replay one idempotent SignatureGate deposit accounting event."""
     _require_integration_user()
@@ -45,8 +47,29 @@ def sync_signaturegate_cash_deposit(
         actual_amount_cents=actual_amount_cents,
         confirmed_at=confirmed_at,
         dry_run=bool(cint(dry_run)),
+        originating_user=originating_user,
     )
 
+
+@frappe.whitelist(methods=["POST"])
+def reverse_signaturegate_cash_deposit(
+    source_key: str,
+    deposit_batch_id: str,
+    original_source_key: str,
+    original_erp_name: str,
+    reason: str,
+    requested_by: str,
+):
+    """Create/replay the one reversal of a posted SignatureGate deposit."""
+    _require_integration_user()
+    return reverse_signaturegate_cash_deposit_event(
+        source_key=source_key,
+        deposit_batch_id=deposit_batch_id,
+        original_source_key=original_source_key,
+        original_erp_name=original_erp_name,
+        reason=reason,
+        requested_by=requested_by,
+    )
 
 
 @frappe.whitelist(methods=["GET"])
