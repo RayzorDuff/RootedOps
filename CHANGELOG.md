@@ -6,6 +6,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - ERPNext keeps an error whose title contains HTML. Frappe could lengthen such a title beyond its field, lose the Error Log entry and raise a different error instead. The full title is kept with the error (#360).
 - `erpnext/deploy.sh rollback` clears Frappe's cache after returning the older code. Redis kept the newer release's hooks, which could name classes the older code does not have (#369).
+- AgentWorks: conversational chat can be given the user's local date, time and zone (#368).
+- AgentWorks: history search names its client, so that a proxy refusing Python's default name (HTTP 403, Cloudflare error 1010) no longer blocks recall (#208, #368).
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
 - AgentWorks 0.1.3 (development increment toward 0.2.0): opt-in conversational chat agents without execution tools, scoped history search through a pinned Dejavu release, and selective ChatGPT import with linked revisions of changed conversations (#368, #208). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - CI runs component acceptance suites only when a change can affect them, with shared and unrecognised paths running everything, weekly and release-candidate full runs, and one gate check per workflow. No required-check settings change.
