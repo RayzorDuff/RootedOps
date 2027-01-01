@@ -37,7 +37,7 @@ class NativeReleaseContract(unittest.TestCase):
         self.assertIn("'_bookworks_publication_key'", php)
         self.assertIn("'_bookworks_managed_html_sha256'", php)
         self.assertIn("'_bookworks_native_release_history'", php)
-        self.assertIn("Already published; use reviewed update workflow", php)
+        self.assertIn("Published updates are supported only for reviewed text-only website releases", php)
         self.assertIn("Unknown rollback snapshot", php)
         self.assertIn("wp_update_post", php)
 

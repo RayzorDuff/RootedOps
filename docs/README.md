@@ -30,6 +30,8 @@ Choose the task you want to complete. Current instructions live here; historical
 - [MailFlow custom images](operations/mailflow-images.md)
 
 - [OrgWorks provisioning](operations/orgworks.md)
+
+- [Hostname migration](operations/hostname-migration.md)
 - [AgentWorks: AI worker infrastructure](engineering/specifications/agentworks.md)
 - [Omnigent shared agent workspace](operations/omnigent.md)
 - [Issue-bound Omnigent work: request to cleanup](operations/omnigent-issue-lifecycle.md)
