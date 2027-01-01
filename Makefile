@@ -33,6 +33,7 @@ validate:
 	@python3 -m unittest discover -s tests -p 'test_authentik*.py' -v
 	@python3 -m unittest discover -s tests -p 'test_external_mount_recovery.py' -v
 	@python3 -m unittest discover -s tests -p 'test_backup_recovery_health.py' -v
+	@python3 -m unittest discover -s tests -p 'test_dank_wordpress_*.py' -v
 
 release-check: validate
 	@python3 scripts/validate_release.py
