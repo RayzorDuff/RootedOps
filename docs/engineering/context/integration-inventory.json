@@ -501,6 +501,22 @@
         {
           "repository": "RootedOps",
           "path": "wordpress/dank-mu-plugins/rootedops-fulfillment.php"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-notifications-run.socket"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-notifications-run@.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_worker_endpoint.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "n8n/RootedOps - Customer Notifications.json"
         }
       ],
       "trigger": "Timer, 60 s after the previous run",
@@ -514,7 +530,7 @@
       "idempotency": "Event digests, cutoffs, age limit, uncertain deliveries stop for review",
       "diagnostics": "Host journal and authorization status only. Nothing in n8n or an operator page.",
       "disposition": "hybridize",
-      "target": "First migration. n8n schedules one bounded run of the unchanged code through an authenticated endpoint and shows failed and held events. The ledger stays authoritative and is not replayed.",
+      "target": "First migration. The endpoint and the inactive n8n workflow exist in source and run the same code, settings and ledger as the timer. Installation, standing record and backup fence follow before activation.",
       "phase": 2,
       "issue": "#405",
       "drift": "Notifications and a business schedule outside n8n; failures are not visible remotely.",

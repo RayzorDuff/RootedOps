@@ -206,6 +206,9 @@ services:
       # Colorado tax administration metadata endpoint (#342); blank until installed and authorized.
       COMMERCE_TAX_METADATA_URL: ${COMMERCE_TAX_METADATA_URL:-}
       COMMERCE_TAX_METADATA_TOKEN: ${COMMERCE_TAX_METADATA_TOKEN:-}
+      # Customer notification runs (#405); blank until installed and authorized.
+      COMMERCE_NOTIFICATIONS_URL: ${COMMERCE_NOTIFICATIONS_URL:-}
+      COMMERCE_NOTIFICATIONS_TOKEN: ${COMMERCE_NOTIFICATIONS_TOKEN:-}
       ECWID_WEBHOOK_HEADER_NAME: ${ECWID_WEBHOOK_HEADER_NAME}
       ECWID_WEBHOOK_HEADER_VALUE: ${ECWID_WEBHOOK_HEADER_VALUE}
       MP_APP_LOTS_URL: ${MP_APP_LOTS_URL}

@@ -1,0 +1,14 @@
+[Unit]
+Description=RootedOps customer notifications endpoint for n8n (private port 8107)
+Documentation=https://github.com/RayzorDuff/RootedOps/issues/405
+# One scheduler: starting this socket stops the timer, and starting the timer stops this socket.
+Conflicts=rootedops-commerce-notifications.timer
+
+[Socket]
+# Loopback by default. A reviewed drop-in binds the private bridge address n8n reaches.
+ListenStream=127.0.0.1:8107
+FreeBind=yes
+Accept=yes
+MaxConnections=4
+MaxConnectionsPerSource=2
+NoDelay=yes
