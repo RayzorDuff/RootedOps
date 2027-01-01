@@ -11,7 +11,7 @@ sudo python3 scripts/install_n8n_workflows.py --dry-run
 sudo python3 scripts/install_n8n_workflows.py
 ```
 
-Review IDs, problems, installed and previously_active before importing. Confirm imported=true and active_now=false afterward. Independently verify publication state in the editor. The current helper supports repeated --workflow PATH arguments, but its catalog-specific validation rejects credential bindings and certain node types; do not bulk import existing workflows with it.
+Review IDs, problems, installed and previously_active before importing. Confirm imported=true and active_now=false afterward. Independently verify publication state in the editor. The current helper supports repeated --workflow PATH arguments, but its catalog-specific validation rejects credential bindings, active exports and certain node types; do not bulk import existing workflows with it. SignatureGate exports carry credential references and are recorded as active, so they cannot go through it yet; [SignatureGate deployment](signaturegate-deployment.md) lists the manual step.
 
 Publish dependencies before callers. Production n8n rejected publication of Catalog Item Groups until Catalog Run Outcomes was published. The required catalog sequence is Outcomes (RoCatOutcomes001), Item Groups (RoCatMetadata001), then Requests (RoCatRequests001) only after separate operator authorization and acceptance. Outcomes has a sub-workflow trigger, not an independent schedule. Publishing a workflow is not authorization to enable its downstream writer.
 

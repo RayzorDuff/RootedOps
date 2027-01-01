@@ -494,6 +494,26 @@ class DeploymentOrchestrator:
             raise OrchestratorError("no_components_for_mode", f"No components support mode {mode!r}")
         return active
 
+    def _select(self, active: list[DeploymentComponent], requested: list[str]):
+        """The requested components and everything they depend on; the rest is reported, not run."""
+        by_id = {c.descriptor.component_id: c for c in active}
+        unknown = sorted(set(requested) - set(by_id))
+        if unknown:
+            raise OrchestratorError("unknown_component", f"Not a component of this mode: {', '.join(unknown)}")
+        wanted: set[str] = set()
+        queue = list(requested)
+        while queue:
+            cid = queue.pop()
+            if cid not in wanted:
+                wanted.add(cid)
+                queue.extend(by_id[cid].descriptor.prerequisites)
+        included = [c for c in active if c.descriptor.component_id in wanted]
+        return included, {
+            "requested": sorted(set(requested)),
+            "included": [c.descriptor.component_id for c in included],
+            "excluded": sorted(set(by_id) - wanted),
+        }
+
     def plan(
         self,
         *,
@@ -515,12 +535,16 @@ class DeploymentOrchestrator:
         exclusive_stock_owner: str | None = None,
         allow_synthetic_fixtures: bool = False,
         runtime_binding: dict[str, Any] | None = None,
+        only_components: list[str] | None = None,
     ) -> dict[str, Any]:
         """Read-only preflight and creation of a sealed deployment-plan.json."""
         if mode not in SUPPORTED_MODES:
             raise OrchestratorError("unsupported_mode", f"Unsupported deployment mode: {mode!r}")
         deployment_dir = Path(deployment_dir).resolve()
         active_components = self._check_mode_components(mode)
+        selection = None
+        if only_components:
+            active_components, selection = self._select(active_components, only_components)
 
         # Refuse unavailable required components and refuse unapproved synthetic fixtures.
         for comp in active_components:
@@ -657,6 +681,8 @@ class DeploymentOrchestrator:
                 "activation_requires_explicit_policy_sha256": True,
             },
         }
+        if selection:
+            plan_body["selection"] = selection
         plan_body["plan_sha256"] = seal_plan(plan_body)
         ensure_private_dir(self.state_dir)
         atomic_write_json(self.state_dir / "deployment-plan.json", plan_body)
@@ -1169,6 +1195,9 @@ def _prepare_runtime_binding(
     github_broker_state_dir: Path | None = None,
     github_broker_run_dir: Path | None = None,
     github_broker_synthetic: bool = False,
+    sg_container: str | None = None,
+    sg_from: str | None = None,
+    sg_writers_fenced: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build and seal target-specific runtime_binding and component options without production defaults."""
     from deployment_component import build_commerce_profile
@@ -1213,6 +1242,9 @@ def _prepare_runtime_binding(
         "github_broker_state_dir": str(github_broker_state_dir.resolve()) if github_broker_state_dir else None,
         "github_broker_run_dir": str(github_broker_run_dir.resolve()) if github_broker_run_dir else None,
         "github_broker_synthetic": bool(github_broker_synthetic),
+        "sg_container": sg_container,
+        "sg_from": sg_from,
+        "sg_writers_fenced": sg_writers_fenced,
     }
     opts = _options_from_binding(binding)
     return binding, opts
@@ -1228,7 +1260,7 @@ def _options_from_binding(binding: dict[str, Any]) -> dict[str, Any]:
         opts["woo_sha256"] = binding["woo_sha256"]
     if binding.get("skip_woo"):
         opts["skip_woo"] = True
-    for k in ("sg_admin_email", "sg_admin_first_name", "sg_admin_last_name",
+    for k in ("sg_admin_email", "sg_admin_first_name", "sg_admin_last_name", "sg_container", "sg_from", "sg_writers_fenced",
               "github_broker_config", "github_broker_state_dir", "github_broker_run_dir"):
         if binding.get(k):
             opts[k] = binding[k]
@@ -1263,6 +1295,13 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("--sg-admin-email", default=None)
     p_plan.add_argument("--sg-admin-first-name", default="Test3")
     p_plan.add_argument("--sg-admin-last-name", default="Admin")
+    p_plan.add_argument("--only-component", action="append", default=None,
+                        help="Plan only this component and its prerequisites (repeatable); default is every component")
+    p_plan.add_argument("--sg-container", default=None,
+                        help="SignatureGate PostgreSQL container, when not reached through the deployment's compose file")
+    p_plan.add_argument("--sg-from", default=None, help="Installed SignatureGate release; checked against the live schema")
+    p_plan.add_argument("--sg-writers-fenced", default=None,
+                        help="Reference for the maintenance window in which SignatureGate writers are stopped")
     p_plan.add_argument("--exclusive-stock-owner", default="scoped:rootedops-stock-publisher")
     p_plan.add_argument("--allow-dirty-repos", action="store_true")
     p_plan.add_argument("--include-github-broker", action="store_true",
@@ -1324,6 +1363,9 @@ def main(argv: list[str] | None = None) -> int:
                 github_broker_state_dir=args.github_broker_state_dir,
                 github_broker_run_dir=args.github_broker_run_dir,
                 github_broker_synthetic=args.github_broker_synthetic,
+                sg_container=args.sg_container,
+                sg_from=args.sg_from,
+                sg_writers_fenced=args.sg_writers_fenced,
             )
             components = build_default_components(
                 repos=repos,
@@ -1350,6 +1392,7 @@ def main(argv: list[str] | None = None) -> int:
                 options=opts,
                 exclusive_stock_owner=args.exclusive_stock_owner,
                 runtime_binding=binding,
+                only_components=args.only_component,
             )
             print(json.dumps(plan_doc, indent=2, sort_keys=True))
             return 0
