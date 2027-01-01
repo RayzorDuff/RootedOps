@@ -2,7 +2,7 @@
 
 This guide lists every integration between applications, says where each one should run, and gives the order of the changes. The rules are in the [integration architecture](integration-architecture.md). The source is the machine-readable [inventory](../context/integration-inventory.json), which also records authority, durable state, idempotency, diagnostics and credentials for each entry.
 
-**Scope of the evidence.** The entries come from source at the revisions named in the inventory. Installed units, published workflows and schedules were not inspected, and a file in Git does not prove that something runs. [#403](https://github.com/RayzorDuff/RootedOps/issues/403) collects that evidence. Nothing here authorizes a deployment or migration.
+**Scope of the evidence.** The entries come from source at the revisions named in the inventory. Systemd unit names and states were read on the production host on 2027-01-01. Containers, published workflows and webhook authentication are still unknown ([#403](https://github.com/RayzorDuff/RootedOps/issues/403)). Nothing here authorizes a deployment or migration.
 
 ## Findings
 
@@ -12,7 +12,18 @@ This guide lists every integration between applications, says where each one sho
 4. **The replacement pattern already exists.** Catalog requests and Colorado tax metadata use an n8n schedule and a socket-activated endpoint. The ERPNext bank account list shows the pattern for selection lists: read on demand, keep no copy.
 5. **SignatureGate writes MushroomProcess tables directly** from its workflows instead of calling an interface that MushroomProcess owns.
 6. **Legacy workflows remain** from Airtable, Ecwid and Clover. Some are still marked active in their exports.
-7. **No decision is recorded** for the paths that should stay outside n8n. The proposals are in [#404](https://github.com/RayzorDuff/RootedOps/issues/404).
+7. **Paths that stay outside n8n** now have a recorded [decision](../decisions/integration-placement.md) with review triggers.
+
+## Installed units on 2027-01-01
+
+| State | Units |
+| --- | --- |
+| Running services | `dank-customer-inbox`, `dank-woo-order-inbox`, `rootedops-checkout-tax`, `rootedops-order-operator` |
+| Active timers | customer sync, USPS label, USPS tracking, commerce notifications, order admission, stock publisher |
+| Listening endpoints | catalog metadata, catalog requests, tax metadata |
+| Installed, not active | `rootedops-order-receiver`, `dank-woo-stock`, postage reconciliation, WooCommerce scheduler, catalog tax and its four participants |
+
+Three differences from the source matter. The older order inbox receiver serves orders while the maintained receiver is off. Postage accounting is installed but does not run, so its migration in #405 has no active timer to replace. The WooCommerce scheduler, which also redelivers missed order webhooks, does not run either. These are states at one moment, not proof of correct operation.
 
 ## Current structure
 
@@ -71,8 +82,8 @@ The migration moves the schedules of **Host timers and services** to n8n and kee
 | --- | --- | --- | --- | --- | --- |
 | Signed WooCommerce order webhook receiver | business | systemd-service | Native WooCommerce webhook | retain | Keep. The specification allows a native receiver that verifies and durably accepts events. |
 | Routine order admission cycle | business | systemd-timer | Timer, 60 s after the previous run | hybridize | n8n schedules one bounded run of the unchanged domain code through an authenticated socket-activated endpoint. Cash posting moves with it, as the cash decision already requires. ([#408](https://github.com/RayzorDuff/RootedOps/issues/408)) |
-| Order operator API used by the Fulfillment page | business | systemd-service | Synchronous Appsmith request | retain | Keep as the synchronous domain API and record the decision. Passing signed decisions through n8n would copy the actor token into execution data and add no durability. ([#404](https://github.com/RayzorDuff/RootedOps/issues/404)) |
-| Checkout tax calculation and verification | business | systemd-service | Synchronous request from WooCommerce checkout, 7 s limit | retain | Keep the calculation in a service: a payment-path request cannot wait for a workflow run. Which gates may refuse checkout is decided in #364 and #346. ([#404](https://github.com/RayzorDuff/RootedOps/issues/404)) |
+| Order operator API used by the Fulfillment page | business | systemd-service | Synchronous Appsmith request | retain | Keep as the synchronous domain API. |
+| Checkout tax calculation and verification | business | systemd-service | Synchronous request from WooCommerce checkout, 7 s limit | retain | Keep the synchronous service. Which gates may refuse checkout is decided in #364 and #346. |
 | Colorado tax administration metadata | reference-data | n8n-endpoint | n8n schedule, every 6 h | retain | Conforms. Policy evidence needs durability, so the cache stays. |
 | Operator-authorized catalog requests | business | n8n-endpoint | n8n schedule, every minute | retain | Conforms. This is the reference pattern for the workers that still use host timers. |
 | ERPNext Item Group refresh | reference-data | n8n-endpoint | n8n schedule, every 5 minutes | migrate | Read the list on demand through an authenticated n8n webhook, as the ERPNext bank account list does. Keep the queued refresh as fallback until accepted, then remove the 5-minute schedule. ([MushroomProcess#217](https://github.com/RayzorDuff/MushroomProcess/issues/217)) |
@@ -82,12 +93,12 @@ The migration moves the schedules of **Host timers and services** to n8n and kee
 | Customer fulfillment and shipment notifications | business | systemd-timer | Timer, 60 s after the previous run | hybridize | First migration. n8n schedules one bounded run of the unchanged code through an authenticated endpoint and shows failed and held events. The ledger stays authoritative and is not replayed. ([#405](https://github.com/RayzorDuff/RootedOps/issues/405)) |
 | Actual postage accounting to ERPNext | business | systemd-timer | Timer, 2 min after the previous run | hybridize | Same endpoint pattern as notifications, after that migration is accepted. Make the ERPNext origin a reviewed setting. ([#405](https://github.com/RayzorDuff/RootedOps/issues/405)) |
 | Customer profile sync between WooCommerce and ERPNext | business | untracked-host-units | Webhook receiver dank-customer-inbox, timer dank-customer-sync (15 s), ERPNext scheduler (5 min) | hybridize | Put the units under version control first. Then n8n schedules the inbound worker; ERPNext keeps validation and requests projection through n8n. ([#406](https://github.com/RayzorDuff/RootedOps/issues/406)) |
-| Hand-installed legacy commerce units | business | untracked-host-units | dank-woo-stock, dank-woo-order-inbox and dank-woo-mp-publication units | retire | Confirm on the host that each has a maintained replacement and no pending work, then disable and remove it in an approved change. ([#403](https://github.com/RayzorDuff/RootedOps/issues/403)) |
+| Hand-installed legacy commerce units | business | untracked-host-units | dank-woo-stock, dank-woo-order-inbox and dank-woo-mp-publication units | retire | Replace the running order inbox receiver with the maintained one first: confirm one receiver, the same inbox and no pending work. Then remove both old units in an approved change. ([#403](https://github.com/RayzorDuff/RootedOps/issues/403)) |
 | Commerce resume and shutdown observation | infrastructure | systemd-service | Boot and shutdown | retain | Host lifecycle. Approved in docs/engineering/decisions/commerce-standing-authorization.md. Each migration must update its unit map. |
 | Google and Meta replacement feeds | business | manual | Operator command; writes local files | migrate | If recurring feeds are approved in #155, schedule and publish them with n8n, not a timer. ([#155](https://github.com/RayzorDuff/RootedOps/issues/155)) |
 | SignatureGate cash deposit to ERPNext | business | n8n | Authenticated webhook from Appsmith | retain | Conforms. Bind query values as parameters at the next change. |
 | ERPNext bank account list | reference-data | n8n | Authenticated webhook from Appsmith | retain | Conforms. Reference pattern for selection lists: on demand, clear failure, no stored copy. |
-| Bank statement CSV import to ERPNext | business | n8n | Webhook upload | consolidate | The export now requires header authentication. Decide whether the protected Plaid synchronization replaces it; otherwise move the parser behind a RootedOps ERPNext method. ([#404](https://github.com/RayzorDuff/RootedOps/issues/404)) |
+| Bank statement CSV import to ERPNext | business | n8n | Webhook upload | retain | Keep as an authenticated fallback until Plaid coverage and reconciliation are verified. |
 | Plaid bank transactions | app-internal | app-scheduler | ERPNext scheduler, hourly | retain | Native ERPNext banking integration, hardened in place. Moving it would copy bank credentials to n8n. |
 | Salary slip email | app-internal | app-scheduler | ERPNext scheduler, every 10 min | retain | Native application job inside ERPNext. |
 | OrgWorks account provisioning | business | n8n | n8n worker over a PostgreSQL ledger (draft PR #181) | retain | Keeps the n8n design of #178. Not on main and not audited further here; its exports must be added to this inventory when it merges. ([#178](https://github.com/RayzorDuff/RootedOps/issues/178)) |
@@ -98,9 +109,9 @@ The migration moves the schedules of **Host timers and services** to n8n and kee
 
 | Integration | Kind | Runs as | Trigger | Disposition | Target |
 | --- | --- | --- | --- | --- | --- |
-| USPS postage purchase and cancellation | business | systemd-timer | Timer, 30 s after the previous run | retain | Keep the restricted purchasing worker: it spends money and holds carrier credentials that n8n must not have. Record the decision. ([#404](https://github.com/RayzorDuff/RootedOps/issues/404)) |
+| USPS postage purchase and cancellation | business | systemd-timer | Timer, 30 s after the previous run | retain | Keep the restricted purchasing worker. n8n may request work through narrow authenticated interfaces, without the carrier credentials. |
 | USPS tracking poll | business | systemd-timer | Timer, 10 min after the previous run | hybridize | n8n schedules the existing read-only poll through the endpoint pattern. ([#405](https://github.com/RayzorDuff/RootedOps/issues/405)) |
-| USPS carrier pickup jobs | business | manual | Operator command | hybridize | Decide with the label worker. Ordinary pickup scheduling should not need a terminal. ([#404](https://github.com/RayzorDuff/RootedOps/issues/404)) |
+| USPS carrier pickup jobs | business | manual | Operator command | hybridize | Schedule, read and cancel pickups from n8n through an endpoint that cannot buy postage. ([#405](https://github.com/RayzorDuff/RootedOps/issues/405)) |
 | WooCommerce order list, links and package steps | business | n8n | Authenticated webhooks from Appsmith | hybridize | Keep the two external routes. Retire routes that only run SQL once no page uses them. Make the WooCommerce origin a setting and return a correlation ID. ([#409](https://github.com/RayzorDuff/RootedOps/issues/409)) |
 | Cash receipt webhook | business | n8n | Authenticated webhook | consolidate | Internal database call. Use the guarded function directly from Appsmith, as the Cash Desk does, then retire the route. ([#409](https://github.com/RayzorDuff/RootedOps/issues/409)) |
 | Print claim and receipt for label printers | hardware | n8n | Authenticated webhook from the print daemon | retain | Narrow authenticated interface for remote printers. |
@@ -129,7 +140,7 @@ The migration moves the schedules of **Host timers and services** to n8n and kee
 
 | Phase | Goal | Starts when |
 | --- | --- | --- |
-| 1 | Collect installed evidence; record decisions on paths outside n8n | Operator approves the read-only collection |
+| 1 | Finish the installed evidence | The operator runs the container and workflow collection |
 | 2 | Customer notifications, customer sync, on-demand selection lists | Phase 1 evidence for the affected units |
 | 3 | Postage accounting, USPS tracking, catalog tax, cross-repository fixes | Notifications accepted in n8n |
 | 4 | Stock publication, then order admission | Phase 3 accepted; commerce acceptance work closed |
@@ -141,18 +152,14 @@ Risk and remote visibility set the order: notifications change no money or stock
 
 | Phase | Integration | Drift | Depends on | Issue |
 | --- | --- | --- | --- | --- |
-| 1 | Order operator API used by the Fulfillment page | Appsmith calls an external service directly instead of an n8n workflow. | none | [#404](https://github.com/RayzorDuff/RootedOps/issues/404) |
-| 1 | Checkout tax calculation and verification | No recorded approval of this non-n8n path. The private TLS route accepts only the host erp.danks.store. | `colorado-tax-metadata` | [#404](https://github.com/RayzorDuff/RootedOps/issues/404) |
-| 1 | USPS postage purchase and cancellation | No recorded approval of this non-n8n path. | none | [#404](https://github.com/RayzorDuff/RootedOps/issues/404) |
-| 1 | Hand-installed legacy commerce units | No unit source in Git. Current installation state is unknown. | `runtime-evidence` | [#403](https://github.com/RayzorDuff/RootedOps/issues/403) |
-| 1 | Bank statement CSV import to ERPNext | Overlaps with Plaid. Posts straight to the ERPNext resource API without a source record. | `plaid-sync` | [#404](https://github.com/RayzorDuff/RootedOps/issues/404) |
+| 1 | Hand-installed legacy commerce units | No unit source in Git. On 2027-01-01 the order inbox receiver was running, the stock timer was disabled, and no publication unit was installed. | `runtime-evidence` | [#403](https://github.com/RayzorDuff/RootedOps/issues/403) |
 | 2 | ERPNext Item Group refresh | A schedule, endpoint and stored copy only to fill a selection list. | none | [MushroomProcess#217](https://github.com/RayzorDuff/MushroomProcess/issues/217) |
 | 2 | Customer fulfillment and shipment notifications | Notifications and a business schedule outside n8n; failures are not visible remotely. | `runtime-evidence` | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
 | 2 | Customer profile sync between WooCommerce and ERPNext | The installed units exist only in an archived guide. Backup fencing and ERPNext upgrades name the timer, and fencing refuses a host without it, so a rebuilt host is incomplete. ERPNext calls WooCommerce from its own scheduler. | `runtime-evidence` | [#406](https://github.com/RayzorDuff/RootedOps/issues/406) |
 | 3 | Catalog tax reconciliation and four participant services | One timer and up to four resident services distribute data that changes rarely. Release 1.8.0 does not enable the four-participant path. | `checkout-tax` | [#252](https://github.com/RayzorDuff/RootedOps/issues/252) |
 | 3 | Actual postage accounting to ERPNext | Business schedule outside n8n. The unit and the code pin the ERPNext origin. | `commerce-notifications` | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
 | 3 | USPS tracking poll | Read-only carrier polling needs neither purchase authority nor a host timer. | `commerce-notifications` | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
-| 3 | USPS carrier pickup jobs | Routine business action that needs shell access. | `usps-label` | [#404](https://github.com/RayzorDuff/RootedOps/issues/404) |
+| 3 | USPS carrier pickup jobs | Routine business action that needs shell access. | `usps-label` | [#405](https://github.com/RayzorDuff/RootedOps/issues/405) |
 | 3 | WooCommerce order list, links and package steps | One route pins the shop origin. Failures leave no record an operator can find later. | none | [#409](https://github.com/RayzorDuff/RootedOps/issues/409) |
 | 3 | Cash receipt webhook | None; lifecycle change only. | none | [#409](https://github.com/RayzorDuff/RootedOps/issues/409) |
 | 3 | Legacy Ecwid fulfillment API | Internal actions through webhooks. Confirm the installed state and inbound authentication. | none | [#409](https://github.com/RayzorDuff/RootedOps/issues/409) |
