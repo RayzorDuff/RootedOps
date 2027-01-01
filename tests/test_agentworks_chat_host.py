@@ -58,6 +58,14 @@ class ChatHostTest(unittest.TestCase):
         self.assertEqual(after, before)
         self.assertFalse((self.root / host.GATES).exists())
 
+    def test_a_time_zone_is_set_for_the_chat_host_only_when_named(self):
+        host.Host(dict(self.config, timezone="America/Denver"), self.root).apply(memory=False)
+        self.assertIn("Environment=TZ=America/Denver\n", (self.home / host.DROPIN).read_text())
+        path = self.root / "chat.json"
+        path.write_text(json.dumps(dict(self.config, timezone="Mars/Olympus")))
+        with self.assertRaises(host.ActivationError):
+            host.load_config(path)
+
     def test_rollback_keeps_later_changes_to_the_account_settings(self):
         machine = host.Host(self.config, self.root)
         machine.apply(memory=False)
