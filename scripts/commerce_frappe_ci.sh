@@ -55,3 +55,29 @@ if ! bench --site erp-test.danks.store run-tests "${scope[@]}" > /tmp/native-tes
   exit 1
 fi
 cat /tmp/native-tests.log
+[[ -z "${COMMERCE_TEST_MODULE:-}" ]] || exit 0
+# Integration identities survive a real backup and restore, and a check of the restored site writes nothing (#302).
+identity_restore() { (cd sites && ../env/bin/python -m rootedops_commerce.tests.identity_restore "$@") 2>&1 | tee /tmp/identity.log || {
+  text=$(tail -c 2500 /tmp/identity.log); text=${text//'%'/%25}; echo "::error title=Identity restore::${text//$'\n'/%0A}"; exit 1; }; }
+identity_restore issue erp-test.danks.store
+bench --site erp-test.danks.store backup --backup-path /tmp/identity-backup > /dev/null
+database=$(ls /tmp/identity-backup/*-database.sql.gz)
+identity_restore dump "$database"
+bench new-site restored.localhost --db-host 127.0.0.1 --db-port 3306 --db-root-username root \
+  --db-root-password synthetic-ci-only --admin-password synthetic-ci-only --mariadb-user-host-login-scope='%'
+bench --site restored.localhost --force restore "$database" --db-root-username root --db-root-password synthetic-ci-only
+# set_key SITE [SOURCE]: the source site's encryption key, or a new one.
+set_key() { ./env/bin/python - "$@" <<'PY'
+import json, sys
+from cryptography.fernet import Fernet
+read = lambda site: json.load(open(f"sites/{site}/site_config.json"))
+config = read(sys.argv[1])
+config["encryption_key"] = read(sys.argv[2])["encryption_key"] if len(sys.argv) > 2 else Fernet.generate_key().decode()
+json.dump(config, open(f"sites/{sys.argv[1]}/site_config.json", "w"), indent=1)
+PY
+}
+# A restored database beside another key: refused, not repaired.
+set_key restored.localhost
+identity_restore restored restored.localhost another
+set_key restored.localhost erp-test.danks.store
+identity_restore restored restored.localhost original
