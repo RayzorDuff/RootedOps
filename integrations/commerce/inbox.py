@@ -304,7 +304,7 @@ class Inbox:
         fields = ('order_id', 'latest_receipt', 'pending', 'leased', 'review', 'done')
         return [dict(zip(fields, row)) for row in rows]
 
-    def routine_order_ids(self, site, cutoff, *, due_only=False, cash=False):
+    def routine_order_ids(self, site, cutoff, *, due_only=False, cash=False, processors=()):
         with self.connect() as db:
             if due_only:
                 rows = db.execute("""WITH scoped AS (
@@ -328,14 +328,15 @@ class Inbox:
                     WHERE state='done' AND financial_completed_at IS NULL
                       AND payload ? 'channel_tax_evidence'
                       AND payload->>'status' IN ('processing','completed')
-                      AND (payload->>'payment_processor' IN ('clover','no_payment_required')
+                      AND (payload->>'payment_processor' = ANY(%s)
                            OR (%s AND payload->>'payment_processor'='cash'))
                       AND payload->'refunds'='[]'::jsonb
                       AND (last_error IS NULL OR last_error='routine_financial_retry')
                       AND (financial_next_attempt_at IS NULL OR financial_next_attempt_at<=now())
                       AND (financial_lease_until IS NULL OR financial_lease_until<now())
                 ) SELECT external_order_id FROM due GROUP BY external_order_id
-                  ORDER BY min(received_at),external_order_id LIMIT 32""", (site, cutoff, cash)).fetchall()
+                  ORDER BY min(received_at),external_order_id LIMIT 32""",
+                    (site, cutoff, ['clover', 'no_payment_required', *sorted(processors)], cash)).fetchall()
             else:
                 rows = db.execute("""SELECT DISTINCT external_order_id FROM commerce_inbox
                     WHERE provider='woocommerce' AND site_key=%s AND received_at >= %s::timestamptz
