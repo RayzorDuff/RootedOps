@@ -1,4 +1,4 @@
-"""ERP-side boundary for explicitly enabled routine Clover admission."""
+"""ERP-side boundary for explicitly enabled routine order admission."""
 from datetime import date, datetime
 import hashlib
 import hmac
@@ -8,6 +8,7 @@ import re
 import frappe
 
 from rootedops_commerce import live_order
+from rootedops_commerce.capture_processors import admitted, policy_account
 from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.tax_contract import _money
 
@@ -238,7 +239,7 @@ def stage_scope(event, values, *, operator_decision=None):
         if operator_decision is not None:
             raise ValueError('Cash orders have no guided operator decision')
         cash_scope(event, quote, policy)
-    elif (policy.get('gift_only') is True or event.get('payment_processor') != 'clover' or not event.get('processor_payment_id')
+    elif (policy.get('gift_only') is True or not admitted(event.get('payment_processor'), policy) or not event.get('processor_payment_id')
           or _money(event['total']) <= 0
           or datetime.fromisoformat(quote['paid_at_gmt']).date().isoformat() != day):
         raise ValueError('Order lacks routine paid checkout evidence')
@@ -321,10 +322,11 @@ def checkout_for_state(state, order, *, shipment=False):
 
 def verify_capture(data, state, order, capture_config):
     policy = policy_for(data['site_key'])
+    merchant, clearing = policy_account(data['processor'], policy)
     if (policy.get('gift_only') is True or data['routine_policy_id'] != policy['policy_id']
             or state.revision != data['source_revision']
-            or capture_config.get('merchant_id') != policy['merchant_id']
-            or capture_config.get('clearing_account') != policy['clearing_account']
+            or capture_config.get('merchant_id') != merchant
+            or capture_config.get('clearing_account') != clearing
             or capture_config.get('company') != policy['company']
             or order.company != policy['company'] or order.selling_price_list != policy['selling_price_list']
             or order.docstatus not in (0, 1) or order.currency != 'USD' or order.grand_total <= 0

@@ -20,7 +20,7 @@ The adapter contract is in [Commerce](../specifications/commerce.md#payment-proc
 | Local delivery and pickup milestones (#175) | Implemented in source | MushroomProcess 091, 092, 114. Live operator acceptance of all three methods is open |
 | Funding, fee and payout plan | Neutral; draft entries only | `settlement_contract.py` names no processor; the ERPNext posting service around it is Clover-only |
 | Replaceable adapter, account routing, attempt rules | Added with this document | Contract and synthetic tests; no worker uses routing or attempts yet |
-| ERPNext capture posting for a second processor | Missing | `clover_payment.py`, `routine_order.py` and `order_service.py` accept only `clover` |
+| ERPNext capture posting for a second processor | Added, off by default | `capture_processors.py`; the order worker cannot send such evidence yet |
 | MushroomProcess match for a second processor | Missing | `mp_commerce_match_payment` requires the literal `clover` |
 | Order worker, completion and WordPress clearance for a second processor | Missing | Gateway map, `standing-clover-v1`, `clover_payments` checks |
 | Card for an order placed as cash | Missing | Cash tax proof is refused once the payment method changes; card captures must be paid on the checkout day |
