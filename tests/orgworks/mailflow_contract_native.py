@@ -137,7 +137,12 @@ def run(directory, container, revision):
         request = gateway.execute("SELECT orgworks.submit(%s,'dank',%s,'Contract recipient',%s,%s,%s)",
                                   (actor, address, person, uuid4(), SERVICES)).fetchone()[0]
         gateway.execute("SELECT orgworks.approve(%s,%s)", (actor, request))
-        job = ledger.execute("SELECT request_id, name, lease FROM orgworks.claim()").fetchone()
+        # Earlier requests can surface human checkpoints, which carry no lease.
+        while True:
+            job = ledger.execute("SELECT request_id, name, lease FROM orgworks.claim()").fetchone()
+            assert job, "the approved mailbox step was not claimable"
+            if job[2] is not None:
+                break
         assert job[:2] == (request, "mailbox"), job
         assert ledger.execute("SELECT orgworks.finish(%s,%s,%s,'completed',%s)", (*job, uuid4())).fetchone()[0]
         return request
