@@ -805,6 +805,29 @@ python3 scripts/install_n8n_workflows.py --sudo-docker publish --workflow-id RoC
    line within a few minutes; the first scheduled execution appears in the n8n
    execution list without a manual run.
 
+**Optional: refresh lists on demand.** Without this step, **Refresh Lists** in
+Inventory & Commerce Mapping waits for the next scheduled run. **RootedOps - Catalog
+Lookup** runs the queued refresh within seconds. It accepts no parameters, executes no
+catalog request and uses the two endpoints enabled above.
+
+1. Import it. It is not part of the default installation because it needs a credential:
+
+```bash
+python3 scripts/install_n8n_workflows.py --sudo-docker --workflow "n8n/RootedOps - Catalog Lookup.json" install
+```
+
+2. In n8n, create a **Header Auth** credential used only for this webhook, with a new
+   random value, and select it in *Webhook - Catalog Lookup*. Without one, n8n refuses
+   every call.
+3. Publish it: `install_n8n_workflows.py --sudo-docker publish --workflow-id RoCatLookup00001`.
+4. Enter the same credential in the Appsmith datasource `mushroomprocess-catalog-lookup`
+   (MushroomProcess `appsmith/datasources.json`).
+
+Importing a newer export of this workflow removes the selected credential and unpublishes
+it; repeat steps 2 and 3. To stop on-demand refreshes, unpublish it: the page then uses the
+scheduled run. It saves no execution data, because the incoming request holds the
+credential. ERPNext refreshes are recorded in MushroomProcess, where the page shows failures.
+
 **Reading the n8n execution list.** Successful, failed and manual executions are
 kept (pruned by `EXECUTIONS_DATA_MAX_AGE` and `EXECUTIONS_DATA_PRUNE_MAX_COUNT`).
 Each dispatcher execution ends on one named node and records the outcome in its
