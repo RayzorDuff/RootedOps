@@ -194,6 +194,43 @@ class Selection(unittest.TestCase):
                 Fake("signaturegate-db", "core-compose"),
                 Fake("appsmith-artifacts", "mushroomprocess-db", "signaturegate-db")]
 
+    def test_blocked_full_plan_reports_independent_components_and_writes_no_plan(self):
+        components = self.components()
+        ran = []
+
+        def behaviour(cid, outcome):
+            def preflight(ctx):
+                ran.append(cid)
+                if outcome == "raise":
+                    raise RuntimeError("database unreachable")
+                return dc.ComponentResult(ok=outcome == "ok", status=outcome, error=None if outcome == "ok" else "drift")
+            return preflight
+
+        for blocker in ("blocked", "raise"):
+            ran.clear()
+            for component, outcome in zip(components, ("ok", "ok", blocker, "ok")):
+                component.preflight = behaviour(component.descriptor.component_id, outcome)
+            with tempfile.TemporaryDirectory() as directory:
+                state = Path(directory) / "state"
+                coordinator = orchestrator.DeploymentOrchestrator(components=components, state_dir=state)
+                arguments = dict(mode="in-place-upgrade", deployment_dir=Path(directory), environment_id="ci",
+                                 hostname_suffix="-test3", repos={}, target_override={"deployment_dir": directory},
+                                 backup_receipt=Path(__file__))
+                with self.assertRaises(orchestrator.OrchestratorError) as caught:
+                    coordinator.plan(**arguments)
+                self.assertIn("--only-component core-compose --only-component mushroomprocess-db", str(caught.exception))
+                self.assertFalse((state / "deployment-plan.json").exists())
+                report = json.loads((state / "discovery-report.json").read_text())
+                statuses = {c["component_id"]: c["status"] for c in report["components"]}
+                self.assertEqual(statuses, {"core-compose": "ready", "mushroomprocess-db": "ready",
+                                            "signaturegate-db": "blocked", "appsmith-artifacts": "blocked_by_dependency"})
+                self.assertNotIn("appsmith-artifacts", ran)
+                # The independent selection plans; selecting the blocked component still refuses.
+                self.assertTrue(coordinator.plan(**arguments, only_components=["mushroomprocess-db"])["plan_sha256"])
+                for selected in ("signaturegate-db", "appsmith-artifacts"):
+                    with self.assertRaisesRegex(orchestrator.OrchestratorError, "signaturegate-db"):
+                        coordinator.plan(**arguments, only_components=[selected])
+
     def test_selection_includes_prerequisites_and_reports_the_rest(self):
         with tempfile.TemporaryDirectory() as directory:
             coordinator = orchestrator.DeploymentOrchestrator(components=self.components(), state_dir=Path(directory))

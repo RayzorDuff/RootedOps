@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- A blocked `deploy-plan` now reports every component and names the independent ones that can be selected (#384). It still writes no applicable plan.
+
 - Deploy SignatureGate schema changes through the coordinated deployment (#384): `deploy-plan` reports pending migrations from the project's own planner, apply dumps, migrates and verifies, and `--only-component` limits a plan to one project and its dependencies. See [SignatureGate deployment](docs/operations/signaturegate-deployment.md). Not deployed.
 - AgentWorks 0.1.3 (development increment toward 0.2.0): opt-in conversational chat agents without execution tools, scoped history search through a pinned Dejavu release, and selective ChatGPT import with linked revisions of changed conversations (#368, #208). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - CI runs component acceptance suites only when a change can affect them, with shared and unrecognised paths running everything, weekly and release-candidate full runs, and one gate check per workflow. No required-check settings change.
