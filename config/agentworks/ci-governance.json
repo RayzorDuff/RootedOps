@@ -1,0 +1,21 @@
+{
+  "kind": "rootedops.ci_governance",
+  "schema_version": 1,
+  "repositories": {
+    "RayzorDuff/RootedOps": {
+      "default_branch": "main",
+      "enforcement": "ruleset",
+      "rules": ["deletion", "non_fast_forward", "pull_request"],
+      "required": [
+        {"context": "ERPNext Payroll Lifecycle Acceptance", "app_id": 15368}
+      ],
+      "proposed": [
+        {"context": "AgentWorks Acceptance", "app_id": 15368},
+        {"context": "Commerce Foundation Acceptance", "app_id": 15368},
+        {"context": "Commerce Integration Acceptance", "app_id": 15368},
+        {"context": "ERPNext Image Acceptance", "app_id": 15368},
+        {"context": "Fresh Host Recovery Acceptance", "app_id": 15368}
+      ]
+    }
+  }
+}
