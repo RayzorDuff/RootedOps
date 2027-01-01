@@ -2,7 +2,7 @@
 """Read-only inventory of the installed applications a coordinated deployment touches (#384).
 
 Reads image identities, application versions, n8n workflow publication state and
-PostgreSQL facts from running containers. It changes nothing, restarts nothing
+inbound authentication, and PostgreSQL facts from running containers. It changes nothing, restarts nothing
 and never reads environment variables, credentials or application rows.
 
   umask 077
@@ -37,11 +37,17 @@ N8N_WORKFLOWS = (
     "if(type!=='sqlite'){console.log(JSON.stringify({db_type:type}));process.exit(0)}"
     "const {DatabaseSync}=require('node:sqlite');"
     "const db=new DatabaseSync((process.env.N8N_USER_FOLDER||'/home/node/.n8n')+'/database.sqlite',{readOnly:true});"
-    "const rows=db.prepare('SELECT id,name,activeVersionId FROM workflow_entity ORDER BY name').all();"
+    "const rows=db.prepare('SELECT w.id,w.name,w.active,w.activeVersionId,w.nodes AS draft,h.nodes AS published "
+    "FROM workflow_entity w LEFT JOIN workflow_history h ON h.versionId=w.activeVersionId ORDER BY w.name').all();"
+    # Only the kind of each inbound node, its authentication setting and whether a credential is selected.
+    "const inbound=s=>s?JSON.parse(s).filter(n=>/\\.(webhook|formTrigger|chatTrigger|mcpTrigger)$/.test(n.type)&&!n.disabled)"
+    ".map(n=>({node:n.name,type:n.type,authentication:String((n.parameters||{}).authentication||'none'),"
+    "credential_selected:Object.keys(n.credentials||{}).length>0})):null;"
     "const busy=db.prepare(\"SELECT status,count(*) AS n FROM execution_entity "
     "WHERE status IN ('running','new','waiting') AND deletedAt IS NULL GROUP BY status\").all();"
     "console.log(JSON.stringify({db_type:type,"
-    "workflows:rows.map(r=>({id:r.id,name:r.name,published_version:r.activeVersionId||null})),"
+    "workflows:rows.map(r=>({id:r.id,name:r.name,published_version:r.activeVersionId||null,"
+    "active:!!r.active,inbound_published:inbound(r.published),inbound_draft:inbound(r.draft)})),"
     "unfinished_executions:Object.fromEntries(busy.map(r=>[r.status,r.n]))}))"
 )
 POSTGRES_FACTS = (
@@ -89,6 +95,30 @@ def n8n(docker: Docker, container: str) -> dict:
             **json.loads(docker('exec', container, 'node', '-e', N8N_WORKFLOWS).splitlines()[-1])}
 
 
+def unauthenticated(facts: dict) -> list[str]:
+    """Published inbound nodes that n8n itself does not authenticate, or that lack their credential."""
+    found = []
+    for workflow in facts.get('workflows', []):
+        if not (workflow['published_version'] or workflow['active']):
+            continue
+        nodes = workflow['inbound_published']
+        if nodes is None:
+            found.append(f"{workflow['name']} [{workflow['id']}]: published version could not be read")
+            continue
+        for node in nodes:
+            if node['authentication'] == 'none':
+                found.append(f"{workflow['name']} [{workflow['id']}] {node['node']}: no authentication")
+            elif not node['credential_selected'] and node['authentication'] != 'n8nUserAuth':
+                found.append(f"{workflow['name']} [{workflow['id']}] {node['node']}: no credential selected")
+    return found
+
+
+def containers(docker: Docker) -> list[dict]:
+    """Every container's name, image, state and published ports. Never its environment, labels or command."""
+    rows = docker('ps', '--all', '--format', '{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}').splitlines()
+    return [dict(zip(('name', 'image', 'state', 'status', 'ports'), row.split('|'))) for row in sorted(rows)]
+
+
 def appsmith(docker: Docker, container: str) -> dict:
     return {'version': json.loads(docker('exec', container, 'cat', '/opt/appsmith/info.json'))['version']}
 
@@ -114,6 +144,7 @@ def collect(docker: Docker, targets: dict) -> dict:
             facts.update(image(docker, container))
             if kind == 'n8n':
                 facts.update(n8n(docker, container))
+                facts['inbound_to_review'] = unauthenticated(facts)
             elif kind == 'appsmith':
                 facts.update(appsmith(docker, container))
             else:
@@ -123,6 +154,10 @@ def collect(docker: Docker, targets: dict) -> dict:
             facts['problem'] = str(exc)
             report['ok'] = False
         report['applications'][name] = facts
+    try:
+        report['containers'] = containers(docker)
+    except InventoryError as exc:
+        report.update(ok=False, containers_problem=str(exc))
     return report
 
 
@@ -149,6 +184,10 @@ def main(argv=None) -> int:
         print(f"{name}: " + (f"PROBLEM {facts['problem']}" if 'problem' in facts else
                              f"{facts.get('version') or facts.get('server_version')} "
                              f"qualified={facts['version_qualified']}"))
+    if 'containers_problem' in report:
+        print(f"containers: PROBLEM {report['containers_problem']}")
+    for finding in report['applications'].get('n8n', {}).get('inbound_to_review', []):
+        print(f'REVIEW {finding}')
     print(f'report written to {args.output}')
     return 0 if report['ok'] else 1
 
