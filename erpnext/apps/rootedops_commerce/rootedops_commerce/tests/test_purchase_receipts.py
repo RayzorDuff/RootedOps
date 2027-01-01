@@ -85,6 +85,8 @@ class TestPurchaseReceipts(IntegrationTestCase):
         self.assertEqual([dict(batch_no=self.batch, stock_qty='100')], line['batches'])
         self.assertEqual(before, frappe.db.count('Stock Ledger Entry'))
         draft = make_purchase_return(receipt.name)
+        # A return posts after its receipt. The current time fails whenever the site clock has not reached 09:30.
+        draft.update(dict(set_posting_time=1, posting_date=self.day, posting_time='10:30:00'))
         draft.items[0].update(dict(qty=-1, received_qty=-1, stock_qty=-50, serial_and_batch_bundle=None,
                                    use_serial_batch_fields=1, batch_no=self.batch))
         draft.insert()
