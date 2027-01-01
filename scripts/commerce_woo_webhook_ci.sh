@@ -82,6 +82,12 @@ mkdir -p "$GITHUB_WORKSPACE/.ci/screenshots"
 docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$GITHUB_WORKSPACE:/work" -v "$fixture:/facts:ro" \
   mcr.microsoft.com/playwright/python:v1.55.0-noble bash -c \
   'pip install -q --target /tmp/pw playwright==1.55.0 && PYTHONPATH=/tmp/pw python /work/scripts/commerce_product_family_browser_ci.py --facts /facts/families.json --screenshots /work/.ci/screenshots'
+# ERP search texts and hidden products, first with WordPress alone and then with Rank Math.
+curl -fsS --retry 2 https://downloads.wordpress.org/plugin/seo-by-rank-math.1.0.285.zip -o "$fixture/rank-math.zip"
+echo "ff732a4a30c3947122bbe83417573a5c48d39c26b6c627e46f955abba46dbbc4  $fixture/rank-math.zip" | sha256sum -c
+cp wordpress/rootedops-commerce/rootedops-commerce.php "$fixture/wordpress/wp-content/mu-plugins/rootedops-commerce-seo.php"
+python3 scripts/commerce_search_indexing_ci.py
+rm "$fixture/wordpress/wp-content/mu-plugins/rootedops-commerce-seo.php"
 cp wordpress/dank-mu-plugins/rootedops-jurisdiction.php "$fixture/wordpress/wp-content/mu-plugins/"
 # A taxed variation order, booked in ERPNext and refunded. WordPress must trust the local tax verifier.
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext 'subjectAltName=IP:127.0.0.1' \
