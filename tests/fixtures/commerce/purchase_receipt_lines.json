@@ -1,0 +1,145 @@
+{
+  "contract": "rootedops.purchase_receipt_lines",
+  "version": 1,
+  "source": {
+    "system": "erpnext",
+    "time_zone": "America/Denver"
+  },
+  "query": {
+    "company": "Synthetic Farm",
+    "posted_from": "2026-11-01",
+    "posted_to": "2026-11-20",
+    "item_codes": [
+      "SYN-BAGGED",
+      "SYN-MALT",
+      "SYN-SOY",
+      "SYN-TWEEN"
+    ]
+  },
+  "observed_at": "2026-11-20T18:00:00.000000Z",
+  "complete": true,
+  "lines": [
+    {
+      "source_key": "erpnext:Synthetic Farm:Purchase Receipt:SYN-PRE-0001:synrow0001",
+      "receipt": "SYN-PRE-0001",
+      "row": "synrow0001",
+      "docstatus": 1,
+      "erp_status": "To Bill",
+      "item_code": "SYN-SOY",
+      "item_name": "Syn-Soy",
+      "description": "",
+      "supplier": "SYN-SUP-1",
+      "supplier_name": "Synthetic Supplier One",
+      "qty": "2",
+      "rejected_qty": "1",
+      "returned_qty": "0",
+      "uom": "Bag",
+      "conversion_factor": "50",
+      "stock_qty": "100",
+      "stock_uom": "Pound",
+      "warehouse": "Stores - SF",
+      "batches": [],
+      "vendor_lot": null,
+      "purchase_order": null,
+      "posting_date": "2026-11-02",
+      "posting_time": "09:30:00",
+      "received_at": "2026-11-02T16:30:00.000000Z",
+      "modified_at": "2026-11-02T17:00:00.000000Z"
+    },
+    {
+      "source_key": "erpnext:Synthetic Farm:Purchase Receipt:SYN-PRE-0001:synrow0002",
+      "receipt": "SYN-PRE-0001",
+      "row": "synrow0002",
+      "docstatus": 1,
+      "erp_status": "To Bill",
+      "item_code": "SYN-MALT",
+      "item_name": "Syn-Malt",
+      "description": "",
+      "supplier": "SYN-SUP-1",
+      "supplier_name": "Synthetic Supplier One",
+      "qty": "10",
+      "rejected_qty": "0",
+      "returned_qty": "0",
+      "uom": "Kg",
+      "conversion_factor": "1",
+      "stock_qty": "10",
+      "stock_uom": "Kg",
+      "warehouse": "Stores - SF",
+      "batches": [
+        {
+          "batch_no": "SYN-BATCH-A",
+          "stock_qty": "6"
+        },
+        {
+          "batch_no": "SYN-BATCH-B",
+          "stock_qty": "4"
+        }
+      ],
+      "vendor_lot": null,
+      "purchase_order": null,
+      "posting_date": "2026-11-02",
+      "posting_time": "09:30:00",
+      "received_at": "2026-11-02T16:30:00.000000Z",
+      "modified_at": "2026-11-02T17:00:00.000000Z"
+    },
+    {
+      "source_key": "erpnext:Synthetic Farm:Purchase Receipt:SYN-PRE-0002:synrow0003",
+      "receipt": "SYN-PRE-0002",
+      "row": "synrow0003",
+      "docstatus": 1,
+      "erp_status": "To Bill",
+      "item_code": "SYN-TWEEN",
+      "item_name": "Syn-Tween",
+      "description": "",
+      "supplier": "SYN-SUP-2",
+      "supplier_name": "Synthetic Supplier Two",
+      "qty": "1",
+      "rejected_qty": "0",
+      "returned_qty": "0",
+      "uom": "Gallon Liquid (US)",
+      "conversion_factor": "1",
+      "stock_qty": "1",
+      "stock_uom": "Gallon Liquid (US)",
+      "warehouse": "Stores - SF",
+      "batches": [
+        {
+          "batch_no": "SYN-BATCH-T",
+          "stock_qty": "1"
+        }
+      ],
+      "vendor_lot": null,
+      "purchase_order": null,
+      "posting_date": "2026-11-05",
+      "posting_time": "09:30:00",
+      "received_at": "2026-11-05T16:30:00.000000Z",
+      "modified_at": "2026-11-05T17:00:00.000000Z"
+    },
+    {
+      "source_key": "erpnext:Synthetic Farm:Purchase Receipt:SYN-PRE-0002:synrow0004",
+      "receipt": "SYN-PRE-0002",
+      "row": "synrow0004",
+      "docstatus": 1,
+      "erp_status": "To Bill",
+      "item_code": "SYN-BAGGED",
+      "item_name": "Syn-Bagged",
+      "description": "",
+      "supplier": "SYN-SUP-2",
+      "supplier_name": "Synthetic Supplier Two",
+      "qty": "4",
+      "rejected_qty": "0",
+      "returned_qty": "0",
+      "uom": "Bag",
+      "conversion_factor": "1",
+      "stock_qty": "4",
+      "stock_uom": "Bag",
+      "warehouse": "Stores - SF",
+      "batches": [],
+      "vendor_lot": null,
+      "purchase_order": null,
+      "posting_date": "2026-11-05",
+      "posting_time": "09:30:00",
+      "received_at": "2026-11-05T16:30:00.000000Z",
+      "modified_at": "2026-11-05T17:00:00.000000Z"
+    }
+  ]
+}
