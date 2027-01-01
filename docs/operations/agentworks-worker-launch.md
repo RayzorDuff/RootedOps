@@ -117,12 +117,13 @@ A maintenance `ai_worker_orchestration.py hold` (including the one `deploy` take
 
 ## What ends access
 
-Delete, archive and the rest are Omnigent's own controls. The server reports a deletion to the broker; nothing else ends a lease early.
+Delete, archive and the rest are Omnigent's own controls. The server reports a deletion to the broker, and an archive where [lifecycle cleanup](agentworks-session-lifecycle.md) is turned on; nothing else ends a lease early.
 
 | Event | The session's assignment |
 | --- | --- |
 | Delete the session (or a parent of it) | Revoked; its GitHub tokens are revoked and no more are issued |
-| Stop, archive | Kept until it expires |
+| Stop | Kept until it expires |
+| Archive | Kept until it expires; revoked with `lifecycle.archive` |
 | Resume | Same session, same assignment; nothing is extended |
 | Fork | The new session gets nothing |
 | Switch host or Linux account | Nothing moves; the other account has no assignment |
@@ -143,7 +144,7 @@ A template lets an authenticated client ask for a worker for one issue. A reques
 
 `POST /agentworks/launch/api` with `{"op": "request", "args": {"template": "rootedops-issues", "repository": "OWNER/NAME", "issue": 12}}`, signed in to Omnigent. The template alone decides repositories, permissions, host and lifetime; issue text is never read. The same template and issue is one request, so a repeated event adds nothing and does not restart finished work. `max_open` limits open requests per template, and a maintenance hold refuses new ones. `request-status` reports `awaiting-approval`, `active` or `ended`. `sudo rootedops-github requests` lists them and `clear-request ID` removes one so that it can be asked again.
 
-Omnigent 0.24.0 has no event trigger or hook that runs before a session starts, so nothing here watches GitHub, starts a session unattended or reports back to the issue.
+Nothing here watches GitHub, starts a session unattended or reports back to the issue. Omnigent 0.24.0's GitHub automation template is a polling agent session and cannot yet submit these requests; see [0.1.6](../agentworks/releases/0.1.6.md#correction-omnigent-0240-has-a-github-trigger).
 
 ## Sign-ins and leases
 
@@ -311,3 +312,23 @@ Use a disposable repository first. Record the commit and each result.
 4. Confirm that nothing available in a worker session can approve a launch.
 5. `hold` shows `launch_page: updated` and a preview is refused; `resume-work` restores it.
 6. Confirm that expiry and **Revoke access** stop `git` and `gh`, and that an existing session and a restarted host are unaffected.
+
+## Queued work
+
+The supervised launcher keeps jobs across waves in the orchestration store (`~/.local/state/rootedops/ai-orchestration.db` of the operator). It is not a scheduler: nothing is launched until you run it and approve.
+
+```bash
+python3 scripts/omnigent_cli_smoke.py --manifest wave.json --enqueue   # queue; launches and grants nothing
+python3 scripts/omnigent_cli_smoke.py --queue                          # states, reasons and what is eligible
+python3 scripts/omnigent_cli_smoke.py --queue-run                      # preview
+python3 scripts/omnigent_cli_smoke.py --queue-run --apply              # approve and launch what is eligible now
+python3 scripts/omnigent_cli_smoke.py --queue-done WAVE/JOB            # you confirm it is finished
+python3 scripts/omnigent_cli_smoke.py --queue-cancel WAVE/JOB
+```
+
+- Jobs take the same fields as [wave manifests](#operator-cli-wave-manifests). `after` may also name `WAVE/JOB` of an earlier submission.
+- Eligible jobs go by priority, then age. A dependency is met only by `--queue-done`.
+- A job refused for capacity or a provider cooldown (`--failures`) stays `pending` with the reason.
+- A queued job lapses after 7 days. Submitting the same job again changes nothing; a changed job needs a new `wave_id`.
+- A job that may have reached provisioning is `uncertain` and never dispatched again. Inspect it, then mark it done or cancelled and submit new work under a new `wave_id`.
+- `--status --manifest` does not apply to a queue run; its receipt path is shown by `--queue`.

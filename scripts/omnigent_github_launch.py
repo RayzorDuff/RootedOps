@@ -36,7 +36,7 @@ CLOCK_SKEW = 120
 BIND_MINUTES = 30           # default: a launch that never gets a session loses its access after this long
 MAX_REQUESTS = 200          # automation requests kept
 # The first group is forwarded for a signed-in user. The second is the Omnigent server's own view of its sessions.
-LIFECYCLE_OPS = ("launch-session-ended", "launch-bound-sessions", "launch-orphans")
+LIFECYCLE_OPS = ("launch-session-ended", "launch-session-archived", "launch-bound-sessions", "launch-orphans")
 OPS = ("launch-options", "launch-plan", "launch-approve", "launch-bind", "launch-status", "launch-revoke",
        "launch-pending", "launch-request", "launch-request-status", *LIFECYCLE_OPS)
 SESSION = re.compile(r"[A-Za-z0-9_-]{4,128}")
@@ -493,6 +493,7 @@ class Launch:
         for item in self.broker.assignments():
             if item["session_id"] not in session_ids:
                 continue
+            self.broker.retire(item, "deleted")
             if item["state"] in ("active", "suspended"):
                 receipt = self.broker.end(item, "revoked", "session deleted")
                 ended.append(dict(receipt, session=item["session_id"]))
@@ -500,6 +501,23 @@ class Launch:
                 ended.append({"id": item["id"], "state": item["state"], "session": item["session_id"],
                               "unconfirmed_revocations": self.broker.unconfirmed(item["id"])})
         return {"ended": ended}
+
+    def session_archived(self, session_ids=None, **_):
+        """Omnigent archived these. Access ends for good; unarchiving needs a new approval. Off until configured."""
+        require = self.lib.require
+        require(isinstance(session_ids, list) and 0 < len(session_ids) <= 1000
+                and all(isinstance(s, str) and SESSION.fullmatch(s) for s in session_ids), "Invalid session IDs")
+        if not self.broker.lifecycle_settings()["archive"]:
+            return {"enabled": False, "ended": []}
+        ended = []
+        for item in self.broker.assignments():
+            if item["session_id"] not in session_ids:
+                continue
+            self.broker.retire(item, "archived")
+            if item["state"] in ("active", "suspended"):
+                receipt = self.broker.end(item, "revoked", "session archived")
+                ended.append(dict(receipt, session=item["session_id"]))
+        return {"enabled": True, "ended": ended}
 
     def bound_sessions(self, **_):
         return {"sessions": sorted(i["session_id"] for i in self.broker.assignments()
@@ -535,6 +553,7 @@ class Launch:
             return self.approve(**args)
         plain = {"launch-pending": self.pending, "launch-request": self.open_request,
                  "launch-request-status": self.request_status, "launch-session-ended": self.session_ended,
+                 "launch-session-archived": self.session_archived,
                  "launch-bound-sessions": self.bound_sessions, "launch-orphans": self.orphans}
         if op in plain:
             return plain[op](**args)

@@ -243,6 +243,12 @@ CREATE TABLE IF NOT EXISTS effects (
   record TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS queue_jobs (
+  job_key TEXT PRIMARY KEY,
+  seq INTEGER NOT NULL UNIQUE,
+  state TEXT NOT NULL,
+  record TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS handoffs (
   handoff_id TEXT PRIMARY KEY,
   task_id TEXT NOT NULL,

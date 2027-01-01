@@ -30,7 +30,9 @@ No upstream Symphony software is installed, vendored or version-pinned by Rooted
 | Native harness execution, pinned agents and model selection | Implemented | [Native web integration](omnigent-native-web-integration.md) |
 | Providers, quotas and usage monitoring | Implemented: inventory and free providers. In review: billing guard, usage and performance evidence (#309). Planned: request pacing, Team allowance reporting ([#281](https://github.com/RayzorDuff/RootedOps/issues/281)) | [Worker routing](../decisions/omnigent-worker-routing.md) |
 | Routing and scheduling | Implemented: dry-run recommendation, and priority and dependencies within a supervised wave. Planned: automatic selection and scheduling ([#216](https://github.com/RayzorDuff/RootedOps/issues/216)) | [Worker routing](../decisions/omnigent-worker-routing.md) |
-| Shared-host capacity admission and reconciliation | In review; opt-in, synthetic telemetry only | [Host capacity](../../operations/agentworks-capacity.md), [0.1.5 evidence](../context/agentworks-0.1.5-evidence.md) |
+| Shared-host capacity admission and reconciliation | Implemented: opt-in; activation not yet accepted on a host | [Host capacity](../../operations/agentworks-capacity.md), [0.1.5 evidence](../context/agentworks-0.1.5-evidence.md) |
+| Session retirement on Archive and Delete, ownership-checked process cleanup and workspace reclamation | In review; opt-in, fabricated and test-owned processes only | [Session lifecycle](../../operations/agentworks-session-lifecycle.md) |
+| Queue of supervised work across waves | In review; operator-run, not a scheduler | [Queued work](../../operations/agentworks-worker-launch.md#queued-work) |
 | Task reservation, assignment and worker handoff | Implemented | [Task orchestration](../decisions/omnigent-task-orchestration.md) |
 | Issue-driven onboarding, supervised launch, completion and archival (Symphony) | In review | [#327](https://github.com/RayzorDuff/RootedOps/pull/327) |
 | Compatible host and harness admission, revocation on session deletion, abandoned-launch and revocation recovery | In review; real server with stand-in GitHub and model | [Start a worker](../../operations/agentworks-worker-launch.md#what-ends-access), [#368](https://github.com/RayzorDuff/RootedOps/issues/368) |
@@ -86,7 +88,7 @@ One contract serves the page and automation: the broker's launcher operations, r
 
 A deletion Omnigent confirms ends that session's access. Absence, disconnection and restarts do not. Reports are recorded before the deletion and replayed until the broker acknowledges them; this runs inside the server, with no new service or timer. Fork, another host or account, and a new session never inherit access.
 
-Omnigent 0.24.0 offers no hook before session creation, no deletion event and no event-triggered tasks, so admission and deletion reporting wrap two internal methods, version-pinned with the other shims. An upstream hook for each would replace them ([#318](https://github.com/RayzorDuff/RootedOps/issues/318)).
+Omnigent 0.24.0 offers no hook before session creation and no deletion event, and its GitHub trigger is a polling agent session rather than a server event ([0.1.6](../../agentworks/releases/0.1.6.md#correction-omnigent-0240-has-a-github-trigger)), so admission and deletion reporting wrap two internal methods, version-pinned with the other shims. An upstream hook for each would replace them ([#318](https://github.com/RayzorDuff/RootedOps/issues/318)).
 
 ## Conversation and memory
 
@@ -101,7 +103,7 @@ Omnigent 0.24.0 offers no hook before session creation, no deletion event and no
 
 ## Maintenance responsibility
 
-AgentWorks is responsible for taking worker infrastructure out of service and returning it safely: holding new assignments, draining active workers, preserving unpublished work, stopping sessions programmatically, finding orphaned or stale processes, reporting resource use, restarting in dependency order, verifying readiness before releasing the hold, and rolling back or recovering from a partial window. No tool does this yet; [#331](https://github.com/RayzorDuff/RootedOps/issues/331) tracks it. Until then an operator does it by hand and confirms that no session is active before restarting a host service.
+AgentWorks is responsible for taking worker infrastructure out of service and returning it safely: holding new assignments, draining active workers, preserving unpublished work, stopping sessions programmatically, finding orphaned or stale processes, reporting resource use, restarting in dependency order, verifying readiness before releasing the hold, and rolling back or recovering from a partial window. Parts exist (launch hold, [session cleanup](../../operations/agentworks-session-lifecycle.md)); no tool does the whole window. [#331](https://github.com/RayzorDuff/RootedOps/issues/331) tracks it. Until then an operator does it by hand and confirms that no session is active before restarting a host service.
 
 Recovery has two layers: RootedOps captures and restores the control plane; AgentWorks defines what worker state must be captured, reconstructed or never restored, and how interrupted work continues.
 

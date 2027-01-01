@@ -171,6 +171,38 @@ Use the procedure above; these are the additions. Nothing new is enforced by dep
 
 **Rollback:** remove the `admission` key from the broker configuration, then the steps below. The previous broker ignores the new table.
 
+## Deploying 0.1.6
+
+Use the procedure above; these are the additions. Nothing new is ended or enforced by deploying.
+
+**Before deploying:** as for 0.1.5. Record `rootedops-github list` and `python3 scripts/agentworks_reconcile.py --token-file ...`.
+
+**Restarts:** the broker (new unit type) and the Omnigent server (the lifecycle enforcement file changed).
+
+**Validate the configuration**
+
+```bash
+sudo rootedops-github check-config        # {"ok": true, "problems": []}
+rootedops-github ping                     # ready, and the admission state
+rootedops-github health
+```
+
+**Accept** (each is outstanding until recorded with the commit)
+
+- [ ] `sudo systemctl restart rootedops-github-broker && rootedops-github ping` succeeds with no delay between them.
+- [ ] A managed launch still reports READY.
+- [ ] `sudo rootedops-github admission enable`, then `--apply`, then [supervised acceptance](agentworks-capacity.md#supervised-acceptance).
+- [ ] With a synthetic session that starts a detached `sleep` in its workspace and one outside it: `rootedops-github end-execution ASSIGNMENT` lists exactly those and the runner's processes, and no host daemon or other session's.
+- [ ] [Turn lifecycle on](agentworks-session-lifecycle.md#turn-it-on), archive that session, and within two minutes `rootedops-github lifecycle` shows `access: ended` and `execution: absent`; another open session still works.
+- [ ] Unarchive it: no access returns.
+- [ ] Reclaim its workspace; check the recovery copy.
+
+Stop and turn `lifecycle` off if anything outside the synthetic session is listed as `owned`.
+
+**Rollback:** remove `lifecycle` and `admission` from the broker configuration (`sudo rootedops-github admission disable --apply` for the latter), then the steps below. The previous broker ignores the new records. Revoked assignments stay revoked.
+
+**Operator decisions:** whether Archive revokes; whether the broker may end leftover processes; whether to enable admission with the default estimates; which of the leftover processes found on 2027-01-01 to clear by hand first.
+
 ## Rollback
 
 ```bash
