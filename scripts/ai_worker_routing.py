@@ -104,6 +104,8 @@ FAILURE_CODES = {
     "unauthenticated": "auth_failed",
 }
 RATE_LIMIT_COOLDOWN_SECONDS = 300
+MAX_STATED_COOLDOWN_SECONDS = 7 * 86400
+CAPACITY_FRESH_SECONDS = 120
 
 
 class RoutingError(ValueError):
@@ -566,8 +568,15 @@ def classify_failure(event, *, now=None):
         result["retry_not_before"] = iso(parse_time(event.get("reset_at")))
     elif category == "rate_limited":
         result["allowance_effect"] = "cooldown"
-        result["retry_not_before"] = iso(parse_time(result["occurred_at"])
-                                         + dt.timedelta(seconds=RATE_LIMIT_COOLDOWN_SECONDS))
+        occurred_at = parse_time(result["occurred_at"])
+        until = occurred_at + dt.timedelta(seconds=RATE_LIMIT_COOLDOWN_SECONDS)
+        # A provider's own retry or reset time may only lengthen the cooldown, within a bound.
+        after = event.get("retry_after_seconds")
+        stated = [parse_time(event.get("reset_at"))]
+        if isinstance(after, int) and not isinstance(after, bool) and 0 < after <= MAX_STATED_COOLDOWN_SECONDS:
+            stated.append(occurred_at + dt.timedelta(seconds=after))
+        limit = occurred_at + dt.timedelta(seconds=MAX_STATED_COOLDOWN_SECONDS)
+        result["retry_not_before"] = iso(max([until] + [min(t, limit) for t in stated if t]))
     elif category in ("context_limit", "output_limit"):
         tokens = event.get("context_tokens")
         result["allowance_effect"] = "none"
@@ -1024,6 +1033,8 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor,
         problems.append(reason("duration_exceeds_limit", "anticipated duration exceeds the worker limit",
                                expected=task["expected_minutes"], limit=limit))
 
+    problems += capacity_problems(worker, host, task, state, now, ledger)
+
     if problems:
         return {"worker_id": worker["worker_id"], "eligible": False, "reasons": problems,
                 "allowance": allowance}
@@ -1185,6 +1196,9 @@ def recommend(tasks, policy, state, *, failures=(), reservations=None, now=None,
             host = hosts[worker["host_name"]]
             resource = state["resources"].get((worker["host_name"], worker["provider"]))
             bounded = best["allowance"].get("bounded_probe")
+            if state.get("host_capacity") is not None:
+                machine = "machine:" + host.get("machine", host["host_name"])
+                ledger[machine] = ledger.get(machine, 0) + 1
             for key in best["allowance"].get("pools", []):
                 ledger[key] = round(ledger.get(key, 0) + best["allowance"].get("estimated_consumption", 0), 4)
             if bounded:
@@ -1210,6 +1224,28 @@ def recommend(tasks, policy, state, *, failures=(), reservations=None, now=None,
 
 
 # --------------------------------------------------------------------- CLI
+
+def capacity_problems(worker, host, task, state, now, ledger):
+    """Shared physical-host room from a broker ``capacity`` report, when one was supplied (#216).
+
+    Without a report nothing is said about capacity; the launch itself is still gated by the broker. Every
+    account on one machine draws on the same room, so selections in one run are counted per machine.
+    """
+    report = state.get("host_capacity")
+    if report is None:
+        return []
+    observed = parse_time(report.get("observed_at"))
+    if observed is None or not 0 <= (now - observed).total_seconds() + 5 <= CAPACITY_FRESH_SECONDS + 5 \
+            or report.get("telemetry_problems"):
+        return [reason("host_capacity_unknown", "the host capacity report is stale or incomplete")]
+    room = (report.get("admissible_now") or {}).get(host["linux_account"], {})
+    left = room.get(task.get("workload", "development"))
+    if left is None:
+        return [reason("host_capacity_unknown", "the report says nothing about this account and workload")]
+    if left - ledger.get("machine:" + host.get("machine", host["host_name"]), 0) < 1:
+        return [reason("host_capacity_deferred", "the shared execution host has no room now; try again later")]
+    return []
+
 
 def read_json_files(paths):
     items = []
@@ -1238,6 +1274,7 @@ def main(argv=None):
             p.add_argument("--request", required=True, help="task request JSON (object or list)")
             p.add_argument("--failures", action="append", default=[], help="classified failure events JSON")
             p.add_argument("--reservations", help="JSON mapping quota pool key to reserved fraction")
+            p.add_argument("--capacity", help="output of `rootedops-github capacity` for the execution host")
             p.add_argument("--premium-reserve", type=float,
                            help="premium allowance fraction to keep for complex work (overrides policy)")
             p.add_argument("--now", help="evaluation time (ISO-8601, for reproducible review)")
@@ -1273,6 +1310,8 @@ def main(argv=None):
                               "rejected": state["rejected"], "warnings": state["warnings"]}, indent=2))
             return 1 if state["rejected"] else 0
         reservations = json.loads(Path(args.reservations).read_text()) if args.reservations else None
+        if args.capacity:
+            state["host_capacity"] = json.loads(Path(args.capacity).read_text())
         results = recommend(read_json_files([args.request]), policy, state,
                             failures=read_json_files(args.failures), reservations=reservations, now=now,
                             premium_reserve_override=args.premium_reserve)

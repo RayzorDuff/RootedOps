@@ -408,10 +408,48 @@ class RecommendationTests(unittest.TestCase):
                 run(bad)
 
 
+class HostCapacityTests(unittest.TestCase):
+    """#216: accounts on one physical host share its room."""
+
+    def capacity(self, rooted=1, dank=1, age=0, problems=()):
+        room = lambda n: {"development": n}  # noqa: E731
+        return {"observed_at": (NOW - dt.timedelta(seconds=age)).isoformat(), "telemetry_problems": list(problems),
+                "admissible_now": {"ai-rooted": room(rooted), "ai-dank": room(dank)}}
+
+    def recommend(self, tasks, report):
+        pol = policy()
+        for host in pol["hosts"]:
+            host["machine"] = "one-linode"
+        envelopes = healthy_fleet()
+        state = routing.ingest(envelopes, pol, now=NOW, profiles=PROFILES, transport=attested(envelopes))
+        state.update(local_health={}, host_capacity=report)
+        return routing.recommend(tasks, pol, state, now=NOW)
+
+    def test_one_machine_is_counted_once_across_accounts(self):
+        first, second = self.recommend([task(), task(task_id="t2")], self.capacity())
+        self.assertEqual(first["decision"], "recommended")
+        self.assertEqual(second["decision"], "no_eligible_worker")
+        self.assertIn("host_capacity_deferred", codes(second, "rooted/codex"))
+        self.assertIn("host_capacity_deferred", codes(second, "dank/agy"))
+
+    def test_stale_or_incomplete_capacity_is_not_room(self):
+        for report in (self.capacity(5, 5, age=600), self.capacity(5, 5, problems=[{"code": "telemetry_stale"}])):
+            result = self.recommend([task()], report)[0]
+            self.assertIn("host_capacity_unknown", codes(result, "rooted/codex"))
+
+
 class FailureTests(unittest.TestCase):
     def failure(self, code, **kw):
         return routing.classify_failure(dict({"worker_id": "rooted/codex", "code": code,
                                               "occurred_at": NOW.isoformat()}, **kw), now=NOW)
+
+    def test_a_stated_retry_time_lengthens_the_cooldown_within_a_bound(self):
+        after = lambda **kw: routing.parse_time(self.failure("http_429", **kw)["retry_not_before"]) - NOW  # noqa: E731
+        self.assertEqual(after(), dt.timedelta(seconds=300))
+        self.assertEqual(after(retry_after_seconds=3600), dt.timedelta(hours=1))
+        self.assertEqual(after(retry_after_seconds=5), dt.timedelta(seconds=300))
+        self.assertEqual(after(retry_after_seconds=True), dt.timedelta(seconds=300))
+        self.assertEqual(after(reset_at=(NOW + dt.timedelta(days=30)).isoformat()), dt.timedelta(days=7))
 
     def test_context_limit_is_not_subscription_exhaustion(self):
         event = self.failure("context_length_exceeded", context_tokens=100000)
