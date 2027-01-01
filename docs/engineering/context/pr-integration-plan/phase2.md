@@ -74,10 +74,10 @@ Two gaps against approved decisions remain in the feature PRs:
 |---|---|
 | #448, #449, #450–#454 hosted checks | Passed, including skipped-by-impact jobs; no failures |
 | #449 payroll tests in the recreated ERPNext images | 177 tests passed |
-| #455 | No failures at capture; 5 checks pending on the last, documentation-only commit |
+| #455 | Passed, with skipped-by-impact jobs |
 | #456 | One failure: the intermittent Appsmith publish error first seen on #417; the same fix passes in #451 |
 | MushroomProcess #239 | 16 passed, 2 failed: both the shipping job, which needs the unapplied patch |
-| Combined rehearsal #457 | One conflict (`docs/README.md`) and one cross-bundle defect (inventory entries), both fixed; hosted result on the PR |
+| Combined rehearsal #457 | One conflict (`docs/README.md`) and one cross-bundle defect (inventory entries), both fixed; 46 checks passed at `2c702bafc4`, covering every check name on #450. The failed runs on its first head were that inventory defect |
 | SignatureGate #73, Appsmith #30, BookWorks #19 | 9/9, 2/2 and 1/1 passed |
 | mailflow #4 | No checks exist |
 

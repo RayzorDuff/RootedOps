@@ -62,9 +62,9 @@ Default branch `main` at `e77dbc3c79`. Open: 52. Recently merged: 446, 444, 430,
 | #452 | `9f23c387743e3d89ccdfde24c866713650f584af` | `cdcaf6085f` | release/1.8.1-candidate | draft | clean | 38 pass | candidate | Integration candidate: SignatureGate deployment and ERP reversal (#385-#390, #419) |
 | #453 | `ce99a12cdea1ef12c64ee6ebe6295fd79dbdb331` | `cdcaf6085f` | release/1.8.1-candidate | draft | clean | 38 pass | candidate | Integration candidate: MailFlow release tooling and OrgWorks (#180, #181, #432) |
 | #454 | `450e97e718766d647a2b4c082657a6b79b363665` | `cdcaf6085f` | release/1.8.1-candidate | draft | clean | 36 pass | candidate | Integration candidate: BookWorks publication and hostname inventory (#435, #442) |
-| #455 | `2c2bcd46d37180fc166d540e917a6726258c576c` | `cdcaf6085f` | release/1.8.1-candidate | draft | clean | 25 pass, 5 pending | candidate | Integration candidate: AgentWorks governance, isolation and roadmap (#436, #440, #441) |
+| #455 | `2c2bcd46d37180fc166d540e917a6726258c576c` | `cdcaf6085f` | release/1.8.1-candidate | draft | clean | 31 pass | candidate | Integration candidate: AgentWorks governance, isolation and roadmap (#436, #440, #441) |
 | #456 | `9f2c1a17891bbaf104b89f5cde0f958e3131752b` | `dd06e6cdd0` | feature/1-purchase-receipt-read-contract | draft | clean | 29 pass, 2 fail | #451 | Test: post the synthetic purchase return after its receipt (#1) |
-| #457 | `2c702bafc47e9ba63c4f16b6fa3a42d56eaf2afe` | `e77dbc3c79` | main | draft | clean | 20 pending | — | Rehearsal: combined 1.8.1 candidate and release bundles (do not merge) |
+| #457 | `2c702bafc47e9ba63c4f16b6fa3a42d56eaf2afe` | `e77dbc3c79` | main | draft | clean | 46 pass | — | Rehearsal: combined 1.8.1 candidate and release bundles (do not merge) |
 
 ## MushroomProcess
 
