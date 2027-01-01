@@ -21,6 +21,10 @@ class TestPurchaseReceipts(IntegrationTestCase):
         self.day = day = today()
         frappe.set_user('Administrator')
         run = frappe.generate_hash(length=6)
+        # A new site has batch tracking off. Put it back after each test.
+        setting = ('Stock Settings', 'enable_serial_and_batch_no_for_item')
+        self.addCleanup(frappe.db.set_single_value, *setting, frappe.db.get_single_value(*setting) or 0)
+        frappe.db.set_single_value(*setting, 1)
         if not frappe.db.exists('Fiscal Year', {'year_start_date': ('<=', day), 'year_end_date': ('>=', day)}):
             make('Fiscal Year', year=f'Synthetic Receipts {day[:4]}', year_start_date=f'{day[:4]}-01-01',
                  year_end_date=f'{day[:4]}-12-31')
