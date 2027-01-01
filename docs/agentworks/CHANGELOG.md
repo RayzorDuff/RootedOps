@@ -12,6 +12,8 @@ Every entry that needs an operator action says so.
 
 ## [Unreleased]
 
+- AgentWorks: worker isolation threat model, with what must be shown before worker containers are used ([#335](https://github.com/RayzorDuff/RootedOps/issues/335)).
+
 - AgentWorks: allow an explicit native Claude Auto permission-mode selection for supervised manifest launches; retain Accept Edits by default and record the requested mode in the approved wave receipt. A live supervised batch launched with native Auto requested; effective mode remains an operator UI check.
 
 - AgentWorks: add a supervised operator CLI launcher for read-only smoke tests and JSON wave manifests, including device-token renewal, scoped per-job grants, pinned checkouts, readiness checks, one batch approval and durable failure/duplicate-dispatch receipts. The single read-only smoke passed on the live 0.1.2 deployment; supervised multi-job, write-capable launches ran on AgentWorks 0.1.3 and workers published draft PRs.

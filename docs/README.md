@@ -31,6 +31,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Start a worker from the browser](operations/agentworks-worker-launch.md)
 - [Chat, history search and ChatGPT import](operations/agentworks-chat.md)
 - [Isolated AgentWorks worker containers](operations/agentworks-workers.md) (release candidate)
+- [Worker isolation threat model](engineering/specifications/worker-isolation-threat-model.md)
 - [Retiring legacy workspaces and Mac-AI](operations/agentworks-workspace-retirement.md)
 - [Moving work to another worker, and finding earlier work](operations/agentworks-reassignment.md)
 - [Exact-revision pull request check monitor](operations/agentworks-ci-monitor.md)
