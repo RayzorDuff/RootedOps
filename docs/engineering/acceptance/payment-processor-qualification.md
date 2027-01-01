@@ -21,7 +21,7 @@ The adapter contract is in [Commerce](../specifications/commerce.md#payment-proc
 | Funding, fee and payout plan | Neutral; draft entries only | `settlement_contract.py` names no processor; the ERPNext posting service around it is Clover-only |
 | Replaceable adapter, account routing, attempt rules | Added with this document | Contract and synthetic tests; the order worker picks the adapter by the order's processor; nothing uses `ProcessorDirectory` or attempts yet |
 | ERPNext capture posting for a second processor | Added, off by default | `capture_processors.py` |
-| MushroomProcess match for a second processor | Missing | `mp_commerce_match_payment` requires the literal `clover` |
+| MushroomProcess match for a second processor | In review | MushroomProcess migration 118; no account is enabled |
 | Order worker for a second processor | Added, off by default | `card_processors.py`; no adapter is qualified for live payments |
 | Operator review, guided decisions, completion and WordPress clearance for a second processor | Missing | `standing-clover-v1`, `clover_payments` checks |
 | Card for an order placed as cash | Missing | Cash tax proof is refused once the payment method changes; card captures must be paid on the checkout day |
@@ -114,7 +114,9 @@ Still open: whether the new processor gets its own clearing account (recommended
 
 ### MushroomProcess changes for a later wave
 
-No MushroomProcess file was changed.
+Items 1 and the tender rule of item 4 are in MushroomProcess migration 118 (#85), which also refuses cash and a card payment for the same order. The rest is open and belongs to card at the door and market sales.
+
+**Order of integration:** #410, #413, #415, then MushroomProcess migration 118; then set `MUSHROOMPROCESS_REVISION` in `commerce-integration.yml` to the merged commit, so that CI runs the worker against it. Either repository is safe without the other: without 118 the worker holds the orders, and without #415 nothing sends them. Install 118 before any processor is configured in RootedOps.
 
 1. `mp_commerce_match_payment`: replace the literal `clover` with an allow-list of configured processors. Return that list from `mp_commerce_capture_processors() RETURNS text[]`, which the order worker reads before it admits such an order. Keep every other check. Record environment and merchant account as columns; the key `(processor, site_key, payment_id)` cannot tell two merchant accounts apart.
 2. Add a payment attempt ledger with the rules of `payment_attempts.py`, written under the existing order lock `520052`.

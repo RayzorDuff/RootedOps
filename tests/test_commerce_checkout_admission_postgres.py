@@ -15,7 +15,9 @@ from checkout_tax import KEY_ENV, META, issue
 from customer_signals import ERPRequestError
 from inbox import Inbox, PostgresInventory
 from runtime import connect_test
+from payment_processors import ProcessorAdapter
 import cash_orders
+import payment_reconciliation
 import production_order
 
 SITE = production_order.SITE
@@ -23,6 +25,19 @@ WEBHOOK = 'synthetic-admission-webhook-secret'
 QUOTE_KEY = 'synthetic-quote-signature-key-independent'
 CASH_KEY = 'synthetic-cash-receipt-key-independent'
 WARNINGS = ['tax_unverified', 'tax_not_enforced', 'visibility_undeclared', 'woo_not_published', 'erp_content_draft']
+
+
+class Simulated(ProcessorAdapter):
+    processor, environment, capabilities = 'simulated', 'production', frozenset({'evidence'})
+
+    def __init__(self, site, merchant, environ):
+        self.site, self.merchant = site, merchant
+
+    def evidence(self, order, *, reviewed_order):
+        return dict(processor=self.processor, provider_environment=self.environment, merchant_id=self.merchant,
+                    site_key=self.site, external_order_id=order['external_order_id'], verification='verified_adapter',
+                    state='captured', payment_id=order['processor_payment_id'], currency=order['currency'],
+                    captured_amount=order['total'], refunded_amount='0.00')
 
 
 @unittest.skipUnless(os.environ.get('COMMERCE_STAGING_ONLY') == '1' and os.environ.get('COMMERCE_INBOX_DSN'),
@@ -86,6 +101,8 @@ class CheckoutAdmissionTest(unittest.TestCase):
         payload = json.loads(body['payload'])
         if '.routine_cash.' in url:
             return {'message': self.post_cash(url.rpartition('.')[2], payload, body)}
+        if '.clover_payment.' in url:
+            return {'message': self.post_card(url.rpartition('.')[2], payload, body)}
         event, draft, quote = payload['event'], payload['reviewed_draft'], payload['event']['tax_quote']
         signed = json.dumps(quote, sort_keys=True, separators=(',', ':')).encode()
         self.assertEqual(payload['channel_tax_signature'], hmac.digest(QUOTE_KEY.encode(), signed, 'sha256').hex())
@@ -99,6 +116,17 @@ class CheckoutAdmissionTest(unittest.TestCase):
         name = self.staged.setdefault(event['external_order_id'], f"SYNTHETIC-SO-{event['external_order_id']}")
         paid = next((row for row in self.posted.values() if row['sales_order'] == name), {})
         return {'message': {'sales_invoice': None, 'payment_entry': None, **paid, 'sales_order': name}}
+
+    def post_card(self, method, packet, body):
+        """ERPNext's card boundary for a second processor. The native documents are covered by the ERPNext suite."""
+        signed = json.dumps(packet, sort_keys=True, separators=(',', ':')).encode()
+        self.assertEqual(body['signature'], hmac.digest(b's' * 40, signed, 'sha256').hex())
+        self.card_calls.append(method)
+        order = packet['external_order_id']
+        if method == 'reconcile_capture':
+            self.posted[order] = dict(sales_order=self.staged[order], sales_invoice='SYNTHETIC-SI-' + order,
+                                      payment_entry='SYNTHETIC-PE-' + order)
+        return self.posted.get(order, {'status': 'not_posted'})
 
     def post_cash(self, method, receipt, body):
         """ERPNext's cash boundary. The native documents are covered by the ERPNext suite."""
@@ -224,21 +252,76 @@ class CheckoutAdmissionTest(unittest.TestCase):
                 self.assertEqual(self.available(mapping), 3)
         self.assertEqual(len(self.checkout['mappings']), 24)
 
-    def test_second_processor_waits_for_mushroomprocess_and_keeps_changed_tenders_held(self):
-        from payment_processors import ProcessorAdapter
+    def qualify_simulated(self):
+        patcher = patch.multiple(production_order.card_processors, QUALIFIED={'simulated': Simulated})
+        for each in (patcher, patch.dict(os.environ, COMMERCE_CAPTURE_EVIDENCE_KEY_SIMULATED='s' * 40)):
+            each.start()
+            self.addCleanup(each.stop)
 
-        class Simulated(ProcessorAdapter):
-            processor, environment, capabilities = 'simulated', 'production', frozenset({'evidence'})
+    def accept_simulated(self, merchant='synthetic-second'):
+        """MushroomProcess migration 118 lists the account. An older schema gets only the answer, not the ability."""
+        with self.connect() as db:
+            installed = db.execute("SELECT to_regclass('public.mp_commerce_capture_accounts')").fetchone()[0]
+            if installed:
+                db.execute("""INSERT INTO mp_commerce_capture_accounts(processor,provider_environment,merchant_id,enabled,
+                    review_reference) VALUES('simulated','production',%s,true,'SYNTHETIC')""", (merchant,))
+                undo = 'DELETE FROM mp_commerce_capture_accounts'
+            else:
+                db.execute("""CREATE FUNCTION public.mp_commerce_capture_processors() RETURNS text[]
+                    LANGUAGE sql AS $$ SELECT ARRAY['clover','simulated'] $$""")
+                undo = 'DROP FUNCTION public.mp_commerce_capture_processors()'
 
-            def __init__(self, site, merchant, environ):
-                self.merchant = merchant
+        def clean():
+            with self.connect() as db:
+                db.execute(undo)
+        self.addCleanup(clean)
+        return bool(installed)
 
+    def pay_with_simulated(self, order_id, woo_id, merchant='synthetic-second'):
+        """The worker's whole path for one order, with only the processor and ERPNext simulated."""
+        self.card_calls = []
         self.config['routine_order_policy']['processors'] = {
             'simulated': dict(gateway='simulated_cards', merchant_id='synthetic-second')}
-        for patcher in (patch.dict(production_order.card_processors.QUALIFIED, simulated=Simulated),
-                        patch.dict(os.environ, COMMERCE_CAPTURE_EVIDENCE_KEY_SIMULATED='s' * 40)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.qualify_simulated()
+        installed = self.accept_simulated(merchant)
+        patcher = patch.object(production_order, 'reconcile_capture', payment_reconciliation.reconcile_capture)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        _, code = self.product(woo_id, stock=2, review=SUPPLY)
+        order = dict(self.checkout_order(order_id, woo_id, code), payment_method='simulated_cards')
+        self.deliver(order, 'processing')
+        return installed, order, self.cycle()
+
+    def recorded(self, order_id):
+        with self.connect() as db:
+            return db.execute("""SELECT o.reservation_confirmed, l.payment_entry,
+                (SELECT count(*) FROM mp_commerce_payment_matches m WHERE m.external_order_id=o.external_order_id)
+                FROM mp_commerce_orders o LEFT JOIN mp_commerce_erp_links l USING(provider,site_key,external_order_id)
+                WHERE o.external_order_id=%s""", (str(order_id),)).fetchone()
+
+    def test_second_processor_payment_is_posted_and_matched_once(self):
+        installed, order, outcome = self.pay_with_simulated(5471, 257)
+        if not installed:  # Without migration 118 the ledger refuses, and ERPNext must not have been asked to post.
+            self.assertIn(dict(order_id='5471', worked=True, capture='routine_financial_review'), outcome)
+            self.assertEqual((self.card_calls, self.recorded(5471)), ([], (False, None, 0)))
+            return
+        self.assertIn(dict(order_id='5471', worked=True, capture='confirmed'), outcome)
+        self.assertEqual(self.card_calls.count('reconcile_capture'), 1)
+        self.assertEqual(self.recorded(5471), (True, 'SYNTHETIC-PE-5471', 1))
+        self.deliver(order, 'processing', 'T12:05:00')  # A later edit of the same paid order
+        self.cycle()
+        self.assertEqual(self.card_calls.count('reconcile_capture'), 1)
+        self.assertEqual(self.recorded(5471), (True, 'SYNTHETIC-PE-5471', 1))
+
+    def test_a_payment_the_ledger_refuses_is_not_posted(self):
+        _, _, outcome = self.pay_with_simulated(5472, 258, merchant='synthetic-other')
+        self.assertIn(dict(order_id='5472', worked=True, capture='routine_financial_review'), outcome)
+        self.assertEqual((self.card_calls, self.recorded(5472)), ([], (False, None, 0)))
+
+    def test_second_processor_waits_for_mushroomprocess_and_keeps_changed_tenders_held(self):
+        self.config['routine_order_policy']['processors'] = {
+            'simulated': dict(gateway='simulated_cards', merchant_id='synthetic-second')}
+        self.qualify_simulated()
         mapping, code = self.product(256, stock=3, review=SUPPLY)
         waiting = dict(self.checkout_order(5451, 256, code), payment_method='simulated_cards')
         self.deliver(waiting, 'processing')
@@ -246,13 +329,7 @@ class CheckoutAdmissionTest(unittest.TestCase):
         self.assertEqual((self.last_error(5451), self.available(mapping)), ('gateway_review', 3))
         self.assertNotIn('5451', self.staged)
 
-        def drop():
-            with self.connect() as db:
-                db.execute('DROP FUNCTION IF EXISTS public.mp_commerce_capture_processors()')
-        self.addCleanup(drop)
-        with self.connect() as db:
-            db.execute("""CREATE FUNCTION public.mp_commerce_capture_processors() RETURNS text[]
-                LANGUAGE sql AS $$ SELECT ARRAY['clover','simulated'] $$""")
+        self.accept_simulated()
         self.deliver(dict(self.checkout_order(5452, 256, code), payment_method='simulated_cards'), 'processing')
         self.assertIn(dict(order_id='5452', worked=True, capture='not_exercised'), self.cycle())
         self.assertEqual((self.last_error(5452), self.available(mapping)), (None, 2))
