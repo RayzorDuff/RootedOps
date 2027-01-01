@@ -21,7 +21,7 @@ DEDUCTION_BOXES = {
     "Colorado FAMLI": "famli_withheld",
 }
 AMOUNTS = ("box_1", "box_2", "box_3", "box_4", "box_5", "box_6", "box_16", "box_17", "famli_withheld",
-           "famli_employer_paid")
+           "famli_not_withheld")
 
 
 def dec(value):
@@ -32,19 +32,30 @@ def cents(value):
     return dec(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def famli_premiums_due(rules, wages):
+    """The employee's own FAMLI premium on each payment of the year, in payment order."""
+    famli = rules["colorado_famli"]
+    left, due = dec(famli["wage_base"]), []
+    for amount in wages:
+        taxable = max(Decimal(0), min(dec(amount), left))
+        left -= taxable
+        due.append(cents(taxable * dec(famli["employee_rate_percent"]) / 100))
+    return due
+
+
 def employee_boxes(rules, slips, household=False):
     """``(boxes, problems)`` for one employee's slips paid in the rules' year.
 
     Each slip has ``gross_pay``, ``earnings`` and ``deductions`` as lists of
-    ``(component, amount)``, and ``famli_employer_paid``: the part of the
-    employee's own FAMLI premium that the employer paid.
+    ``(component, amount)``, and ``famli_not_withheld``: the part of the
+    employee's own FAMLI premium that was not taken from pay.
     """
     boxes = dict.fromkeys(AMOUNTS, Decimal("0.00"))
     other_earnings, other_deductions, inconsistent = set(), set(), 0
     for slip in slips:
         gross = cents(slip["gross_pay"])
         boxes["box_1"] += gross
-        boxes["famli_employer_paid"] += cents(slip.get("famli_employer_paid"))
+        boxes["famli_not_withheld"] += cents(slip.get("famli_not_withheld"))
         if abs(gross - sum((cents(amount) for _name, amount in slip["earnings"]), Decimal(0))) >= Decimal("0.01"):
             inconsistent += 1
         other_earnings |= {name for name, amount in slip["earnings"] if name not in WAGE_COMPONENTS and dec(amount)}
@@ -90,8 +101,10 @@ def employee_boxes(rules, slips, household=False):
             if abs(boxes[box] - expected) > tolerance:
                 problems.append(f"{label} withheld is {boxes[box]:,.2f}; these wages call for {cents(expected):,.2f}.")
 
-    if boxes["famli_employer_paid"]:
+    if boxes["famli_not_withheld"]:
+        days = sorted(str(slip["paid_on"]) for slip in slips if cents(slip.get("famli_not_withheld")))
         problems.append(
-            f"The employer paid {boxes['famli_employer_paid']:,.2f} of the employee's FAMLI premium. The IRS counts that "
-            "as wages in boxes 1, 3 and 5. It is not included here.")
+            f"FAMLI was not withheld on {len(days)} salary slip(s) dated {days[0]} to {days[-1]}; the employee's share is "
+            f"{boxes['famli_not_withheld']:,.2f}. If the employer paid it, the IRS counts it as wages in boxes 1, 3 and 5. "
+            "It is not included here.")
     return boxes, problems

@@ -747,6 +747,27 @@ class W2Preparation(PayrollCase):
         self.assertIn("No valid Social Security number", rows[people[2]]["review"])
 
 
+    def test_w205_famli_the_employer_paid_is_found_after_the_setting_changed(self):
+        """Slips without a record, from when the employer paid the share; the Company now says employees pay."""
+        firm, (person,), (early,) = paid_week(period=("2026-10-26", "2026-11-01"))
+        self.complete(person)
+        undated(early)
+        self.assertEqual(self.report(firm)[person]["famli_not_withheld"], 0.0)  # not taking part
+        frappe.db.set_value("Company", firm.name, {
+            "rootedops_colorado_famli_enabled": 1, "rootedops_colorado_famli_employee_rate": 0.44,
+            "rootedops_colorado_famli_wage_base": 184500, "rootedops_colorado_famli_employer_pays_employee": 0,
+            "rootedops_colorado_famli_effective_date": "2026-11-02"})
+        frappe.db.commit()
+        fixtures.work(person, fixtures.WEEK[0])
+        entry = fixtures.payroll_entry(firm, [person])
+        prepare(entry)
+        request(actions.submit_draft_salary_slips, entry)
+        row = self.report(firm)[person]
+        # 55.00 * 0.44% = 0.24 for each week
+        self.assertEqual((row["famli_withheld"], row["famli_not_withheld"], row["box_1"]), (0.24, 0.24, 110.0))
+        self.assertIn("1 salary slip(s) dated 2026-11-01", row["review"])
+
+
 class Recovery(PayrollCase):
     def recover(self, firm, apply=0):
         from rootedops_payroll.services.payment_recovery import recover_historical_payment_dates

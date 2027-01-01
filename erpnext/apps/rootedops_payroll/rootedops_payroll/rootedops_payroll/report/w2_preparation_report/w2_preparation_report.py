@@ -21,7 +21,7 @@ LABELS = (
     ("box_16", "16 State Wages (CO)"),
     ("box_17", "17 State Income Tax (CO)"),
     ("famli_withheld", "FAMLI Withheld"),
-    ("famli_employer_paid", "FAMLI Share Paid by Employer"),
+    ("famli_not_withheld", "Employee FAMLI Not Withheld"),
 )
 
 
@@ -73,15 +73,18 @@ def get_rows(company, year, household=False):
     )} if people else {}
     numbers = {employee: _social_security_number(employee) for employee in people}
 
+    participates = _took_part_in_famli(company, details)
+
     rows = []
     for employee, entry in sorted(people.items()):
+        not_withheld = _famli_not_withheld(rules, entry["slips"], details, participates)
         boxes, problems = w2_boxes.employee_boxes(rules, [
             {
                 "gross_pay": slip.gross_pay,
                 "earnings": details[slip.name]["earnings"],
                 "deductions": details[slip.name]["deductions"],
-                "famli_employer_paid": tax_context.slip_employer_amounts(slip, legacy_date=slip.posting_date)[
-                    "colorado_famli"]["employer_paid_employee_share"],
+                "paid_on": slip.paid_on,
+                "famli_not_withheld": not_withheld[slip.name],
             }
             for slip in entry["slips"] if flt(slip.gross_pay) or any(details[slip.name].values())
         ], household)
@@ -133,6 +136,29 @@ def _details(slip_names):
         ):
             found[row.parent][row.parentfield].append((row.salary_component, row.amount))
     return found
+
+
+def _took_part_in_famli(company, details):
+    return bool(cint(frappe.db.get_value("Company", company, "rootedops_colorado_famli_enabled"))) or any(
+        name == "Colorado FAMLI" and flt(amount) for rows in details.values() for name, amount in rows["deductions"])
+
+
+def _famli_not_withheld(rules, slips, details, participates):
+    """The employee's premium that each slip did not withhold.
+
+    A slip with a calculation record says what the employer paid. Older slips
+    were made under Company settings that may have changed during the year, so
+    for them the slip itself decides: no FAMLI deduction means none was withheld.
+    """
+    result = {}
+    for slip, due in zip(slips, w2_boxes.famli_premiums_due(rules, [slip.gross_pay for slip in slips])):
+        record = tax_context.provenance_of(slip)
+        withheld = any(name == "Colorado FAMLI" and flt(amount) for name, amount in details[slip.name]["deductions"])
+        if record:
+            result[slip.name] = record["employer"]["colorado_famli"]["employer_paid_employee_share"]
+        else:
+            result[slip.name] = due if participates and not withheld else 0
+    return result
 
 
 def _overtime(employee, slips):

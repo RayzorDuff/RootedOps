@@ -3,15 +3,15 @@
 import unittest
 from decimal import Decimal as D
 
-from rootedops_payroll.services.w2_boxes import employee_boxes
+from rootedops_payroll.services.w2_boxes import employee_boxes, famli_premiums_due
 from rootedops_payroll.tax import rules
 
 R2026 = rules.rules_for("2026-12-31")
 
 
-def slip(gross, federal=0, ss=None, medicare=None, colorado=0, famli=0, employer_paid=0, earnings=None, other=()):
+def slip(gross, federal=0, ss=None, medicare=None, colorado=0, famli=0, not_withheld=0, earnings=None, other=()):
     return {
-        "gross_pay": gross, "famli_employer_paid": employer_paid,
+        "gross_pay": gross, "famli_not_withheld": not_withheld, "paid_on": "2026-03-06",
         "earnings": earnings or [("Hourly Wage", gross)],
         "deductions": [
             ("Federal Withholding", federal), ("Social Security", round(gross * 0.062, 2) if ss is None else ss),
@@ -27,7 +27,7 @@ class Boxes(unittest.TestCase):
         self.assertEqual(boxes, {
             "box_1": D("2000.00"), "box_2": D("156.08"), "box_3": D("2000.00"), "box_4": D("124.00"),
             "box_5": D("2000.00"), "box_6": D("29.00"), "box_16": D("2000.00"), "box_17": D("78.00"),
-            "famli_withheld": D("8.80"), "famli_employer_paid": D("0.00")})
+            "famli_withheld": D("8.80"), "famli_not_withheld": D("0.00")})
 
     def test_social_security_stops_at_the_wage_base_and_medicare_does_not(self):
         # 184500 * 6.2% = 11439; 210000 * 1.45% = 3045; 10000 * 0.9% = 90
@@ -61,11 +61,17 @@ class Boxes(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("No W-2 is required", problems[0])
 
-    def test_famli_share_paid_by_the_employer_is_flagged_as_wages(self):
-        boxes, problems = employee_boxes(R2026, [slip(1000, employer_paid=4.4)])
-        self.assertEqual(boxes["box_1"], D("1000.00"))
+    def test_famli_not_withheld_is_flagged_as_possible_wages(self):
+        boxes, problems = employee_boxes(R2026, [slip(1000, not_withheld=4.4)] * 2 + [slip(1000, famli=4.4)])
+        self.assertEqual((boxes["box_1"], boxes["famli_withheld"], boxes["famli_not_withheld"]),
+                         (D("3000.00"), D("4.40"), D("8.80")))
         self.assertEqual(len(problems), 1)
-        self.assertIn("4.40", problems[0])
+        self.assertIn("2 salary slip(s)", problems[0])
+        self.assertIn("8.80", problems[0])
+
+    def test_famli_premium_stops_at_the_wage_base(self):
+        # 0.44%: 1000 -> 4.40; 183500 left -> 807.40; nothing after that
+        self.assertEqual(famli_premiums_due(R2026, [1000, 200000, 500]), [D("4.40"), D("807.40"), D("0.00")])
 
     def test_unknown_components_and_inconsistent_slips_are_flagged(self):
         _boxes, problems = employee_boxes(R2026, [
