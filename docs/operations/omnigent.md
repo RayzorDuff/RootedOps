@@ -305,7 +305,9 @@ To reassign issue work, keep the task and replace the attempt: record a verified
 
 #### Holding work for maintenance
 
-`hold --reason "..."` stops new reservations, workspace provisioning and prompt releases. It does not stop, message or change a running session. `drain-status` lists the active attempts, their accounts and sessions, and which have no verified checkpoint yet (`unpreserved`). Preserve or finish those before stopping a worker host; `resume-work` lifts the hold. The hold covers only work started through this store: sessions opened directly in Omnigent are not listed, so also check the web UI.
+`hold --reason "..."` stops new reservations, approvals, workspace provisioning, launch preparation and prompt releases. It does not stop, message or change a running session. `drain-status` lists the active attempts, their accounts and sessions, and which have no verified checkpoint yet (`unpreserved`). Preserve or finish those before stopping a worker host; `resume-work` lifts the hold. The hold covers only work started through this store: sessions opened directly in Omnigent are not listed, so also check the web UI.
+
+Cancelling a task does not stop its session. A cancelled task whose session may have launched stays in `drain-status` as `cancelled_unconfirmed` until `reconcile` sees every matching session closed, failed or missing, or you stop it and run `confirm-stopped TASK --evidence "..."`.
 
 #### Recovering an interrupted task
 

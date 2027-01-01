@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "note": "Shared Dell inference readiness (#286). Ships disabled: a fresh installation or TestN never contacts the Dell. Copy to /etc/agentworks/dell.json and enable only after the operator authorizes the endpoint. Qualification is never recorded here; it stays in docs/ai/worker-routing-policy.json.",
+  "enabled": false,
+  "resource_id": "dell-ollama",
+  "endpoint": "http://127.0.0.1:11435",
+  "model": "gpt-oss-mac-ai:32k",
+  "model_digest": null,
+  "context_tokens": 32768,
+  "timezone": "UTC",
+  "available_windows": null
+}

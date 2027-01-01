@@ -153,6 +153,24 @@ Use the procedure above; these are the additions. The installed version decides 
 
 **Rollback:** the steps below, then `host rollback` and `server rollback` for chat if it was changed. Revocations already made stay revoked. Deletion reports still waiting are ignored by the previous server; revoke those assignments by hand.
 
+## Deploying 0.1.5
+
+Use the procedure above; these are the additions. Nothing new is enforced by deploying.
+
+**Before deploying:** wait until no launch is in progress. Note `rootedops-github list`. If `drain-status` shows a `cancelled_unconfirmed` task, stop its session and run `confirm-stopped`.
+
+**Restarts:** the broker only. It installs `agentworks_capacity.py` and its default policy, and adds an `admissions` table to its database.
+
+**Then verify** (each is outstanding until recorded with the commit)
+
+- [ ] `rootedops-github capacity` reports the expected vCPU count, no `telemetry_problems`, and one group per running worker session.
+- [ ] `rootedops-github health` reports `"admission": "off"`.
+- [ ] `agentworks_reconcile.py --token-file ...` runs and its findings match the web UI.
+- [ ] A managed launch and `rootedops-workspace check` still report READY.
+- [ ] Only after the above, [turn admission on](agentworks-capacity.md#turn-admission-on) and do the [supervised acceptance](agentworks-capacity.md#supervised-acceptance).
+
+**Rollback:** remove the `admission` key from the broker configuration, then the steps below. The previous broker ignores the new table.
+
 ## Rollback
 
 ```bash

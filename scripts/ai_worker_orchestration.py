@@ -574,6 +574,31 @@ def hold_launch_page(command, db, *args, client=BROKER_CLIENT, runner=subprocess
     return "updated" if done.returncode == 0 else "NOT updated: " + (done.stderr or done.stdout).strip()[-300:]
 
 
+def unconfirmed_executions(store):
+    """Cancelled attempts whose native session has not been seen to stop."""
+    out = []
+    for row in store.db.execute("SELECT task_id, payload FROM events WHERE kind='execution_unconfirmed' "
+                                "ORDER BY task_id, seq").fetchall():
+        attempt_id = json.loads(row["payload"])["attempt_id"]
+        if not _attempt_events(store, row["task_id"], attempt_id, "execution_stopped"):
+            out.append(store.attempt(attempt_id))
+    return out
+
+
+def confirm_stopped(store, task_id, evidence, *, now=None, actor="operator"):
+    """The operator attests that a cancelled task's session is no longer executing."""
+    now = now or utc_now()
+    _require(isinstance(evidence, str) and evidence.strip(), "evidence_required",
+             "say how it was established that the session stopped")
+    with store.transaction():
+        found = [a for a in unconfirmed_executions(store) if a["task_id"] == task_id]
+        _require(found, "nothing_unconfirmed", "the task has no execution awaiting confirmation")
+        for attempt in found:
+            store.note(task_id, "execution_stopped", now, actor=actor,
+                       payload={"attempt_id": attempt["attempt_id"], "evidence": evidence.strip()[:300]})
+    return {"task_id": task_id, "confirmed": [a["attempt_id"] for a in found]}
+
+
 def drain_status(store):
     """What maintenance would interrupt, and whether each piece has a verified checkpoint to resume from."""
     rows = store.db.execute("SELECT task_id, attempt_id, state, session_id, worker FROM attempts "
@@ -584,6 +609,12 @@ def drain_status(store):
         active.append({"task_id": row["task_id"], "attempt_id": row["attempt_id"], "state": row["state"],
                        "session_id": row["session_id"], "linux_account": worker.get("linux_account"),
                        "verified_checkpoint": _latest_verified_checkpoint(store, row["task_id"]) is not None})
+    for attempt in unconfirmed_executions(store):
+        worker = json.loads(attempt["worker"])
+        active.append({"task_id": attempt["task_id"], "attempt_id": attempt["attempt_id"],
+                       "state": "cancelled_unconfirmed", "session_id": attempt["session_id"],
+                       "linux_account": worker.get("linux_account"),
+                       "verified_checkpoint": _latest_verified_checkpoint(store, attempt["task_id"]) is not None})
     return {"hold": maintenance_hold(store), "active": active,
             "drained": not active, "unpreserved": [a["task_id"] for a in active if not a["verified_checkpoint"]]}
 
@@ -815,6 +846,7 @@ def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operat
     now = now or utc_now()
     housekeeping(store, now)
     with store.transaction() as db:
+        require_no_maintenance_hold(store)
         task = store.task(task_id)
         _require(task["state"] in ("recommended", "awaiting_handoff"), "invalid_transition",
                  f"cannot reserve a worker for a task in {task['state']}", state=task["state"])
@@ -981,6 +1013,7 @@ def approve(store, task_id, approval_ref, *, now=None, actor="operator",
              "an approval reference is required")
     housekeeping(store, now)
     with store.transaction() as db:
+        require_no_maintenance_hold(store)
         task = store.task(task_id)
         _require(task["state"] == "awaiting_approval", "invalid_transition",
                  f"cannot approve a task in {task['state']}", state=task["state"])
@@ -1122,9 +1155,9 @@ def provision(store, task_id, provisioner, *, now=None, actor="provisioner"):
     operator may retry or release the reservation. Idempotent: an attempt that
     already has a receipt is returned unchanged.
     """
-    require_no_maintenance_hold(store)
     now = now or utc_now()
     with store.transaction():
+        require_no_maintenance_hold(store)
         task = store.task(task_id)
         _require(task["state"] == "provisioning", "invalid_transition",
                  "workspaces are provisioned after approval", state=task["state"])
@@ -1281,8 +1314,10 @@ def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator"
     silent fallback. Only deliberately legacy callers (tests) pass ``False``.
     """
     now = now or utc_now()
+    require_no_maintenance_hold(store)
     authorize_billing(store, task_id, billing, now=now, actor=actor, stage="prepare_dispatch")
     with store.transaction() as db:
+        require_no_maintenance_hold(store)
         task = store.task(task_id)
         _require(task["state"] == "provisioning", "invalid_transition",
                  "dispatch is prepared while provisioning", state=task["state"])
@@ -1463,6 +1498,7 @@ def release_prompt(store, task_id, *, now=None, actor="operator", billing=None):
     now = now or utc_now()
     authorize_billing(store, task_id, billing, now=now, actor=actor, stage="release_prompt")
     with store.transaction():
+        require_no_maintenance_hold(store)
         task = store.task(task_id)
         attempt = store.active_attempt(task_id)
         _require(attempt is not None and attempt["session_id"] and attempt["state"] == "dispatched",
@@ -1766,6 +1802,10 @@ def cancel(store, task_id, *, now=None, actor="operator", reason="operator_reque
     with store.transaction():
         attempt = store.active_attempt(task_id)
         if attempt:
+            if attempt["state"] != "planned":
+                # A launched (or possibly launched) session keeps running; drain-status must keep saying so.
+                store.note(task_id, "execution_unconfirmed", now, actor=actor,
+                           payload={"attempt_id": attempt["attempt_id"]})
             _end_attempt(store, task_id, attempt["attempt_id"], now, {"cancelled": reason}, actor)
         _close_active_reservation(store, task_id, now, "released", "cancelled", actor)
         store.transition(task_id, "cancelled", now, actor=actor, kind="cancelled", payload={"reason": reason})
@@ -2005,6 +2045,20 @@ def reconcile(store, *, now=None, sessions=None, actor="reconcile", dispatch_gra
             except OrchestrationError as exc:
                 report["operator_required"].append({"task_id": task_id, "attempt_id": attempt["attempt_id"],
                                                     "issue": exc.code})
+    with store.transaction():
+        for attempt in unconfirmed_executions(store):
+            # Only a listing that shows every matching session finished is evidence; idle can still take input.
+            seen = None if listing is None else [adapter.interpret_session(s)["status"]
+                                                 for s in listing.get(attempt["dispatch_key"], [])]
+            if seen and all(s in ("missing", "closed", "failed", "completed") for s in seen):
+                store.note(attempt["task_id"], "execution_stopped", now, actor=actor,
+                           payload={"attempt_id": attempt["attempt_id"], "evidence": "session_listing"})
+                report["actions"].append({"task_id": attempt["task_id"], "attempt_id": attempt["attempt_id"],
+                                          "action": "execution_stopped"})
+            else:
+                report["operator_required"].append({
+                    "task_id": attempt["task_id"], "attempt_id": attempt["attempt_id"],
+                    "issue": "execution_may_still_run", "resolution": "stop the session, then confirm-stopped"})
     with store.transaction() as db:
         for row in db.execute("SELECT effect_id, task_id FROM effects WHERE state='uncertain' ORDER BY effect_id"):
             report["operator_required"].append({"task_id": row["task_id"], "effect_id": row["effect_id"],
@@ -2255,6 +2309,9 @@ def build_parser():
     p = sub.add_parser("hold", help="stop new work starting, before maintenance")
     p.add_argument("--reason", required=True)
     sub.add_parser("resume-work", help="lift the maintenance hold")
+    p = sub.add_parser("confirm-stopped", help="attest that a cancelled task's session no longer runs")
+    p.add_argument("task_id")
+    p.add_argument("--evidence", required=True)
     sub.add_parser("drain-status", help="active attempts and whether each has a verified checkpoint")
     p = sub.add_parser("reconcile", help="recover after restart (never relaunches)")
     src = p.add_mutually_exclusive_group()
@@ -2308,6 +2365,8 @@ def main(argv=None):
             out = clear_maintenance_hold(store)
             told = hold_launch_page("resume-launches", args.db)
             out = out if told is None else dict(out, launch_page=told)
+        elif c == "confirm-stopped":
+            out = confirm_stopped(store, args.task_id, args.evidence, now=now, actor=a)
         elif c == "drain-status":
             out = drain_status(store)
         elif c == "queue":

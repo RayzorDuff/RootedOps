@@ -213,4 +213,128 @@ class BatchTest(unittest.TestCase):
                 self.assertEqual(send.call_count,2)
                 self.assertEqual(json.loads(p.read_text())["jobs"]["job0"]["stage"],"dispatch_uncertain")
 
+
+class AdmissionWaveTest(unittest.TestCase):
+    """#216: an approved wave larger than the host admits launches only the eligible part; the rest waits."""
+
+    load = BatchTest.load
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = pathlib.Path(temporary.name) / "state" / "wave01.json"
+        self.data = {"version": 1, "wave_id": "wave01", "sessions": [
+            {"id": f"job{i}", "worker": "ai-rooted", "lease_hours": 2, "description": f"Job {i}",
+             "repositories": [{"name": m.REPO, "branch": "main", "profiles": ["read"], "sha": "a" * 40}],
+             "handoff": "Synthetic work."} for i in range(4)]}
+        self.data["sessions"][2]["priority"] = "urgent"
+        self.data["sessions"][3]["after"] = ["job2"]
+        self.capacity, self.calls, self.api, self.fail_job = 2, [], FakeAPI("dummy"), None
+        self.reserved = set()
+
+    def broker(self, *args):
+        self.calls.append(args)
+        if args[0] == "admit":
+            decisions, free = [], self.capacity
+            for request in json.loads(args[2]):
+                admitted = free > 0
+                free -= admitted
+                if admitted and "--apply" in args:
+                    self.reserved.add(request["id"])
+                decisions.append({"id": request["id"], "decision": "admit" if admitted else "defer",
+                                  "reasons": [] if admitted else [{"code": "memory_headroom", "detail": "full"}]})
+            return {"decisions": decisions}
+        if args[0] == "release-admission":
+            self.reserved.discard(args[1])
+        if args[0] == "grant" and "--apply" not in args:
+            return {"preview": True, "action": "create", "account": m.ACCOUNT, "repositories": {m.REPO: ["read"]}}
+        return {"audit": []} if args[0] == "audit" else {}
+
+    def run_wave(self, mode="enforced", answer="LAUNCH wave01", **args):
+        inventory = {"repositories": {m.REPO: {"accounts": [m.ACCOUNT], "capabilities": ["read"]}}}
+        values = dict(manifest="unused", permission_mode=None, apply=True, resume=False, done=None, failures=None)
+        values.update(args)
+
+        def verify(api, job, session):
+            if job["id"] == self.fail_job:
+                raise m.Stop("synthetic readiness failure")
+            return {}
+
+        with patch.object(m, "manifest_load", return_value=self.load(self.data)), \
+                patch.object(m, "receipt_path", return_value=self.path), \
+                patch.object(m, "broker", side_effect=self.broker), \
+                patch.object(m, "worker", side_effect=lambda home, cmd, *a, **k: a[-1] if "git init" in cmd else ""), \
+                patch.object(m, "verify_job", side_effect=verify), \
+                patch.object(sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", return_value=answer), contextlib.redirect_stdout(io.StringIO()) as output:
+            m.manifest_main(SimpleNamespace(**values), inventory, "/home/ai-rooted", "host", "agent",
+                            {"_admission": mode}, self.api)
+        return output.getvalue()
+
+    def stages(self):
+        return {k: v["stage"] for k, v in json.loads(self.path.read_text())["jobs"].items()}
+
+    def prompts(self):
+        return [p for p, _ in self.api.posts if p.endswith("/events")]
+
+    def test_preview_reserves_nothing(self):
+        output = self.run_wave(apply=False)
+        self.assertIn("PREVIEW ONLY", output)
+        self.assertEqual((self.reserved, self.api.posts, self.path.exists()), (set(), [], False))
+
+    def test_excess_jobs_are_deferred_then_resumed_once(self):
+        self.run_wave()
+        self.assertEqual(self.stages(), {"job0": "dispatched", "job1": "deferred", "job2": "dispatched",
+                                         "job3": "waiting_dependency"})
+        self.assertEqual(len(self.prompts()), 2)
+        self.assertEqual(self.reserved, {"cli-wave01-job0", "cli-wave01-job2"})
+        reserved_at = next(i for i, c in enumerate(self.calls) if c[0] == "admit" and "--apply" in c)
+        granted_at = next(i for i, c in enumerate(self.calls) if c[0] == "grant" and "--apply" in c)
+        self.assertLess(reserved_at, granted_at)
+        with self.assertRaises(m.Stop):  # the same wave is never started again
+            self.run_wave()
+        self.run_wave(resume=True, done=["job2"], answer="RESUME wave01")
+        self.assertEqual(set(self.stages().values()), {"dispatched"})
+        self.assertEqual(len(self.prompts()), 4)
+        with self.assertRaises(m.Stop):
+            self.run_wave(resume=True, answer="RESUME wave01")
+
+    def test_resume_refuses_a_changed_manifest_and_undispatched_done(self):
+        self.run_wave()
+        with self.assertRaises(m.Stop):
+            self.run_wave(resume=True, done=["job1"], answer="RESUME wave01")
+        self.data["sessions"][1]["handoff"] = "Something else."
+        with self.assertRaises(m.Stop):
+            self.run_wave(resume=True, answer="RESUME wave01")
+        self.assertEqual(len(self.prompts()), 2)
+
+    def test_a_failure_releases_unused_reservations_and_keeps_those_jobs(self):
+        self.fail_job = "job2"  # urgent, so first
+        with self.assertRaises(m.Stop):
+            self.run_wave()
+        stages = self.stages()
+        self.assertEqual((stages["job2"], stages["job0"]), ("blocked", "deferred"))
+        self.assertNotIn("cli-wave01-job0", self.reserved)
+        self.assertEqual(self.prompts(), [])
+        status = m.wave_status(json.loads(self.path.read_text()))["jobs"]
+        self.assertIn("not retried", status["job2"]["next"])
+
+    def test_quota_exhaustion_defers_everything_and_admission_off_only_advises(self):
+        events = self.path.parent.parent / "failures.json"
+        events.write_text(json.dumps([{"worker_id": "ai-rooted/claude-native/sonnet", "code": "usage_limit_reached"}]))
+        self.run_wave(failures=str(events))
+        self.assertEqual(self.prompts(), [])
+        self.assertFalse(any(c[0] == "grant" and "--apply" in c for c in self.calls))
+        self.assertEqual(self.stages()["job0"], "deferred")
+        self.path.unlink()
+        self.capacity = 0
+        self.run_wave(mode="off")
+        self.assertEqual(len(self.prompts()), 3)
+        self.assertEqual(self.reserved, set())
+
+    def test_dependency_cycles_are_refused(self):
+        self.data["sessions"][2]["after"] = ["job3"]
+        with self.assertRaises(m.Stop):
+            self.load(self.data)
+
 if __name__=="__main__": unittest.main()

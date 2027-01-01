@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "catalog_id": "rootedops-free-inference-providers",
-  "updated": "2026-12-19",
+  "updated": "2027-01-01",
   "opencode_target_version": "2.0.32",
   "opencode_config_schema": "https://opencode.ai/config.json",
   "purpose": "Reviewed, credential-free catalog of independently authorized free API inference providers for OpenCode 2.x and RootedOps worker inventory/routing (#195). No API keys or account secrets are stored here. Providers remain disabled until operator credentials, authorization and qualification succeed.",
@@ -447,6 +447,24 @@
       "status": "existing_phase3_entry",
       "example_model": "opencode/big-pickle",
       "recommendation": "Keep as separate pending_qualification entry in worker-routing-policy.json; temporary free pricing must be rechecked before activation."
+    },
+    {
+      "id": "xai-grok",
+      "status": "blocked_no_verified_free_tier",
+      "checked_at": "2027-01-01",
+      "recommendation": "xAI Grok is not Groq. No standing free tier or credit was verified; billing is prepaid. Keep disabled unless the operator's console shows granted credits with no automatic top-up.",
+      "sources": [
+        "https://docs.x.ai/docs/key-information/billing"
+      ]
+    },
+    {
+      "id": "deepseek-official",
+      "status": "blocked_no_verified_free_tier",
+      "checked_at": "2027-01-01",
+      "recommendation": "The official API describes no free tier, so zero charge cannot be guaranteed. Use DeepSeek only through a separately verified zero-price route (for example a listed free model) with public data.",
+      "sources": [
+        "https://api-docs.deepseek.com/quick_start/pricing"
+      ]
     }
   ],
   "opencode_notes": "Format checked 2026-12-19 against the current OpenCode docs and schema (v2.6.4): top-level providers.<id> with name, env, package, settings{baseURL}, models{modelID, limit, capabilities}; {env:VAR} substitution (empty when unset); policies effects allow|deny only. The deployed pin remains @opencode/cli@2.0.32; confirm the schema on that version before applying.",
@@ -460,6 +478,21 @@
       "Cloudflare quota scope (assumed per account)",
       "Per-endpoint training policies of OpenRouter free models",
       "OpenCode 2.0.32 config schema equivalence with the current docs"
-    ]
+    ],
+    "rechecked": {
+      "checked_at": "2027-01-01",
+      "method": "unauthenticated public catalogs and public documentation; no key, account or inference",
+      "confirmed": [
+        "OpenRouter openrouter/free, google/gemma-4-31b-it:free and google/gemma-4-26b-a4b-it:free listed at zero price with tool support",
+        "OpenCode Zen big-pickle listed at zero price with tool support",
+        "OpenRouter free limits: 20 requests/minute; 50/day, or 1,000/day after at least 10 credits were purchased",
+        "Gemini unpaid tier: a project with no billing account; unpaid content may be used to improve Google products"
+      ],
+      "still_unverified": [
+        "Gemini free-tier numeric limits",
+        "Groq Free-plan limits (the published table is labelled Developer plan)",
+        "NVIDIA trial terms exclude production use; limits unpublished"
+      ]
+    }
   }
 }
