@@ -494,6 +494,21 @@ class DeploymentOrchestrator:
             raise OrchestratorError("no_components_for_mode", f"No components support mode {mode!r}")
         return active
 
+    def _report_blocked(self, mode, revisions, discovery, blockers) -> str:
+        """Write an unsealed discovery report that cannot be applied, and describe it."""
+        ready = [d["component_id"] for d in discovery if d["status"] == "ready"]
+        ensure_private_dir(self.state_dir)
+        path = self.state_dir / "discovery-report.json"
+        atomic_write_json(path, {
+            "kind": "discovery-only", "created_utc": utc_now(), "mode": mode, "revisions": revisions,
+            "components": discovery, "independently_deployable": ready,
+        })
+        message = "; ".join(blockers) + f". No plan was written. All component states: {path}."
+        if ready:
+            message += (" To deploy only what is unaffected, plan again with "
+                        + " ".join(f"--only-component {cid}" for cid in ready))
+        return message
+
     def _select(self, active: list[DeploymentComponent], requested: list[str]):
         """The requested components and everything they depend on; the rest is reported, not run."""
         by_id = {c.descriptor.component_id: c for c in active}
@@ -622,11 +637,31 @@ class DeploymentOrchestrator:
             repos={k: Path(v).resolve() for k, v in repos.items()},
             options=dict(options or {}),
         )
+        discovery: list[dict[str, Any]] = []
+        unready: set[str] = set()
         for comp in active_components:
-            res = comp.preflight(pre_ctx)
-            res_dict = res.to_dict()
+            cid = comp.descriptor.component_id
+            waiting_on = sorted(unready.intersection(comp.descriptor.prerequisites))
+            if waiting_on:
+                # Its own preflight is not run: it would describe a state that cannot be reached.
+                unready.add(cid)
+                discovery.append({"component_id": cid, "status": "blocked_by_dependency", "blocked_by": waiting_on})
+                continue
+            try:
+                res = comp.preflight(pre_ctx)
+                res_dict = res.to_dict()
+            except Exception as exc:  # one unreachable component must not hide the state of the others
+                unready.add(cid)
+                reason = f"preflight failed: {exc}"
+                preflight_blockers.append(f"{cid}: {reason}")
+                discovery.append({"component_id": cid, "status": "blocked", "reason": reason})
+                continue
             if not res.ok:
-                preflight_blockers.append(f"{comp.descriptor.component_id}: {res.error or res.status}")
+                unready.add(cid)
+                preflight_blockers.append(f"{cid}: {res.error or res.status}")
+                discovery.append({"component_id": cid, "status": "blocked", "reason": res.error or res.status})
+            else:
+                discovery.append({"component_id": cid, "status": "ready", "changes": res_dict["changes"]})
             all_external_creds.update(comp.descriptor.external_credentials)
             for m in comp.descriptor.manual_interventions:
                 all_manual.append({"component_id": comp.descriptor.component_id, **m})
@@ -644,7 +679,8 @@ class DeploymentOrchestrator:
             })
 
         if preflight_blockers:
-            raise OrchestratorError("preflight_blocked", "; ".join(preflight_blockers))
+            # Never a partial plan: report what is independent and let the operator select it.
+            raise OrchestratorError("preflight_blocked", self._report_blocked(mode, revisions, discovery, preflight_blockers))
 
         isolation_required = mode in ("fresh-install", "full-data-recovery")
         sealed_binding = dict(runtime_binding or {})

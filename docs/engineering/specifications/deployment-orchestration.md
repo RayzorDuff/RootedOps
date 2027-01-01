@@ -62,7 +62,7 @@ Existing maintained CLI tools can plug directly into `CliComponentAdapter` using
 
 ### Component selection and SignatureGate forward upgrades
 
-`plan --only-component ID` (repeatable) restricts a plan to those components and their prerequisite closure, and seals `selection` (requested, included, excluded). Without it every component of the mode is planned. Apply, verify, activate and fence act on the sealed stages only.
+A blocked preflight never yields a partial plan. It writes an unsealed `discovery-report.json` (`ready`, `blocked`, `blocked_by_dependency`); dependents of a blocked component are not preflighted. `plan --only-component ID` (repeatable) restricts a plan to those components and their prerequisite closure, and seals `selection` (requested, included, excluded). Without it every component of the mode is planned. Apply, verify, activate and fence act on the sealed stages only.
 
 `signaturegate-db` reads the pinned SignatureGate runner's `signaturegate-upgrade-report/1` report and never selects SQL itself. Existing data is current only when the live schema satisfies the target contract; table presence is not proof. Pending migrations require a sealed writer-fence reference; apply re-plans, refuses drift and open transactions, dumps, delegates, and verifies. A completed receipt from an earlier plan does not count as drift. See [SignatureGate deployment](../../operations/signaturegate-deployment.md).
 
