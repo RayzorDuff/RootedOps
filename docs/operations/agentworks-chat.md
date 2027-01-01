@@ -61,7 +61,7 @@ agentworks-memory sync      # build or refresh the indexes
 agentworks-memory status    # last run, records per scope, errors
 ```
 
-Run `sync` once before first use. After that a search first picks up any new, changed or removed Omnigent conversation in its scope. Claude Code, Codex and OpenCode transcripts refresh in the background once the index is five minutes old, so their newest messages can be missing from one search.
+HTTP 403 from `sync` while the web interface works means a proxy in front of the server refused the request; the server itself answers 401 to a missing or expired login. Run `sync` once before first use. After that a search first picks up any new, changed or removed Omnigent conversation in its scope. Claude Code, Codex and OpenCode transcripts refresh in the background once the index is five minutes old, so their newest messages can be missing from one search.
 
 A scope is private unless you name it `NAME:public`. Add `disclose_to` to say which providers may receive it; a search on behalf of any other is refused:
 
