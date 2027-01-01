@@ -1,5 +1,9 @@
 """Synthetic payroll fixtures for disposable acceptance sites. Never use on a real site."""
 
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
 import frappe
 
 SITE_SUFFIX = ".localhost"
@@ -22,6 +26,28 @@ def require_disposable_site():
         raise RuntimeError("Payroll acceptance runs only on a marked disposable site.")
 
 
+@contextmanager
+def site_clock(zone, local_time):
+    """Run as if it were ``local_time`` in a site whose time zone is ``zone``. This process only."""
+    from freezegun import freeze_time
+
+    require_disposable_site()
+    previous = frappe.db.get_single_value("System Settings", "time_zone")
+
+    def use(value):
+        frappe.db.set_single_value("System Settings", "time_zone", value)
+        frappe.db.commit()
+        frappe.clear_cache()
+
+    use(zone)
+    try:
+        instant = datetime.fromisoformat(local_time).replace(tzinfo=ZoneInfo(zone)).astimezone(timezone.utc)
+        with freeze_time(instant.replace(tzinfo=None), tick=True):
+            yield
+    finally:
+        use(previous)
+
+
 def make(doctype, **values):
     doc = frappe.get_doc(dict(doctype=doctype, **values))
     doc.insert(ignore_permissions=True, ignore_if_duplicate=True)
@@ -39,10 +65,18 @@ def _named(doctype, name, **values):
         make(doctype, **fields)
 
 
+FIRST_YEAR = 2025
+
+
+def last_year():
+    """The last year fixtures must cover: the scenarios reach 2027, and new documents are dated today."""
+    return max(2027, frappe.utils.getdate(frappe.utils.today()).year + 1)
+
+
 def ensure_global():
     """Records a setup wizard would normally have created."""
     require_disposable_site()
-    for year in (2025, 2026, 2027):
+    for year in range(FIRST_YEAR, last_year() + 1):
         if not frappe.db.exists("Fiscal Year", {"year_start_date": f"{year}-01-01"}):
             make("Fiscal Year", year=str(year), year_start_date=f"{year}-01-01", year_end_date=f"{year}-12-31")
     _named("Warehouse Type", "Transit")
@@ -89,7 +123,8 @@ def company(tag=None):
     tag = (tag or frappe.generate_hash(length=5)).upper()
     name = f"Synthetic Payroll {tag}"
     holidays = f"Synthetic Holidays {tag}"
-    make("Holiday List", holiday_list_name=holidays, from_date="2025-01-01", to_date="2027-12-31")
+    make("Holiday List", holiday_list_name=holidays, from_date=f"{FIRST_YEAR}-01-01",
+         to_date=f"{last_year()}-12-31")
     make("Company", company_name=name, abbr=tag, default_currency="USD", country="United States",
          chart_of_accounts="Standard")
     if frappe.db.exists("DocType", "Holiday List Assignment"):
