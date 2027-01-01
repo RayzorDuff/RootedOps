@@ -7,6 +7,7 @@ on:
       - 'scripts/clean_install_apps.py'
       - 'tests/test_signaturegate_database.py'
       - 'tests/signaturegate_acceptance.py'
+      - 'scripts/signaturegate_fence.py'
       - 'scripts/*n8n*.py'
       - 'tests/*n8n_project*.py'
       - '.github/workflows/signaturegate-deployment.yml'
@@ -16,10 +17,12 @@ permissions:
 env:
   # Merged SignatureGate #65, which added the planning contract.
   SIGNATUREGATE_REVISION: 4e71927e4d3d08648c9746ebeab44b30501b3e47
+  # PostgreSQL 16.13, the installed server version.
+  SG_DB_IMAGE: postgres@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59
 jobs:
   disposable-database:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,7 +59,7 @@ jobs:
       N8N_IMAGE: ${{ matrix.image }}
       N8N_EXPECTED_VERSION: ${{ matrix.version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,6 +70,7 @@ jobs:
           repository: RayzorDuff/SignatureGate
           ref: ${{ env.SIGNATUREGATE_REVISION }}
           path: signaturegate
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

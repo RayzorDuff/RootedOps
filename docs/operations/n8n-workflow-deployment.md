@@ -40,6 +40,8 @@ Production runs n8n **2.16.1** (`n8nio/n8n@sha256:ad20607cdd24bac004ec44804b6b8d
 
 The restart is `docker restart -t 60` on the n8n container, once, after publication. It interrupts **every** workflow on that instance for the time n8n takes to start, so include it in the approved window. Without the option, an update of a published workflow is refused before anything changes; pass it on `plan` too, where it changes nothing. The catalog `publish` and `unpublish` commands have the same limitation on 2.16.1 and report `restart_required: true` unless the restart is allowed. Readiness does not prove webhooks are registered: smoke-check them afterwards.
 
+The writer fence restarts n8n twice on 2.16.1: after unpublishing, to drop timers and triggers still held in memory, and after republishing, without which nothing is served. Draining happens before the first restart, and a failed drain leaves the record for a rerun.
+
 `SignatureGate coordinated deployment` runs both versions, pinned by digest, and records the image identity and reported version in its job summary.
 
 `docker/docker-compose.yml` still names `n8nio/n8n:latest`, so recreating the container could change version. Pinning it is a separate reviewed change.
