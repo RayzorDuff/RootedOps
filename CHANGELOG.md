@@ -34,6 +34,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - The Rooted Psyche Board documents are served by a dedicated read-only rclone mount installed from Git, with validation, migration of existing hosts, WordPress-only recreation, rebind after mount or host restarts and rollback; whole-Drive mounts stay owner-only (#148). Not deployed: see [websites and publication](docs/operations/websites-and-publication.md#board-document-mount).
 
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
+- SignatureGate: `deploy-plan --existing-installation` upgrades an installation that has no `receipt.json` by identifying its containers read-only; the runbook lists the full first-deployment sequence (#384).
+- Add a SignatureGate upgrade rehearsal on a throwaway, network-isolated copy of a database dump, with the operator sequence (#384).
 - Writer fencing restarts n8n 2.16.1 after unpublishing and after republishing, only with `--sg-n8n-restart`; drain, interruption, crash and restoration acceptance runs on 2.16.1 and 3.7.9 with PostgreSQL 16.13. Not deployed.
 - SignatureGate writers are now fenced and resumed automatically (#384): workflows are unpublished and drained, network database access is rejected and verified, and the recorded publication state is restored after verification. Replaces the operator-declared `--sg-writers-fenced` with `--sg-maintenance-window`. Not deployed.
 - Qualify SignatureGate workflow management on the installed n8n 2.16.1 as well as 3.7.9: publication changes there need an explicit restart (`--restart-n8n`, `--sg-n8n-restart`), and are refused without it.
