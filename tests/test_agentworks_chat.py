@@ -1,9 +1,12 @@
+import asyncio
+import datetime
 import hashlib
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -16,6 +19,21 @@ import rootedops_authz as authz  # noqa: E402
 import rootedops_chat_claude as claude  # noqa: E402
 import rootedops_host_gate as host_gate  # noqa: E402
 import rootedops_chat_lock as lock  # noqa: E402
+
+
+class LocalTimeTests(unittest.TestCase):
+    def test_each_prompt_gets_the_chat_hosts_local_date_time_and_zone(self):
+        zone = datetime.timezone(datetime.timedelta(hours=-7))
+        moment = datetime.datetime(2026, 12, 31, 17, 57, tzinfo=zone)
+        with mock.patch.dict(os.environ, {"TZ": "America/Denver"}):
+            self.assertIn("Thursday, 2026-12-31 17:57 (America/Denver, UTC-0700)", claude.time_context(moment))
+        kept = object()
+        options = types.SimpleNamespace(hooks={"UserPromptSubmit": [kept]})
+        claude.add_time_hook(types.SimpleNamespace(HookMatcher=lambda hooks: hooks), options)
+        first, (added,) = options.hooks["UserPromptSubmit"]
+        self.assertIs(first, kept)
+        context = asyncio.run(added({}, None, None))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("current local date and time", context)
 
 
 class ChatAgentTests(unittest.TestCase):
