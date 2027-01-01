@@ -424,15 +424,28 @@ function rootedops_oidc_board_page_ids(): array {
     return $ids;
 }
 
-/** Board pages this visitor may not see. People who edit all pages keep them; the dashboard and CLI are unchanged. */
-function rootedops_oidc_hidden_board_page_ids(): array {
-    if (!rootedops_oidc_pilot_enabled() || PHP_SAPI === 'cli' && !defined('ROOTEDOPS_AUTHENTIK_WP_TEST') || !function_exists('wp_get_current_user') || is_admin()
-        || current_user_can('edit_others_pages')) {
-        return [];
+/**
+ * Independent board access: the board role, current for a managed director, or a local administrator. Editing
+ * every page (the Editor role) grants none of it.
+ */
+function rootedops_oidc_board_viewer($user): bool {
+    if (!$user instanceof WP_User) {
+        return false;
     }
-    $user = wp_get_current_user();
-    if (in_array('board_director', (array) $user->roles, true)
-        && (!rootedops_oidc_managed_user((int) $user->ID) || rootedops_oidc_board_access((int) $user->ID))) {
+    $roles = (array) $user->roles;
+    return in_array('administrator', $roles, true) || (in_array('board_director', $roles, true)
+        && (!rootedops_oidc_managed_user((int) $user->ID) || rootedops_oidc_board_access((int) $user->ID)));
+}
+
+// The dashboard, admin-ajax and editing requests are covered like any other web request; only the CLI is unchanged.
+function rootedops_oidc_board_boundary_applies(): bool {
+    return rootedops_oidc_pilot_enabled() && (PHP_SAPI !== 'cli' || defined('ROOTEDOPS_AUTHENTIK_WP_TEST'));
+}
+
+/** Board pages this visitor may not see. */
+function rootedops_oidc_hidden_board_page_ids(): array {
+    if (!rootedops_oidc_board_boundary_applies() || !function_exists('wp_get_current_user')
+        || rootedops_oidc_board_viewer(wp_get_current_user())) {
         return [];
     }
     return rootedops_oidc_board_page_ids();
@@ -445,6 +458,25 @@ function rootedops_oidc_board_page_hidden($id): bool {
 add_filter('members_can_user_view_post', static function ($allowed, $user_id, $post_id) {
     return $allowed && !((int) $user_id === (int) get_current_user_id() && rootedops_oidc_board_page_hidden($post_id));
 }, 10, 3);
+
+// Editing tools, REST writes, revisions and autosaves all ask for one of these about the page or its revision.
+add_filter('map_meta_cap', static function ($caps, $cap, $user_id, $args) {
+    $post_caps = ['read_post', 'read_page', 'edit_post', 'edit_page', 'delete_post', 'delete_page', 'publish_post',
+        'edit_post_meta', 'add_post_meta', 'delete_post_meta'];
+    if (!in_array($cap, $post_caps, true) || empty($args[0]) || !rootedops_oidc_board_boundary_applies()) {
+        return $caps;
+    }
+    $post = get_post((int) $args[0]);
+    if (!$post instanceof WP_Post) {
+        return $caps;
+    }
+    $id = $post->post_type === 'revision' ? (int) $post->post_parent : (int) $post->ID;
+    if (!in_array($id, rootedops_oidc_board_page_ids(), true)) {
+        return $caps;
+    }
+    $user = (int) $user_id === (int) get_current_user_id() ? wp_get_current_user() : get_userdata((int) $user_id);
+    return rootedops_oidc_board_viewer($user) ? $caps : ['do_not_allow'];
+}, 10, 4);
 
 // Lists only: a board address itself keeps its sign-in message.
 add_filter('posts_where', static function ($where, $query) {

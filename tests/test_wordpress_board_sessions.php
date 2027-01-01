@@ -12,6 +12,7 @@ const BOARD_ID = 10;
 const CHILD_ID = 11;
 const GRANDCHILD_ID = 12;
 const PUBLIC_ID = 20;
+const REVISION_ID = 30;
 const DIRECTOR = 2;
 
 /* ---- One request (child process) ---- */
@@ -51,7 +52,7 @@ if (($argv[1] ?? '') === 'request') {
         ksort($hooks);
         foreach ($hooks as $callbacks) { foreach ($callbacks as [$callback, $n]) { $callback(...array_slice($args, 0, $n)); } }
     }
-    class WP_Post { public function __construct(public int $ID, public string $post_name, public int $post_parent) {} }
+    class WP_Post { public function __construct(public int $ID, public string $post_name, public int $post_parent, public string $post_type = 'page') {} }
     class WP_Error { public function __construct(public $code = '', public $message = '', public $data = null) {} }
     class WP_REST_Posts_Controller { public function get_item() {} }
     class WP_User {
@@ -121,7 +122,9 @@ if (($argv[1] ?? '') === 'request') {
     function wp_die($message, $title = '', $args = []) { exit; }
     function is_page() { return isset($GLOBALS['request']['page']); }
     function get_post($id) { return new WP_Post(...[BOARD_ID => [BOARD_ID, 'board', 0], CHILD_ID => [CHILD_ID, 'readiness', BOARD_ID],
-        PUBLIC_ID => [PUBLIC_ID, 'public', 0]][$id]); }
+        GRANDCHILD_ID => [GRANDCHILD_ID, 'packet', CHILD_ID], PUBLIC_ID => [PUBLIC_ID, 'public', 0],
+        REVISION_ID => [REVISION_ID, '11-revision-v1', CHILD_ID, 'revision']][$id]); }
+    function get_userdata($id) { return new WP_User((int) $id); }
     function get_queried_object() { return get_post($GLOBALS['request']['page']); }
     function url_to_postid($url) { return (int) basename($url); }
     function wp_json_encode($value) { return json_encode($value); }
@@ -185,7 +188,16 @@ if (($argv[1] ?? '') === 'request') {
     $read = static fn(int $id) => apply_filters('rest_request_before_callbacks', null,
         ['callback' => [new WP_REST_Posts_Controller(), 'get_item']], ['id' => $id]);
     $pages = array_map(static fn($id) => (object) ['ID' => $id], [BOARD_ID, CHILD_ID, PUBLIC_ID]);
+    $can = static fn(string $cap, int $id): bool => apply_filters('map_meta_cap', ['edit_others_pages'], $cap,
+        get_current_user_id(), [$id]) !== ['do_not_allow'];
+    $writes = [];
+    foreach (['read_post', 'edit_post', 'edit_page', 'delete_post', 'delete_page', 'publish_post', 'edit_post_meta'] as $cap) {
+        $writes[] = $can($cap, CHILD_ID);
+    }
     $GLOBALS['result'] += [
+        'board_caps' => array_values(array_unique([...$writes, $can('edit_post', BOARD_ID), $can('edit_post', GRANDCHILD_ID),
+            $can('edit_post', REVISION_ID)])),
+        'public_caps' => $can('edit_post', PUBLIC_ID) && $can('delete_post', PUBLIC_ID),
         'list' => apply_filters('posts_where', '', $query(false)),
         'address' => apply_filters('posts_where', '', $query(true)),
         'pages' => array_column(apply_filters('get_pages', $pages), 'ID'),
@@ -261,6 +273,8 @@ function expect_access(bool $allowed, array $who, string $case): void {
     check($home['pages'] === ($allowed ? [BOARD_ID, CHILD_ID, PUBLIC_ID] : [PUBLIC_ID]), "$case: page lists");
     check($home['rest_child'] === ($allowed ? 'readable' : 404), "$case: REST page");
     check($home['members'] === $allowed, "$case: Members content check");
+    check($home['board_caps'] === [$allowed], "$case: editing, deleting and revisions of board pages");
+    check($home['public_caps'], "$case: other pages keep their capabilities");
     check($home['title'] === ($allowed ? 'Confidential' : 'Board Portal'), "$case: title");
     check($home['embed'] === $allowed, "$case: embed");
     check(($home['redirect'] !== false) === $allowed, "$case: redirect to the address");
@@ -337,15 +351,21 @@ try {
         given(10, null);
         expect_access(true, ['user' => $id, 'session' => 'browser'], "$case without the provider");
     }
-    // Staff who edit every page keep them in editing tools, and still receive no board document.
+    // The Editor role alone grants nothing on board pages, in the site or in editing tools.
+    given(10, $claims);
     $staff = ['user' => 5, 'session' => 'browser'];
-    check(request($staff + ['download' => $documents['meeting']])['status'] === 403, 'staff: document');
-    check(request($staff + ['page' => BOARD_ID])['status'] === 403, 'staff: page');
-    check(request($staff)['rest_child'] === 'readable', 'staff: page editor');
+    expect_access(false, $staff, 'editor without board access');
+    expect_access(false, $staff + ['admin' => true], 'editor in the dashboard');
+    check(request($staff + ['page' => BOARD_ID])['status'] === 403, 'editor: page');
+    // An editor who is also a director has access because of the board role.
+    $db = stored();
+    $db['users'][5]['roles'] = ['editor', 'board_director'];
+    file_put_contents($state, json_encode($db));
+    expect_access(true, $staff, 'editor who is also a director');
 
     $store = request(['site' => 'dankmushrooms', 'user' => 4, 'session' => 'browser']);
-    check($store['list'] === '' && $store['title'] === 'Confidential' && $store['rest_child'] === 'readable', 'another site is unchanged');
-    check(request(['admin' => true])['list'] === '', 'the dashboard is unchanged');
+    check($store['list'] === '' && $store['title'] === 'Confidential' && $store['rest_child'] === 'readable' && $store['board_caps'] === [true],
+        'another site is unchanged');
     echo "WordPress board session tests passed\n";
 } finally {
     $items = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);

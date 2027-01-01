@@ -12,7 +12,8 @@ What isolated tests establish for WordPress and Appsmith access, and what still 
 | Renewal and restored access in the same browser, with the rotated refresh token kept | Established with stand-ins |
 | A password session of a managed director has no board access and does not disturb an approved session | Established with stand-ins |
 | Logout or offboarding while a renewal waits for the provider stays in force; a sign-in elsewhere at that moment is kept | Established with stand-ins; failed before this record |
-| Customers, members, staff and anonymous visitors: documents refused; board pages absent from search, feeds, sitemaps, page lists, REST, embeds and redirects, and their titles masked | Customer, member and anonymous established with stand-ins. Staff who edit all pages still see the pages in editing tools |
+| Customers, members, staff and anonymous visitors: documents refused; board pages absent from search, feeds, sitemaps, page lists, REST, embeds and redirects, and their titles masked | Established with stand-ins |
+| The Editor role alone: no listing, title, REST read, or edit, delete, publish, meta and revision capability on board pages, in the site or the dashboard; other pages unchanged; an editor who is also a director has access | Established with stand-ins |
 | The bridge changes nothing on another site, such as the store | Established with stand-ins |
 | The installed OpenID Connect and Members plugins, a real database, parallel requests and cache headers | Not established |
 
@@ -27,7 +28,7 @@ Known behavior: the board role belongs to the account, not the browser. When one
 - check that the proxy and any page cache never store board responses;
 - end a Google Drive share separately from the WordPress role, because neither ends the other.
 
-**Board roster and records (private data).** Reconcile directors who are not yet managed, decide whether Editors may edit board pages, confirm automatic registration is off in the retired social login, and confirm which curated files directors may see. Keep names and addresses out of Git.
+**Board roster and records (private data).** Reconcile directors who are not yet managed, confirm which people hold the board role or administrator role for editing board pages, confirm automatic registration is off in the retired social login, and confirm which curated files directors may see. Keep names and addresses out of Git.
 
 **Store accounts (#149).** No customer or staff sign-on exists to accept. It needs a dedicated provider, a choice between customer and staff admission, explicit account linking, an inventory from the store, and checkout and order-history tests on a copy. Do not enable the board bridge there.
 
