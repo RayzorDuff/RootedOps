@@ -10,6 +10,7 @@ from decimal import Decimal
 import frappe
 
 from rootedops_commerce.diagnostics import commerce_rpc
+from rootedops_commerce.capture_processors import LEGACY, RESERVED, admitted
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce import live_order, native_pricing
 
@@ -140,8 +141,13 @@ def _pilot_customer(event, values, *, live=None, routine=False):
             or 'external_customer_id' not in event):
         raise ValueError('Unpaid Woo pilot requires the matching staging ERP site and customer identity')
     capture_enabled = live or routine or (frappe.conf.get('commerce_clover_capture_pilot') or {}).get('enabled') is True
-    clover = (event.get('order_intake_mode') == 'reviewed_mapping'
-              and event.get('payment_processor') == 'clover' and capture_enabled)
+    processor = event.get('payment_processor')
+    accepted = processor == LEGACY
+    if routine and processor and processor not in RESERVED:
+        # stage_scope then checks the routine policy again, with the signed checkout evidence.
+        from rootedops_commerce.routine_order import policy_for
+        accepted = admitted(processor, policy_for(event['site_key']))
+    card = event.get('order_intake_mode') == 'reviewed_mapping' and accepted and capture_enabled
     cash = (event.get('order_intake_mode') == 'reviewed_mapping'
             and event.get('payment_processor') == 'cash'
             and (routine or (frappe.conf.get('commerce_cash_accounting') or {}).get('enabled') is True)
@@ -151,10 +157,10 @@ def _pilot_customer(event, values, *, live=None, routine=False):
     if zero_balance and not routine:
         from rootedops_commerce.zero_balance import reviewed_zero_balance
         reviewed_zero_balance(event)
-    if not clover and not cash and not zero_balance and (event['status'] not in ('pending', 'on-hold', 'cancelled')
+    if not card and not cash and not zero_balance and (event['status'] not in ('pending', 'on-hold', 'cancelled')
                        or event.get('payment_processor') != 'manual_unpaid'
                        or event.get('processor_payment_id') or event.get('refunds')):
-        raise ValueError('Only approved unpaid or Clover sandbox fixture orders can use the staging pilot')
+        raise ValueError('Only approved unpaid or verified card orders can be staged')
     if event['external_customer_id'] is None and not values.get('customer'):
         raise ValueError('Explicit reviewed guest Customer required')
 

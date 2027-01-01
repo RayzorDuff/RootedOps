@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- ERPNext can post verified captures of a second, explicitly configured card processor into its own clearing account (#375). Off by default; Clover settings, receipts and posting are unchanged, and restores remove the new setting. The order worker and MushroomProcess still accept only Clover. Not deployed.
 - Add a processor-neutral card payment contract (#375, #374): adapters with declared capabilities, separate accounts for new sales and recorded payments, and rules that prevent a second collection after a failed or lost attempt. Clover runs under it with unchanged behavior. A read-only Stripe candidate accepts test keys only. Nothing is activated. Includes the [audit and plan](docs/engineering/acceptance/payment-processor-qualification.md) for card at delivery, market sales (#330, #373) and Clover retirement.
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
 - AgentWorks 0.1.3 (development increment toward 0.2.0): opt-in conversational chat agents without execution tools, scoped history search through a pinned Dejavu release, and selective ChatGPT import with linked revisions of changed conversations (#368, #208). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
