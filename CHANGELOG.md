@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- AgentWorks: allow an explicit native Claude Auto permission-mode selection for supervised manifest launches; retain Accept Edits by default and record the requested mode in the approved wave receipt. Native Auto launch acceptance remains pending.
+
 - AgentWorks: add a supervised operator CLI launcher for read-only smoke tests and JSON wave manifests, including device-token renewal, scoped per-job grants, pinned checkouts, readiness checks, one batch approval and durable failure/duplicate-dispatch receipts. The single read-only smoke passed on the live 0.1.2 deployment; live multi-job and write-capable acceptance remains pending.
 
 - Payroll and commerce acceptance no longer depend on the date they run (historical fixtures are dated in their own period, both sides of New Year are tested with a controlled clock, and fiscal years cover UTC and site dates). Adds a read-only Fiscal Year readiness check. No application behavior changes.

@@ -30,6 +30,7 @@ HELPER = "/usr/local/libexec/rootedops-github/git-credential-rootedops"
 PATH = "/usr/local/bin:/usr/bin:/bin"
 ID = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
+WAVE_PERMISSION_MODES = ("acceptEdits", "auto")
 
 
 class Stop(RuntimeError):
@@ -370,7 +371,8 @@ def maintenance_check():
     require(not events or events[-1]["event"] != "launches_held", "Worker launches are held")
 
 
-def plan_batch(info, inventory, home, host, agent):
+def plan_batch(info, inventory, home, host, agent, permission_mode="acceptEdits"):
+    require(permission_mode in WAVE_PERMISSION_MODES, "Unsupported wave permission mode")
     missing = []
     for job in info["sessions"]:
         for r in job["repositories"]:
@@ -398,7 +400,8 @@ def plan_batch(info, inventory, home, host, agent):
                 and preview.get("repositories") == expected and preview.get("account") == ACCOUNT,
                 "Broker did not preview exactly the new assignment")
         jobs.append(item)
-    return {"wave_id": info["wave_id"], "host": host, "agent": agent, "sessions": jobs}
+    return {"wave_id": info["wave_id"], "host": host, "agent": agent,
+            "permission_mode": permission_mode, "sessions": jobs}
 
 
 def receipt_path(wave_id):
@@ -479,6 +482,8 @@ def batch_prompt(job):
 
 
 def batch_apply(api, plan, path, home):
+    permission_mode = plan.get("permission_mode")
+    require(permission_mode in WAVE_PERMISSION_MODES, "Unsupported wave permission mode")
     receipt = {"version": 1, "plan": plan, "jobs": {j["id"]: {"stage": "planned"} for j in plan["sessions"]}}
     save_receipt(path, receipt, initial=True)
     print("Private receipt:", path, flush=True)
@@ -519,7 +524,7 @@ git rev-parse HEAD
             stage("creating_session")  # do not retry if response is lost
             made = api.post("/v1/sessions", {"agent_id": plan["agent"], "host_id": plan["host"],
                        "workspace": job["repositories"][0]["checkout"], "title": job["description"],
-                       "terminal_launch_args": ["--permission-mode", "acceptEdits"]})
+                       "terminal_launch_args": ["--permission-mode", permission_mode]})
             session = made.get("id")
             require(isinstance(session, str) and ID.fullmatch(session), "Session creation outcome uncertain")
             stage("binding", session=session)
@@ -563,8 +568,11 @@ def manifest_main(args, inventory, home, host, agent, cfg, api):
     info = manifest_load(args.manifest, int(cfg.get("max_hours", 12)))
     path = receipt_path(info["wave_id"])
     require(not path.exists(), f"Wave receipt already exists; do not rerun: {path}")
-    plan = plan_batch(info, inventory, home, host, agent)
+    plan = plan_batch(info, inventory, home, host, agent, args.permission_mode or "acceptEdits")
     print(json.dumps(plan, indent=2), flush=True)
+    print(f"Requested native Claude permission mode for all jobs: {plan['permission_mode']}")
+    if plan["permission_mode"] == "auto":
+        print("Auto uses Claude\'s native approval policy; it is not an isolation boundary and may still block or ask. Verify the session mode in Omnigent.")
     print("All sessions share ai-rooted's Linux UID; separate workspaces and grants do not provide security isolation.")
     print("Manual operator grants remain UNVERIFIED for absent browser approval. Projects are not created by this scoped token.")
     if not args.apply:
@@ -572,7 +580,7 @@ def manifest_main(args, inventory, home, host, agent, cfg, api):
         return
     require(sys.stdin.isatty(), "Interactive operator approval required")
     confirmation = "LAUNCH " + info["wave_id"]
-    require(input(f"Confirm exact plan, no maintenance hold and shared-UID exposure ({confirmation}): ") == confirmation, "Cancelled")
+    require(input(f"Confirm exact plan, requested permission mode, no maintenance hold and shared-UID exposure ({confirmation}): ") == confirmation, "Cancelled")
     batch_apply(api, plan, path, home)
 
 
@@ -580,6 +588,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--token-file", default="~/.config/rootedops/omnigent-client.token")
     p.add_argument("--manifest", help="JSON wave manifest; default preview, --apply launches one approved batch")
+    p.add_argument("--permission-mode", choices=WAVE_PERMISSION_MODES,
+                   help="Requested initial Claude mode for every manifest job (default: acceptEdits); auto is explicit opt-in")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="Apply the reviewed smoke or manifest launch plan; interactive approval required")
     mode.add_argument("--authorize", action="store_true", help="Obtain a fresh operator device-grant access token only")
@@ -587,6 +597,8 @@ def main():
     args = p.parse_args()
     require(os.getuid() != 0 and pwd.getpwuid(os.getuid()).pw_name != ACCOUNT, "Run as the authorized Linode operator, not root or ai-rooted")
     require(not args.client_secret_stdin or args.authorize, "--client-secret-stdin requires --authorize")
+    require(args.permission_mode is None or (args.manifest and not args.authorize),
+            "--permission-mode requires --manifest (not the smoke or authorization path)")
     if args.authorize:
         require(not args.manifest, "--authorize does not launch a manifest")
         require(API("").call("GET", "/api/version", public=True).get("version") == "0.24.0", "Unsupported Omnigent version")

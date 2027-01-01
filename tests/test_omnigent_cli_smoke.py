@@ -59,6 +59,7 @@ class Test(unittest.TestCase):
         c,p=self.exercise(True)
         self.assertEqual([a[0] for a in p],["/v1/sessions","/v1/sessions/testsession/events"])
         self.assertEqual(len([a for a in c if "--apply" in a]),2)
+        self.assertEqual(p[0][1]["terminal_launch_args"],["--permission-mode","default"])
     def test_failed_readiness_revokes_and_never_sends(self):
         c,p=self.exercise(True,True)
         self.assertEqual([a[0] for a in p],["/v1/sessions"])
@@ -110,7 +111,7 @@ class BatchTest(unittest.TestCase):
             p=pathlib.Path(d)/"input.json"
             p.write_text(json.dumps(manifest))
             return m.manifest_load(p,12)
-    def plan(self):
+    def plan(self, permission_mode="acceptEdits"):
         data=self.load(self.sample())
         def broker(*args):
             return {"preview":True,"action":"create","account":m.ACCOUNT,
@@ -118,7 +119,7 @@ class BatchTest(unittest.TestCase):
         inv={"repositories":{m.REPO:{"accounts":[m.ACCOUNT],"capabilities":["contents","issues","pulls","read"]},
              "RayzorDuff/MushroomProcess":{"accounts":[m.ACCOUNT],"capabilities":["read"]}}}
         with patch.object(m,"resolve_public_head",return_value="a"*40),patch.object(m,"broker",side_effect=broker):
-            return m.plan_batch(data,inv,"/home/ai-rooted","host","agent")
+            return m.plan_batch(data,inv,"/home/ai-rooted","host","agent",permission_mode)
     def test_manifest_validation(self):
         self.assertEqual(self.load(self.sample())["wave_id"],"wave01")
         for key,value in [("worker","ai-dank"),("lease_hours",13),("lease_hours",True),("id","../escape"),("handoff","")]:
@@ -134,11 +135,33 @@ class BatchTest(unittest.TestCase):
             resolve.assert_not_called();broker.assert_not_called()
     def test_plan_pins_and_expands(self):
         plan=self.plan();job=plan["sessions"][0]
+        self.assertEqual(plan["permission_mode"],"acceptEdits")
         self.assertEqual(job["assignment"],"cli-wave01-job0")
         self.assertEqual(job["repositories"][0]["sha"],"a"*40)
         self.assertEqual(job["repositories"][1]["sha"],"b"*40)
         self.assertEqual(job["repositories"][0]["capabilities"],["contents","issues","pulls","read"])
         self.assertEqual(job["repositories"][1]["capabilities"],["read"])
+    def test_permission_mode_auto_preview_only(self):
+        data=self.sample()
+        plan=self.plan("auto")
+        args=SimpleNamespace(manifest="unused",permission_mode="auto",apply=False)
+        with tempfile.TemporaryDirectory() as d,patch.object(m,"manifest_load",return_value=data),patch.object(m,"receipt_path",return_value=pathlib.Path(d)/"receipt.json"),patch.object(m,"plan_batch",return_value=plan) as planned,patch.object(m,"batch_apply") as apply,contextlib.redirect_stdout(io.StringIO()) as output:
+            m.manifest_main(args,{},"/home/ai-rooted","host","agent",{},FakeAPI("dummy"))
+            planned.assert_called_once_with(data,{},"/home/ai-rooted","host","agent","auto")
+            apply.assert_not_called()
+            self.assertIn('"permission_mode": "auto"',output.getvalue())
+            self.assertIn("PREVIEW ONLY",output.getvalue())
+    def test_invalid_permission_mode_rejected_before_resources(self):
+        with patch.object(m,"broker") as broker,patch.object(m,"save_receipt") as save:
+            with self.assertRaises(m.Stop): self.plan("bypassPermissions")
+            with self.assertRaises(m.Stop): m.batch_apply(FakeAPI("dummy"),{"permission_mode":"bypassPermissions"},None,"/home/ai-rooted")
+            broker.assert_not_called()
+            save.assert_not_called()
+    def test_permission_mode_cannot_change_smoke_or_authorize(self):
+        for extra in ([],["--authorize"]):
+            with self.subTest(extra=extra),patch.object(m.os,"getuid",return_value=1000),patch.object(m.pwd,"getpwuid",return_value=SimpleNamespace(pw_name="operator")),patch.object(sys,"argv",["smoke","--permission-mode","auto"]+extra),patch.object(m,"API") as api:
+                with self.assertRaises(m.Stop): m.main()
+                api.assert_not_called()
     def test_receipt_exclusive_and_private(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/"state"/"wave.json"
@@ -150,7 +173,7 @@ class BatchTest(unittest.TestCase):
     def test_batch_dispatch_and_stop_on_failed_second(self):
         for failed in (False,True):
             with self.subTest(failed=failed),tempfile.TemporaryDirectory() as d:
-                plan=self.plan();path=pathlib.Path(d)/"state"/"wave.json";api=FakeAPI("dummy")
+                plan=self.plan("acceptEdits" if failed else "auto");path=pathlib.Path(d)/"state"/"wave.json";api=FakeAPI("dummy")
                 calls=[]
                 def broker(*args):
                     calls.append(args)
@@ -162,7 +185,12 @@ class BatchTest(unittest.TestCase):
                     if failed:
                         with self.assertRaises(m.Stop): m.batch_apply(api,plan,path,"/home/ai-rooted")
                     else: m.batch_apply(api,plan,path,"/home/ai-rooted")
-                receipt=json.loads(path.read_text())["jobs"]
+                saved=json.loads(path.read_text())
+                self.assertEqual(saved["plan"]["permission_mode"],plan["permission_mode"])
+                creations=[payload for url,payload in api.posts if url=="/v1/sessions"]
+                self.assertTrue(creations)
+                self.assertTrue(all(payload["terminal_launch_args"]==["--permission-mode",plan["permission_mode"]] for payload in creations))
+                receipt=saved["jobs"]
                 self.assertEqual(receipt["job0"]["stage"],"dispatched")
                 events=[p for p in api.posts if p[0].endswith("/events")]
                 self.assertEqual(len(events),1 if failed else 3)
