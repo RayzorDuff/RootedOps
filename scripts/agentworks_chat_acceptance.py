@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import zoneinfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -172,6 +173,9 @@ def live_claude(args, api, agents, host, folder, archive, cli_log, expect):
         print(f"     claude ({measured[-1]['seconds']} s): {reply[:160]!r}", flush=True)
         return reply
 
+    now = ask(chat_session("chat-claude", "local time"), "What is today's local date and my time zone? Answer briefly.")
+    expect("Claude has the chat host's local date and zone",
+           "Denver" in now and str(dt.datetime.now(zoneinfo.ZoneInfo("America/Denver")).day) in now, now)
     session = chat_session("chat-claude-alpha", "live claude chat")
     expect("Claude answers on the subscription", "PELICAN" in ask(session, "Reply with exactly the word PELICAN."))
     expect("Claude keeps context", "PELICAN" in ask(session, "Which word did I just ask you to reply with?"))
@@ -339,7 +343,7 @@ def main(argv=None):
                         f'"$(printf "%q " "$@" | head -c 400)" >> {cli_log}.argv\n'
                         f'exec {binary} "$@" > >(tee -a {cli_log})\n')
         shim.chmod(0o755)
-        host_env.update(PATH=f"{shim.parent}:{host_env['PATH']}", HOME=str(args.claude_home))
+        host_env.update(PATH=f"{shim.parent}:{host_env['PATH']}", HOME=str(args.claude_home), TZ="America/Denver")
         real = args.claude_home / ".config/agentworks/chat-host.json"
         if real.exists():
             raise SystemExit(f"{real} exists; not overwriting a real chat host's configuration")
