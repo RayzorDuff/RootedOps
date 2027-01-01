@@ -379,6 +379,28 @@ class ReservationTests(StoreCase):
         self.assertTrue(orch.clear_maintenance_hold(self.store)["cleared"])
         orch.reserve(self.store, second, "rooted/agy", rstate(), now=NOW)
 
+    def test_hold_stops_approval_and_cancel_does_not_claim_the_session_stopped(self):
+        tid = self.recommended(text_spec())
+        orch.reserve(self.store, tid, "rooted/agy", rstate(), now=NOW)
+        orch.set_maintenance_hold(self.store, "upgrade", now=NOW)
+        with self.assertRaisesRegex(orch.OrchestrationError, "maintenance_hold"):
+            orch.approve(self.store, tid, "ok", now=NOW)
+        with self.assertRaisesRegex(orch.OrchestrationError, "maintenance_hold"):
+            orch.prepare_dispatch(self.store, tid, {}, now=NOW)
+        orch.clear_maintenance_hold(self.store)
+        orch.approve(self.store, tid, "ok", now=NOW)
+        # As if a launch request had been prepared and may have been sent.
+        self.store.db.execute("UPDATE attempts SET state='dispatch_uncertain' WHERE task_id=?", (tid,))
+        orch.cancel(self.store, tid, now=NOW)
+        report = orch.drain_status(self.store)
+        self.assertEqual((report["drained"], report["active"][0]["state"]), (False, "cancelled_unconfirmed"))
+        self.assertIn("execution_may_still_run",
+                      [i["issue"] for i in orch.reconcile(self.store, now=NOW)["operator_required"]])
+        with self.assertRaisesRegex(orch.OrchestrationError, "evidence_required"):
+            orch.confirm_stopped(self.store, tid, " ", now=NOW)
+        orch.confirm_stopped(self.store, tid, "session stopped in the UI", now=NOW)
+        self.assertTrue(orch.drain_status(self.store)["drained"])
+
     def test_stale_observation_cannot_reserve(self):
         tid = self.recommended(text_spec())
         with self.assertRaises(orch.OrchestrationError) as ctx:
