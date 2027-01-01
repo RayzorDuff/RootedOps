@@ -1,8 +1,10 @@
 # Open PR integration and release plan
 
+**Continued in [phase 2](phase2.md)**, which has the current candidates, sequence and gates. This page keeps the first capture. Two statements below have since changed: the MushroomProcess `.sql` tests do run in hosted CI, and #432–#442 have now been analysed.
+
 A proposal for operator review, observed 2027-01-01 12:47–12:51 UTC. It is a point-in-time record, not an operating guide: work continues concurrently, so re-read a head before acting on it. Archive it once the bundles are resolved. Nothing here authorises a merge, version bump, tag, deployment or migration.
 
-- [Inventory](inventory.md): 76 open PRs with exact head SHAs, state, checks and conflicts.
+- [Inventory](inventory.md): refreshed for phase 2.
 - Per-PR issues, acceptance gaps, dependencies, deployment and rollback: [RootedOps](detail-rootedops.md), [MushroomProcess](detail-mushroomprocess.md), [SignatureGate, Appsmith, BookWorks, MailFlow](detail-signaturegate-bookworks-mailflow.md).
 
 All six repositories are public, and only their public PR data was used. No private repository evidence is included.

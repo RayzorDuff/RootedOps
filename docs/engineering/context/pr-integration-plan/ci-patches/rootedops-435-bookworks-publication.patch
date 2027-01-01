@@ -1,0 +1,52 @@
+diff --git a/.github/workflows/bookworks-publication.yml b/.github/workflows/bookworks-publication.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/bookworks-publication.yml
+@@ -0,0 +1,47 @@
++name: BookWorks publication
++on:
++  pull_request:
++    paths:
++      - 'scripts/*bookworks*'
++      - 'tests/*bookworks*'
++      - 'wordpress/plugins/bookworks-original-html/**'
++      - 'docker/docker-compose.wordpress.yml'
++      - '.github/workflows/bookworks-publication.yml'
++  push:
++    branches: [main]
++    paths:
++      - 'scripts/*bookworks*'
++      - 'tests/*bookworks*'
++      - 'wordpress/plugins/bookworks-original-html/**'
++      - 'docker/docker-compose.wordpress.yml'
++      - '.github/workflows/bookworks-publication.yml'
++  workflow_dispatch:
++permissions:
++  contents: read
++jobs:
++  lifecycle:
++    runs-on: ubuntu-latest
++    timeout-minutes: 15
++    env:
++      ROOTEDPSYCHE_WP_DB_PASSWORD: synthetic-only
++      ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD: synthetic-root-only
++      ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH: ${{ github.workspace }}/.synthetic/meetings
++      ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH: ${{ github.workspace }}/.synthetic/supplements
++    steps:
++      - uses: actions/checkout@v4
++      - name: Release validation and command guards
++        run: python3 -m unittest discover -s tests -p 'test_bookworks_*.py' -v
++      - name: Start a disposable WordPress
++        run: |
++          set -euo pipefail
++          mkdir -p "$ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH" "$ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH"
++          sudo -E docker compose -f docker/docker-compose.wordpress.yml up -d --wait --wait-timeout 180
++          for _ in $(seq 60); do
++            sudo docker exec docker-rootedpsyche-wordpress-1 test -f /var/www/html/wp-config.php && break
++            sleep 1
++          done
++      - name: Stage, adopt, promote and roll back synthetic publications
++        run: python3 tests/bookworks_original_html_acceptance.py
++      - name: WordPress log
++        if: failure()
++        run: sudo docker logs --tail 80 docker-rootedpsyche-wordpress-1

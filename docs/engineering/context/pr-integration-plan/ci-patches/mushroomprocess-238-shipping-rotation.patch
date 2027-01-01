@@ -1,0 +1,111 @@
+diff --git a/.github/workflows/shipping.yml b/.github/workflows/shipping.yml
+index 6ca7309..00dcfa1 100644
+--- a/.github/workflows/shipping.yml
++++ b/.github/workflows/shipping.yml
+@@ -103,12 +103,16 @@ jobs:
+       - name: Upgrade installed schema and verify carrier provenance
+         run: |
+           set -euo pipefail
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/072_usps_carrier_provenance.sql
++          # Resolve a migration by name: rotation moves released files into the archive.
++          mig() { python3 scripts/migration_manifest.py plan replay | grep "/$1\.sql$"; }
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 072_usps_carrier_provenance)"
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/tests/072_usps_carrier_provenance.sql
+       - name: Verify grouped TEM pickup and zero-balance on upgraded schema
+         run: |
+           set -euo pipefail
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/073_usps_pickups.sql
++          # Resolve a migration by name: rotation moves released files into the archive.
++          mig() { python3 scripts/migration_manifest.py plan replay | grep "/$1\.sql$"; }
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 073_usps_pickups)"
+           psql -X -f schema/pgsql/operations/073_pickup_provision.sql
+           psql -X -f schema/pgsql/operations/066_shipping_verify_roles.sql
+           psql -X -f schema/pgsql/tests/073_usps_pickups.sql
+@@ -118,25 +122,27 @@ jobs:
+       - name: Verify shipping operator readiness on the upgraded schema
+         run: |
+           set -euo pipefail
++          # Resolve a migration by name: rotation moves released files into the archive.
++          mig() { python3 scripts/migration_manifest.py plan replay | grep "/$1\.sql$"; }
+           for migration in 074_inventory_commerce_mapping 075_dried_weight_eligibility 076_shipping_operator_readiness 077_preserve_disabled_order_holds 078_shipping_carrier_scope; do
+-            psql -X -v ON_ERROR_STOP=1 -f "schema/pgsql/migrations/$migration.sql"
++            psql -X -v ON_ERROR_STOP=1 -f "$(mig "$migration")"
+           done
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/tests/076_shipping_operator_readiness.sql
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/tests/078_shipping_carrier_scope.sql
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/079_shipping_print_confirmation_retry.sql
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/080_catalog_tax_readiness.sql
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/081_catalog_tax_commit.sql
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/082_catalog_activation_upsert.sql
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/083_catalog_tax_revocation.sql
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 079_shipping_print_confirmation_retry)"
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 080_catalog_tax_readiness)"
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 081_catalog_tax_commit)"
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 082_catalog_activation_upsert)"
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 083_catalog_tax_revocation)"
+           psql -X -v ON_ERROR_STOP=1 -v verify_confirmation_retry=1 -f schema/pgsql/tests/072_usps_carrier_provenance.sql
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/operations/066_shipping_verify_roles.sql
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/operations/074_catalog_provision.sql
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/operations/074_catalog_verify_roles.sql
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/tests/074_inventory_commerce_mapping.sql
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/tests/075_dried_weight_eligibility.sql
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/084_shipping_unit_display_size.sql
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/085_production_shipping_policy.sql
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/086_production_carrier_pickup.sql
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 084_shipping_unit_display_size)"
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 085_production_shipping_policy)"
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 086_production_carrier_pickup)"
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/tests/084_shipping_unit_display_size.sql
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/tests/085_production_shipping_policy.sql
+           psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/tests/086_production_carrier_pickup.sql
+@@ -148,7 +154,7 @@ jobs:
+         run: |
+           set -euo pipefail
+           python3 -m unittest discover -s scripts/tests -p test_deploy_latest_migrations.py -v
+-          args=(--container '${{ job.services.postgres.id }}' --database commerce_test --user commerce_test --reviewed-direct-login off
++          args=(--container '${{ job.services.postgres.id }}' --database commerce_test --user commerce_test --reviewed-direct-login off --from 1.4.0
+             --backup-evidence /tmp/mp-ci-backup --maintenance-reference ci-isolated)
+           echo synthetic > /tmp/mp-ci-backup
+           bash scripts/deploy_latest_migrations.sh "${args[@]}" --dry-run
+@@ -164,10 +170,12 @@ jobs:
+       - name: Verify application settings idempotency, concurrency, role grants, and fresh install (#91)
+         run: |
+           set -euo pipefail
++          # Resolve a migration by name: rotation moves released files into the archive.
++          mig() { python3 scripts/migration_manifest.py plan replay | grep "/$1\.sql$"; }
+           # Preserve admin-selected values across repeated migration/seed execution.
+           psql -X -v ON_ERROR_STOP=1 -c "SELECT public.mp_setting_grant_admin('ci.preserve@example.test', 'ci', 'preserve check');"
+           psql -X -v ON_ERROR_STOP=1 -c "SELECT public.mp_setting_set('forecasting.history_window_days', '90'::jsonb, 'ci.preserve@example.test', 'custom');"
+-          psql -X -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/108_application_settings.sql
++          psql -X -v ON_ERROR_STOP=1 -f "$(mig 108_application_settings)"
+           test "$(psql -X -At -v ON_ERROR_STOP=1 -c "SELECT public.mp_setting_get_integer('forecasting.history_window_days', -1)")" = "90"
+           psql -X -v ON_ERROR_STOP=1 -c "SELECT public.mp_setting_reset('forecasting.history_window_days', 'ci.preserve@example.test', 'restore');"
+           psql -X -v ON_ERROR_STOP=1 -c "SELECT public.mp_setting_revoke_admin('ci.preserve@example.test');"
+@@ -183,15 +191,15 @@ jobs:
+           psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -f schema/pgsql/tests/108_application_settings.sql
+           psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -f schema/pgsql/rollback/108_application_settings.sql
+           test "$(psql -X -d mp_settings_fresh -At -v ON_ERROR_STOP=1 -f schema/pgsql/operations/upgrade_checks/108_application_settings.sql)" = "pending"
+-          psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/108_application_settings.sql
++          psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -f "$(mig 108_application_settings)"
+           test "$(psql -X -d mp_settings_fresh -At -v ON_ERROR_STOP=1 -f schema/pgsql/operations/upgrade_checks/108_application_settings.sql)" = "applied"
+           # Verify 110 repeat execution preserves administrator location policy overrides and least-privilege grants apply cleanly.
+           psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -v app_role=mp_settings_ci_app -f schema/pgsql/ops/lifecycle_state_reconciliation_role_grants.sql
+           psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -c "SELECT public.mp_setting_grant_admin('ci.recon110@example.test', 'ci', '110 repeat check');"
+           psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -c "INSERT INTO public.locations (name, active, type) SELECT 'Fruiting Chamber', true, 'Production' WHERE NOT EXISTS (SELECT 1 FROM public.locations WHERE lower(btrim(name)) = 'fruiting chamber');"
+-          psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/110_lifecycle_state_reconciliation.sql
++          psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -f "$(mig 110_lifecycle_state_reconciliation)"
+           psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -c "SELECT public.mp_reconciliation_location_state_admin_action(jsonb_build_object('action','disable','location_id',(SELECT nocopk FROM public.locations WHERE lower(btrim(name))='fruiting chamber' ORDER BY nocopk LIMIT 1),'operator','ci.recon110@example.test','reason','preserve across rerun'));"
+-          psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -f schema/pgsql/migrations/110_lifecycle_state_reconciliation.sql
++          psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -f "$(mig 110_lifecycle_state_reconciliation)"
+           test "$(psql -X -d mp_settings_fresh -At -v ON_ERROR_STOP=1 -c "SELECT (public.mp_reconciliation_location_state_get((SELECT nocopk FROM public.locations WHERE lower(btrim(name))='fruiting chamber' ORDER BY nocopk LIMIT 1)) ->> 'enabled')")" = "false"
+           psql -X -d mp_settings_fresh -v ON_ERROR_STOP=1 -c "SELECT public.mp_reconciliation_location_state_admin_action(jsonb_build_object('action','enable','location_id',(SELECT nocopk FROM public.locations WHERE lower(btrim(name))='fruiting chamber' ORDER BY nocopk LIMIT 1),'operator','ci.recon110@example.test','reason','restore after repeat check'));"
+           test "$(psql -X -d mp_settings_fresh -At -v ON_ERROR_STOP=1 -f schema/pgsql/operations/upgrade_checks/110_lifecycle_state_reconciliation.sql)" = "applied"
+@@ -234,7 +242,7 @@ jobs:
+                 SELECT public.mp_commerce_defer_cash('{\"provider\":\"woocommerce\",\"site_key\":\"danks.store\",\"external_order_id\":\"111900\",\"erp_site\":\"synthetic\",\"sales_order\":\"SO-111900\",\"shipping_method\":\"pickup_location:0\",\"policy_id\":\"synthetic-policy\"}'::jsonb);
+               "
+             fi
+-            args=(--container '${{ job.services.postgres.id }}' --database "$db" --user commerce_test --skip-verify
++            args=(--container '${{ job.services.postgres.id }}' --database "$db" --user commerce_test --skip-verify --from 1.4.0
+               --backup-evidence /tmp/mp-ci-backup --maintenance-reference ci-isolated)
+             echo synthetic > /tmp/mp-ci-backup
+             bash scripts/deploy_latest_migrations.sh "${args[@]}" --dry-run
