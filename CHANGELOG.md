@@ -4,6 +4,9 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Qualify SignatureGate workflow management on the installed n8n 2.16.1 as well as 3.7.9: publication changes there need an explicit restart (`--restart-n8n`, `--sg-n8n-restart`), and are refused without it.
+- Manage SignatureGate n8n workflows with the shared installer (#303): project mode keeps installed IDs, credential bindings, webhook IDs and publication state; `signaturegate-n8n` runs it in the coordinated deployment. Not deployed.
+
 - A blocked `deploy-plan` now reports every component and names the independent ones that can be selected (#384). It still writes no applicable plan.
 
 - Deploy SignatureGate schema changes through the coordinated deployment (#384): `deploy-plan` reports pending migrations from the project's own planner, apply dumps, migrates and verifies, and `--only-component` limits a plan to one project and its dependencies. See [SignatureGate deployment](docs/operations/signaturegate-deployment.md). Not deployed.
