@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "note": "Conversational inference only; a reply, not a check, qualifies a provider; listing a model here says nothing about coding qualification. Nothing is enabled until an operator renders it and configures the named provider on the chat host. Free tiers must have no billing attached; there is no fallback between providers.",
+  "providers": [
+    {"id": "claude", "label": "Claude subscription", "provider": "claude-subscription", "harness": "claude-sdk", "model": "claude-haiku-5-5", "models": ["claude-haiku-5-5", "claude-sonnet-5-6"], "data_class": "public", "base_url": "the Claude Code login of the chat account", "cost": "uses the existing subscription allowance; no API key"},
+    {"id": "ollama-dell", "label": "Dell Ollama (local)", "provider": "dell", "model": "gpt-oss-mac-ai:32k", "data_class": "private", "base_url": "operator-configured Dell tunnel", "cost": "local"},
+    {"id": "gemini", "label": "Gemini Developer API free tier", "provider": "gemini-free", "model": "gemini-3.8-flash", "data_class": "public", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/", "cost": "free only for a project without a billing account"},
+    {"id": "groq", "label": "Groq free plan", "provider": "groq-free", "model": "openai/gpt-oss-120b", "data_class": "public", "base_url": "https://api.groq.com/openai/v1", "cost": "free only for an organization without a payment method"},
+    {"id": "openrouter", "label": "OpenRouter zero-price model", "provider": "openrouter-free", "model": "z-ai/glm-5.3:free", "data_class": "public", "base_url": "https://openrouter.ai/api/v1", "cost": "zero-price model only; use a key with a zero credit limit"}
+  ]
+}

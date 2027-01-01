@@ -32,6 +32,9 @@ No upstream Symphony software is installed, vendored or version-pinned by Rooted
 | Routing and scheduling | Implemented: dry-run recommendation only. Planned: automatic selection and scheduling ([#216](https://github.com/RayzorDuff/RootedOps/issues/216)) | [Worker routing](../decisions/omnigent-worker-routing.md) |
 | Task reservation, assignment and worker handoff | Implemented | [Task orchestration](../decisions/omnigent-task-orchestration.md) |
 | Issue-driven onboarding, supervised launch, completion and archival (Symphony) | In review | [#327](https://github.com/RayzorDuff/RootedOps/pull/327) |
+| Conversational chat without execution tools | In review; real server and stand-in model only | [Chat guide](../../operations/agentworks-chat.md) |
+| Scoped history search across harnesses and Omnigent | In review; synthetic history only | [Chat guide](../../operations/agentworks-chat.md#search) |
+| Selective ChatGPT import | In review; synthetic exports only | [Migration specification](omnigent-migration.md) |
 | Git workspace provisioning, inventory and guarded cleanup | Implemented. In review: per-session workspaces (#309) | [Omnigent operations](../../operations/omnigent.md) |
 | Repository access: SSH deploy keys, time-limited `gh` lease | Implemented (interim) | [Deploy keys](../../operations/omnigent-github-access.md), [`gh` lease](../../operations/omnigent-gh-review-access.md) |
 | GitHub App authentication and authorization for native `git` and `gh` | In review; not qualified live | [#328](https://github.com/RayzorDuff/RootedOps/pull/328), [#317](https://github.com/RayzorDuff/RootedOps/issues/317) |
@@ -72,6 +75,16 @@ The [integration architecture](integration-architecture.md) applies. Host servic
 ## Managed sessions
 
 A session is managed only when all of these hold, and no tool may present it as managed otherwise: the current host launcher started it; account-synced connectors it can turn off are off; an active assignment is bound to it; its checkouts carry a commit identity; and Git and GitHub reads go through the broker. `rootedops-workspace check` reports this and keeps what it verified apart from what it could not: `READY`, `UNVERIFIED` or `DEGRADED`, never counting an unknown as passed. A browser launch sends no task while anything fails or is unknown, except the agent process itself, which may not exist yet and is checked afterwards. Work started or recovered by hand lacks an identity-provider approval, so it is at best `UNVERIFIED`. None of this is a security boundary between sessions of one Linux account.
+
+## Conversation and memory
+
+- Omnigent is authoritative for conversations, and each harness for its own transcripts. AgentWorks keeps no second memory store: Dejavu indexes are derived and disposable.
+- AgentWorks operates beneath Omnigent. Omnigent is the only interface: chat, projects, lifecycle and search are its own, and AgentWorks adds no competing interface or session management. Prefer native behaviour, then configuration and extension points, then small upstream-compatible integrations; report an upstream limitation before working around it with a new surface.
+- A chat session is not managed execution. Its agent runs a harness that can be left without tools of its own (`openai-agents`, or `claude-sdk` on a named chat host), from a rendered list, in a named folder. Server and host rules and a deny-by-default policy enforce this in every enforcement mode, not the prompt.
+- The boundary between memory scopes is the content of each index, built per Linux account from exactly named projects. Dejavu's own client policy is self-declared and is not relied on.
+- Omnigent history reaches an index through the server API with the account's own login, because Dejavu's Omnigent reader supports only SQLite and the server uses PostgreSQL.
+- A provider limited to public data gets no private memory; a hosted provider gets a private scope only with the operator's approval, and each search names who it is for. Recalled text is untrusted and authorizes nothing.
+- A conversation deleted or moved out of a scope is removed before that scope is searched again, or the search fails. Deleted imports are not imported again.
 
 ## Maintenance responsibility
 
