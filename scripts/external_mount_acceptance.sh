@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Real rclone, FUSE, systemd, Docker and accounts against synthetic files.
+# Real rclone, FUSE, systemd, Docker and accounts against synthetic files. The alias remote stands
+# in for a Drive remote; --devname gives a hand-made mount the remote:path name Drive would show.
 # Creates users, units and mounts, so it runs only on a disposable GitHub-hosted runner.
 set -euo pipefail
 if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
@@ -62,11 +63,12 @@ Description=manual recovery mount
 [Service]
 Type=notify
 User=boardop
-ExecStart=/usr/bin/rclone mount $REMOTE $POINT --config=/home/boardop/.config/rclone/rclone.conf --read-only --allow-other --default-permissions --uid=$(id -u boardop) --gid=33 --dir-perms=0550 --file-perms=0440 --umask=000
+ExecStart=/usr/bin/rclone mount $REMOTE $POINT --devname=$REMOTE --config=/home/boardop/.config/rclone/rclone.conf --read-only --allow-other --default-permissions --uid=$(id -u boardop) --gid=33 --dir-perms=0550 --file-perms=0440 --umask=000
 ExecStop=/bin/fusermount -u $POINT
 MANUAL
 sudo systemctl daemon-reload
 sudo systemctl start $UNIT
+findmnt -no SOURCE,FSTYPE,OPTIONS "$POINT"
 mounts install --operator boardop | tee "$WORK/install.log"
 grep -q RESTART_PENDING "$WORK/install.log" || fail "a changed unit must not restart a running mount unasked"
 mounts install --operator boardop --restart

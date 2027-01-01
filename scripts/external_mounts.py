@@ -476,7 +476,8 @@ def check_mountpoint(spec, account, gid):
     entry = containing_mount(str(point), mount_table())
     if entry and entry['mountpoint'] == str(point):
         if entry['fstype'] != 'fuse.rclone' or entry['source'].rstrip('/') != spec['remote'].rstrip('/'):
-            raise MountError('wrong-remote', 'something else is mounted on %s' % point)
+            raise MountError('wrong-remote', '%s on %s is not the configured remote %s'
+                             % (entry['source'], point, spec['remote']))
         return
     if point.is_symlink():
         raise MountError('unsafe-mountpoint', 'mountpoint is a symlink')

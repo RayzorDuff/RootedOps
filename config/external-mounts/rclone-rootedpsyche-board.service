@@ -15,6 +15,7 @@ ExecStartPre=-/bin/fusermount -uz "@MOUNTPOINT@"
 ExecStart=/usr/bin/rclone mount "@REMOTE@" "@MOUNTPOINT@" \
   "--config=@RCLONE_CONFIG@" \
   "--cache-dir=@CACHE_DIR@" \
+  "--devname=@REMOTE@" \
   --read-only \
   --allow-other \
   --default-permissions \
