@@ -7,7 +7,8 @@ wait_for_file() {
   local path="$1"
   local seconds="${2:-300}"
   local waited=0
-  while [ ! -e "$path" ]; do
+  # An optional third argument checks the content: a file can exist before it is complete.
+  while [ ! -e "$path" ] || { [ -n "${3:-}" ] && ! "$3" "$path" 2>/dev/null; }; do
     if [ "$waited" -ge "$seconds" ]; then
       echo "Timed out waiting for $path" >&2
       return 1
@@ -17,13 +18,15 @@ wait_for_file() {
   done
 }
 
+valid_json() { python3 -m json.tool "$1" >/dev/null; }
+
 ensure_common_site_config_value() {
   local key="$1"
   local raw_value="$2"
   local json_path="sites/common_site_config.json"
 
   python3 - "$json_path" "$key" "$raw_value" <<'PY'
-import json, pathlib, sys
+import json, os, pathlib, sys
 path = pathlib.Path(sys.argv[1])
 key = sys.argv[2]
 raw = sys.argv[3]
@@ -36,7 +39,10 @@ except ValueError:
     value = raw
 if obj.get(key) != value:
     obj[key] = value
-    path.write_text(json.dumps(obj, indent=2, sort_keys=True) + "\n")
+    # Replaced whole: running services read this file.
+    partial = path.with_name(f".{path.name}.{os.getpid()}")
+    partial.write_text(json.dumps(obj, indent=2, sort_keys=True) + "\n")
+    os.replace(partial, path)
     print(f"Set {key} in {path} to {value!r}")
 else:
     print(f"{key} already present in {path}: {value!r}")
@@ -53,7 +59,7 @@ wait_for_file "apps/frappe"
 wait_for_file "apps/erpnext"
 
 echo "Waiting for common_site_config.json from configurator..."
-wait_for_file "sites/common_site_config.json"
+wait_for_file "sites/common_site_config.json" 300 valid_json
 
 echo "Ensuring required Frappe settings exist in common_site_config.json..."
 ensure_common_site_config_value db_host "${ERPNEXT_DB_HOST}"
@@ -66,7 +72,7 @@ ensure_common_site_config_value webserver_host "${ERPNEXT_BACKEND_HOST:-erpnext-
 ensure_common_site_config_value webserver_port "${ERPNEXT_BACKEND_PORT:-8000}"
 
 echo "Writing canonical sites/apps.txt..."
-cat > sites/apps.txt <<'EOF'
+cat > sites/.apps.txt.new <<'EOF'
 frappe
 erpnext
 hrms
@@ -74,6 +80,7 @@ employee_self_service
 rootedops_payroll
 rootedops_commerce
 EOF
+mv sites/.apps.txt.new sites/apps.txt
 
 if [ ! -f "sites/${ERPNEXT_SITE_NAME}/site_config.json" ]; then
   echo "Creating ERPNext site ${ERPNEXT_SITE_NAME}..."
