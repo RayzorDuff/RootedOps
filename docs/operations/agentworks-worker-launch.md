@@ -134,6 +134,19 @@ Use this only when the page cannot launch. It gives less than the page does: the
 3. Start an Omnigent session on that folder, then repeat the grant with `--session-id` and `--apply`.
 4. In the session, run `rootedops-workspace check` before giving it work. Do not give work to a `DEGRADED` session. For `UNVERIFIED`, read each `UNKNOWN` line and decide.
 
+### Recover or renew an assignment
+
+Run these in order and stop at the first that resolves it. None widens access without your approval.
+
+| What you need | Command or action |
+| --- | --- |
+| See what is wrong, in the worker session | `rootedops-workspace check` |
+| Access ends soon, launch page tab still open | **Renew** on that page, with a new approval |
+| Ended, revoked or hand-made assignment | [Recover by hand](#recover-by-hand): a new assignment on the same folder and session |
+| List or stop assignments | [Inspect and revoke](omnigent-github-app.md#inspect-and-revoke) |
+
+Recovery never moves or resets the folder, so unpublished work stays. A single recovery command does not exist yet.
+
 ## Operator CLI smoke test (Omnigent 0.24.0)
 
 Use the supervised [CLI smoke launcher](../../scripts/omnigent_cli_smoke.py) from the authorized Linode operator's account, not from a worker, to qualify only one fresh, read-only RootedOps session on the configured `ai-rooted` host. This is an explicitly limited manual-grant diagnostic, not the browser's Authentik-approved launch; the optional wave mode below is also supervised; its readiness verdict remains UNVERIFIED for the absent browser launch receipt. Do not proceed with unexpected unknowns or degraded readiness. Confirm there is no maintenance hold before applying; the manual broker grant does not enforce the browser launch hold. Sessions share the Linux UID, not a security boundary.
@@ -154,9 +167,13 @@ python3 scripts/omnigent_cli_smoke.py --authorize
 Enter the configured device client secret at the hidden prompt, locally, never in a chat or on the command line. Alternatively, on the existing production operator host only, pipe the secret from the running Omnigent container directly to the launcher (no secret in arguments or terminal output):
 
 ```bash
+sudo -v
 (
   set -o pipefail
-  sudo docker exec omnigent python -c 'import os,sys; sys.stdout.write(os.environ["OMNIGENT_DEVICE_CLIENT_SECRET"])' |
+  sudo -n docker exec omnigent sh -c '
+    test -n "${OMNIGENT_DEVICE_CLIENT_SECRET:-}" || exit 1
+    printf "%s\n" "$OMNIGENT_DEVICE_CLIENT_SECRET"
+  ' |
     python3 scripts/omnigent_cli_smoke.py --authorize --client-secret-stdin
 )
 ```
@@ -205,7 +222,7 @@ Create a private JSON file as the Linode operator. Example (replace the IDs, han
 - The default native Claude permission mode is `acceptEdits` (Bash may request operator approval). To explicitly select native Auto for every session in a wave, append `--permission-mode auto` to both the preview and apply commands. The requested mode is shown in the plan, approved with the batch and recorded in its private receipt. Auto is not a bypass of the Claude permission policy, does not guarantee prompt-free execution and is not an isolation boundary. Check the effective mode in Omnigent; the launcher requests it, but does not independently verify native mode activation. No manifest schema change, unsafe permission bypass or change to the read-only smoke path.
 - Each job is dispatched serially (the workers then run concurrently): exclusive workspace creation, pending broker grant, checkouts, native session creation and binding, exact checkout and scope checks, managed Claude readiness, read checks per repository and dry-run push for contents-write repositories, and one prompt. A dry-run push does not establish that branch rules permit publication. Browser approval remains UNVERIFIED; all other required checks must pass. Leases expire automatically; this does not stop the Claude process or delete its work.
 - A mode-0600 operator receipt in `~/.local/state/rootedops/omnigent-cli/<wave_id>.json` records the plan and each job's stage/session before effects. Keep it private (it contains handoffs). The same wave ID cannot be applied twice. On failure, later jobs are not started, the current incomplete grant is targeted for revocation, and prior dispatched jobs are untouched. Inspect broker state, the receipt and Omnigent for uncertain operations; do not delete the receipt and rerun, or automatically resend a prompt. For genuinely unstarted jobs, prepare a new wave ID after reconciliation. No automatic resume, cleanup, maintenance release, production deployment or permission widening.
-- A fresh one-hour operator access token may be necessary before applying the wave; the worker's independent repository lease can outlast that token. Live write-capable, multi-repository batch acceptance is separate from the successful read-only smoke; start with a supervised small batch and inspect the sessions.
+- A fresh one-hour operator access token may be necessary before applying the wave; the worker's independent repository lease can outlast that token. The supervised read-only smoke and live write-capable multi-repository launches have been exercised. For a new host or deployment, start with a supervised small batch and inspect the sessions. Check host CPU, memory, swap and I/O pressure before starting additional waves; the launcher does not enforce capacity or dependencies.
 
 ## Troubleshooting
 

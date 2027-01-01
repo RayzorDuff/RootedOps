@@ -29,6 +29,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Issue-bound Omnigent work: request to cleanup](operations/omnigent-issue-lifecycle.md)
 - [Worker GitHub authentication (GitHub App broker)](operations/omnigent-github-app.md)
 - [Start a worker from the browser](operations/agentworks-worker-launch.md)
+- [Chat, history search and ChatGPT import](operations/agentworks-chat.md)
 - [Isolated AgentWorks worker containers](operations/agentworks-workers.md) (release candidate)
 - [Retiring legacy workspaces and Mac-AI](operations/agentworks-workspace-retirement.md)
 - [Moving work to another worker, and finding earlier work](operations/agentworks-reassignment.md)
@@ -37,6 +38,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Worker GitHub repository access (SSH deploy keys)](operations/omnigent-github-access.md)
 - [Dell inference qualification](operations/dell-inference-qualification.md)
 - [Optional and separately deployed services](operations/optional-services.md)
+- [Installed application inventory](operations/installed-application-inventory.md)
 
 ## Develop and understand
 

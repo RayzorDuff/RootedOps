@@ -1,13 +1,19 @@
 name: Commerce integration contracts
 on:
-  push:
-    paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py', 'integrations/commerce/cash_orders.py', 'tests/php/commerce-admin-orders-native.php', 'erpnext/apps/rootedops_commerce/rootedops_commerce/routine_cash.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/worker_access.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/diagnostics.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/posting_trial.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/tests/**', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', '.github/workflows/commerce-integration.yml']
   pull_request:
-    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-*-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'scripts/commerce_history_*', 'scripts/commerce_product_family_*', 'scripts/commerce_taxed_order_ci.py', 'scripts/commerce_tls_front_ci.py', 'scripts/commerce_appsmith_publish*', 'scripts/commerce_appsmith_publish/**', 'scripts/commerce_woo_rest_bridge_ci.php', 'wordpress/themes/dank-storefront/**', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', 'wordpress/dank-mu-plugins/rootedops-fulfillment.php', '.github/workflows/commerce-integration.yml', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**']
+  push:
+    branches: [main, 'release/**']
+  schedule:
+    - cron: '57 7 * * 1'  # weekly full run
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  impact:
+    uses: ./.github/workflows/change-impact.yml
   inbox:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -103,6 +109,8 @@ jobs:
   # Publish & Activate clicked in the real Appsmith application, against this disposable store and ERPNext.
   # Two independent runners, so that one green run is not the only evidence.
   appsmith-publish:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -188,6 +196,8 @@ jobs:
       - if: failure()
         run: docker logs commerce-erp-http
   frappe:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -218,6 +228,8 @@ jobs:
   # An order staged earlier is posted over HTTP with the applications that production has installed: the versions that were
   # recorded there, and the ones that a clean installation pins (scripts/host_recovery.py).
   cash-posting:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -252,6 +264,8 @@ jobs:
             frappe/erpnext:${{ matrix.image }} /opt/commerce_frappe_ci.sh
   # Production images follow ERPNext version 16. Newer releases add permission checks to the documents the worker posts.
   frappe-current:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -279,6 +293,8 @@ jobs:
             -v "$PWD/config/erpnext-integration-identities:/opt/identity/profiles:ro" \
             frappe/erpnext:v16.64.1 /opt/commerce_frappe_ci.sh
   appsmith-harness-contracts:
+    needs: impact
+    if: needs.impact.outputs.commerce == 'true'
     name: SignatureGate offline harness contracts (not browser E2E)
     runs-on: ubuntu-latest
     services:
@@ -306,3 +322,21 @@ jobs:
       - run: npm run --prefix e2e test:guards
       - run: node e2e/database.test.mjs
       - run: npm run --prefix e2e test:list
+  result:
+    # One stable name. It passes only when the selection succeeded and every job did what the selection asked:
+    # succeeded when the suite is affected, was skipped when it is not.
+    name: Commerce Integration Acceptance
+    needs: [impact, inbox, appsmith-publish, frappe, cash-posting, frappe-current, appsmith-harness-contracts]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          test '${{ needs.impact.result }}' = success
+          case '${{ needs.impact.outputs.commerce }}' in
+            true) want=success ;;
+            false) want=skipped ;;
+            *) echo '::error::no selection'; exit 1 ;;
+          esac
+          for result in '${{ needs.inbox.result }}' '${{ needs.appsmith-publish.result }}' '${{ needs.frappe.result }}' '${{ needs.cash-posting.result }}' '${{ needs.frappe-current.result }}' '${{ needs.appsmith-harness-contracts.result }}'; do
+            test "$result" = "$want" || { echo "::error::a job ended $result, expected $want"; exit 1; }
+          done

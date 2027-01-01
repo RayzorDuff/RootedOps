@@ -13,6 +13,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -35,6 +36,11 @@ class ReassignTests(unittest.TestCase):
         (self.home / ".gitconfig").write_text(
             f'[user]\n name = t\n email = t@localhost\n[url "file://{self.tmp}/remotes/"]\n'
             ' insteadOf = https://github.com/example/\n[safe]\n directory = *\n')
+        # A managed host names its own global Git configuration, which would hide the fixture's.
+        patched = mock.patch.dict(os.environ)
+        patched.start()
+        self.addCleanup(patched.stop)
+        os.environ.pop("GIT_CONFIG_GLOBAL", None)
         self.env = dict(os.environ, HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1")
         self.source = {name: self.repository(name) for name in ("one", "two")}
         me = getpass.getuser()

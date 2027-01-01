@@ -12,9 +12,20 @@ Every entry that needs an operator action says so.
 
 ## [Unreleased]
 
-- AgentWorks: allow an explicit native Claude Auto permission-mode selection for supervised manifest launches; retain Accept Edits by default and record the requested mode in the approved wave receipt. Native Auto launch acceptance remains pending.
+- AgentWorks: allow an explicit native Claude Auto permission-mode selection for supervised manifest launches; retain Accept Edits by default and record the requested mode in the approved wave receipt. A live supervised batch launched with native Auto requested; effective mode remains an operator UI check.
 
-- AgentWorks: add a supervised operator CLI launcher for read-only smoke tests and JSON wave manifests, including device-token renewal, scoped per-job grants, pinned checkouts, readiness checks, one batch approval and durable failure/duplicate-dispatch receipts. The single read-only smoke passed on the live 0.1.2 deployment; live multi-job and write-capable acceptance remains pending.
+- AgentWorks: add a supervised operator CLI launcher for read-only smoke tests and JSON wave manifests, including device-token renewal, scoped per-job grants, pinned checkouts, readiness checks, one batch approval and durable failure/duplicate-dispatch receipts. The single read-only smoke passed on the live 0.1.2 deployment; supervised multi-job, write-capable launches ran on AgentWorks 0.1.3 and workers published draft PRs.
+
+## [0.1.3] - not yet released
+
+Conversational chat, scoped history search and ChatGPT import (#368, #208). Not tagged or deployed. Nothing applies without opting in. See [release notes](releases/0.1.3.md).
+
+- Added, **opt-in**: `chat-…` agents with no shell, file or worker tools, locked to their harness.
+- Added, **opt-in**: scoped, read-only history search through a pinned Dejavu release (`agentworks-memory`).
+- Added, **opt-in**: Claude subscription chat on named chat hosts, with no built-in tools. Chat works with launch enforcement set to `enforce`.
+- Changed, **opt-in feature**: searching needs `--for PROVIDER` and a matching `disclose_to`; deleted or moved conversations are removed before the next search; deleted imports are not imported again.
+- Added: the ChatGPT import from #211. A conversation that changed in a newer export is added as a linked revision instead of being skipped.
+- Added: the guide [chat, history search and ChatGPT import](../operations/agentworks-chat.md).
 
 ## [0.1.2] - not yet released
 
