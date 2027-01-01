@@ -10,21 +10,43 @@ function rootedops_mp_enabled() {
 
 // Hold the same mutex through the whole request, including native stock markers.
 // Product hooks cover checkout, stock restoration, refunds and admin corrections.
-function rootedops_mp_lock() {
+function rootedops_mp_try_lock() {
     global $wpdb;
     static $held = false;
-    if (!rootedops_mp_enabled() || $held) return;
+    if (!rootedops_mp_enabled() || $held) return true;
     $name = 'rootedops_mp_' . get_current_blog_id();
-    if ((int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 15)', $name)) !== 1) {
-        // Woo 11.2 catches Exception during save and can still emit status hooks.
-        // Error must escape that path so a failed lock cannot become a write.
-        throw new Error('Inventory publication busy. Retry this operation.');
-    }
+    if ((int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 15)', $name)) !== 1) return false;
     $held = true;
     register_shutdown_function(function () use ($wpdb, $name) {
         $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name));
     });
+    return true;
 }
+
+function rootedops_mp_lock() {
+    // Woo 11.2 catches Exception during save and can still emit status hooks.
+    // Error must escape that path so a failed lock cannot become a write.
+    if (!rootedops_mp_try_lock()) throw new Error('Inventory publication busy. Retry this operation.');
+}
+
+// A checkout takes the same lock at its first order save. Taking it just before lets a busy store answer with a
+// message instead of a critical error. Every check after this point, and the lock on each write, is unchanged.
+function rootedops_mp_busy_message() {
+    return 'The store is busy with another order. Please wait a moment and try again. No payment was taken.';
+}
+add_filter('rest_request_before_callbacks', function ($response, $handler, $request) {
+    if (is_wp_error($response) || $request->get_method() !== 'POST'
+        || !preg_match('#^/wc/store(?:/v1)?/checkout(?:/[0-9]+)?$#D', $request->get_route())
+        || !wp_verify_nonce((string) $request->get_header('Nonce'), 'wc_store_api')) return $response;
+    return rootedops_mp_try_lock() ? $response
+        : new WP_Error('rootedops_store_busy', rootedops_mp_busy_message(), array('status' => 503));
+}, 10, 3);
+add_action('woocommerce_before_checkout_process', function () {
+    if (!rootedops_mp_try_lock()) throw new Exception(rootedops_mp_busy_message());
+});
+add_action('woocommerce_before_pay_action', function () {
+    if (!rootedops_mp_try_lock()) wp_die(rootedops_mp_busy_message(), 'Store busy', array('response' => 503, 'back_link' => true));
+});
 add_action('woocommerce_before_order_object_save', 'rootedops_mp_lock', -1000);
 add_action('woocommerce_product_before_set_stock', 'rootedops_mp_lock', -1000);
 add_action('woocommerce_variation_before_set_stock', 'rootedops_mp_lock', -1000);

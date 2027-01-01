@@ -225,11 +225,36 @@ function rootedops_checkout_tax_post(string $url, array $config, string $body) {
     }
 }
 
-/**
- * Record why the verifier refused, without order, customer or product data. The correlation finds the
- * same request in the rootedops-checkout-tax journal.
- */
-function rootedops_checkout_tax_failure($response, string $operation): string {
+/** A refusal before payment. Its message is for the customer and names no internal code. */
+final class RootedOps_Checkout_Tax_Refusal extends RuntimeException {
+}
+
+/** What the customer can do about a refusal. Nothing here decides whether the order is accepted. */
+function rootedops_checkout_tax_customer_message(string $error, string $reason): string {
+    if ($error === 'colorado_gis_review' && $reason === 'gis_address_mismatch') {
+        return 'We could not confirm this address for sales tax. Check the street, city and ZIP code, or choose pickup if it is offered.';
+    }
+    if ($error === 'tax_collection_scope_review' && str_starts_with($reason, 'administration_metadata_')) {
+        return ''; // Our tax data is being refreshed. The destination itself was not refused.
+    }
+    if (in_array($error, ['tax_collection_scope_review', 'tax_remittance_readiness_review', 'tax_shipping_policy_review',
+        'tax_sourcing_method_review', 'tax_delivery_fee_review'], true)) {
+        return 'We cannot accept online orders for this address with this delivery method yet. Choose another delivery method or pickup if one is offered, or contact the store.';
+    }
+    if ($error === 'tax_checkout_mismatch_review') {
+        return 'The tax for this order has changed since its total was calculated. Reload the checkout and try again, or contact the store.';
+    }
+    if (in_array($error, ['item_unmapped', 'item_mapping_review', 'item_disabled', 'tax_classification_review'], true)) {
+        return 'A product in this order cannot be sold online right now. Contact the store and we will help you.';
+    }
+    if ($error === 'promotion_policy_review') {
+        return 'We could not confirm the discount on this order. Remove the coupon and try again, or contact the store.';
+    }
+    return '';
+}
+
+/** The verifier's sanitized error, reason and correlation. */
+function rootedops_checkout_tax_refusal($response): array {
     $code = 'unreachable';
     $detail = [];
     if (!is_wp_error($response)) {
@@ -241,11 +266,18 @@ function rootedops_checkout_tax_failure($response, string $operation): string {
         return is_string($value) && preg_match('/^[a-z0-9_:-]{1,64}$/D', $value) ? $value : $default;
     };
     $error = $safe($detail['error'] ?? null, $code);
-    $correlation = $safe($detail['correlation'] ?? null, 'none');
+    return [$error, $safe($detail['reason'] ?? null, 'none'), $safe($detail['correlation'] ?? null, 'none')];
+}
+
+/**
+ * Record why the verifier refused, without order, customer or product data. The correlation finds the
+ * same request in the rootedops-checkout-tax journal.
+ */
+function rootedops_checkout_tax_failure($response, string $operation): string {
+    [$error, $reason, $correlation] = rootedops_checkout_tax_refusal($response);
     if ($operation === 'calculation' && $error === 'checkout_review') {
         return 'Checkout address is not complete yet'; // Expected while the customer is typing.
     }
-    $reason = $safe($detail['reason'] ?? null, 'none');
     wc_get_logger()->warning(sprintf('%s refused: error=%s reason=%s correlation=%s', $operation, $error,
         $reason, $correlation), ['source' => 'rootedops-checkout-tax']);
     if ($error === 'tax_remittance_readiness_review') {
@@ -281,7 +313,10 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null, boo
     $response = rootedops_checkout_tax_post($config['url'], $config,
         json_encode(rootedops_checkout_tax_payload($order, $nonce, $cash), JSON_THROW_ON_ERROR));
     if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
-        throw new RuntimeException(rootedops_checkout_tax_failure($response, 'verification'));
+        $logged = rootedops_checkout_tax_failure($response, 'verification');
+        [$error, $reason] = rootedops_checkout_tax_refusal($response);
+        $message = rootedops_checkout_tax_customer_message($error, $reason);
+        throw $message === '' ? new RuntimeException($logged) : new RootedOps_Checkout_Tax_Refusal($message);
     }
     $raw = wp_remote_retrieve_body($response);
     $envelope = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
@@ -315,7 +350,10 @@ function rootedops_checkout_tax_gate($order, string $route): void {
         $method = $route === 'pay' ? (string) wc_clean(wp_unslash($_POST['payment_method'] ?? '')) : null;
         rootedops_verify_before_payment($order, $method);
     } catch (Throwable $error) {
-        $message = 'We could not verify tax for this order. Please try again or contact the store.';
+        // Every route reaches this point before the gateway, so the statement about payment is true.
+        $message = ($error instanceof RootedOps_Checkout_Tax_Refusal ? $error->getMessage()
+            : 'We could not verify tax for this order. Please try again in a few minutes or contact the store.')
+            . ' No payment was taken.';
         if ($route === 'store-api') {
             throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
                 'rootedops_checkout_tax_unavailable', $message, 503
