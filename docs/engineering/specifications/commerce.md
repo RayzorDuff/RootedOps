@@ -19,7 +19,7 @@ Shared content edits originate in ERPNext or use a supported write-through servi
 
 Channel adapters reuse provider-neutral identities and RootedOps workers, n8n orchestration and ledgers. Preserve historical Ecwid identities and existing site keys including `danks.store`. Stock publication and order admission depend on reviewed mappings and shared-pool controls. Channels without reliable inventory and order interfaces need an approved allocation or manual control before activation.
 
-Clover remains the payment processor and POS platform. January developer work and existing merchant entitlements are separate. Moov is deferred. For Goodie Bag onboarding, verify external IDs, recurring updates, price and availability, orders and cancellation, settlements and fulfillment independently of Ecwid retirement. Initial site or image ingestion alone establishes only initial ingestion.
+Clover remains the payment processor in use. A replacement is being qualified under the [processor contract](#payment-processors) (#375). Moov is deferred. For Goodie Bag onboarding, verify external IDs, recurring updates, price and availability, orders and cancellation, settlements and fulfillment independently of Ecwid retirement. Initial site or image ingestion alone establishes only initial ingestion.
 
 The shared integration boundary preserves calling application, originating user/event, stable source key, durable ERP references, status and actionable failure. Retried identical work resolves the existing document; conflicting payloads require review. Financial identity is separate from channel order ID and payment processor transaction ID. Corrections/reversals preserve receipts and audit history.
 
@@ -45,6 +45,18 @@ Authority: `integrations/commerce/`, `erpnext/apps/rootedops_commerce/`, relevan
 - **Failure and recovery.** A permission refusal carries only `DocType:permission` names (`missing_permissions`), which become the receipt's error code. Every attempt and resume is kept in `mp_commerce_cash_events`. `collection` and `accounting` are separate states, so an accounting failure never makes a paid order collectable. `routine_cash` clears `ignore_permissions` on the mapped invoice, because ERPNext releases differ in setting it.
 - **Placement.** Receipt posting is a step of the existing order worker, because that worker already owns the financial ERPNext identity, evidence keys and the exact order link. There is no new service, timer, n8n workflow or request ledger.
 - **Completion.** WooCommerce checks its own stored receipt, amount, package receipts and a clearance signed with a key that no other scope shares.
+
+## Payment processors
+
+`integrations/commerce/payment_processors.py` is the contract for any card processor. It activates nothing.
+
+- **Evidence.** An adapter reads its processor and returns one normal form: processor, environment, merchant account, payment reference, captured and refunded amounts and the order identity. `orders.match_capture` applies the same checks to every processor. Authorizations, declines, device screens and Woo statuses are not evidence.
+- **Capabilities.** An adapter declares what it provides. Anything else raises `UnsupportedCapability`. `ProcessorUnavailable` means unknown, neither paid nor unpaid. Requesting, voiding and refunding money are named but no adapter provides them.
+- **Accounts.** `ProcessorDirectory` keeps two questions apart. A route for channel, site and tender names the one `active` account for new sales. `for_payment` finds the account that took a recorded payment, also when it is `historical`, and never substitutes another. Switching or rolling back changes routes only.
+- **Attempts.** `payment_attempts.py` holds the rules for collecting one order: one open attempt at a time, exact amount, order revision and tax evidence, no cash while a card result is unknown, and `review` when a second payment appears. The ordered tender is not rewritten. Storage belongs to MushroomProcess and is not built yet.
+- **Settlement.** An adapter can turn payout detail into lines for `settlement_contract.py`, which is the same for every processor.
+
+Clover is the only adapter in use; the order worker still constructs it directly. `stripe_evidence.py` is a test-key-only candidate. See the [qualification and plan](../acceptance/payment-processor-qualification.md).
 
 ## Shipping and actual-postage contracts
 
