@@ -10,7 +10,7 @@ from decimal import Decimal
 import frappe
 
 from rootedops_commerce.diagnostics import commerce_rpc
-from rootedops_commerce.capture_processors import LEGACY, admitted
+from rootedops_commerce.capture_processors import LEGACY, RESERVED, admitted
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce import live_order, native_pricing
 
@@ -140,13 +140,14 @@ def _pilot_customer(event, values, *, live=None, routine=False):
     if (event['provider'] != 'woocommerce' or not (live or routine) and allowed.get(frappe.local.site) != event['site_key']
             or 'external_customer_id' not in event):
         raise ValueError('Unpaid Woo pilot requires the matching staging ERP site and customer identity')
-    from rootedops_commerce.routine_order import policy_for as routine_policy
-
     capture_enabled = live or routine or (frappe.conf.get('commerce_clover_capture_pilot') or {}).get('enabled') is True
-    # stage_scope then checks the routine policy again, with the signed checkout evidence.
-    card = (event.get('order_intake_mode') == 'reviewed_mapping' and capture_enabled
-            and (event.get('payment_processor') == LEGACY
-                 or routine and admitted(event.get('payment_processor'), routine_policy(event['site_key']))))
+    processor = event.get('payment_processor')
+    accepted = processor == LEGACY
+    if routine and processor and processor not in RESERVED:
+        # stage_scope then checks the routine policy again, with the signed checkout evidence.
+        from rootedops_commerce.routine_order import policy_for
+        accepted = admitted(processor, policy_for(event['site_key']))
+    card = event.get('order_intake_mode') == 'reviewed_mapping' and accepted and capture_enabled
     cash = (event.get('order_intake_mode') == 'reviewed_mapping'
             and event.get('payment_processor') == 'cash'
             and (routine or (frappe.conf.get('commerce_cash_accounting') or {}).get('enabled') is True)
