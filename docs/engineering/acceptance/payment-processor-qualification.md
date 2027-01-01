@@ -19,10 +19,11 @@ The adapter contract is in [Commerce](../specifications/commerce.md#payment-proc
 | Cash on delivery and at pickup | Implemented | MushroomProcess 109, 111, 114; `routine_cash.py` |
 | Local delivery and pickup milestones (#175) | Implemented in source | MushroomProcess 091, 092, 114. Live operator acceptance of all three methods is open |
 | Funding, fee and payout plan | Neutral; draft entries only | `settlement_contract.py` names no processor; the ERPNext posting service around it is Clover-only |
-| Replaceable adapter, account routing, attempt rules | Added with this document | Contract and synthetic tests; no worker uses routing or attempts yet |
-| ERPNext capture posting for a second processor | Added, off by default | `capture_processors.py`; the order worker cannot send such evidence yet |
-| MushroomProcess match for a second processor | Missing | `mp_commerce_match_payment` requires the literal `clover` |
-| Order worker, completion and WordPress clearance for a second processor | Missing | Gateway map, `standing-clover-v1`, `clover_payments` checks |
+| Replaceable adapter, account routing, attempt rules | Added with this document | Contract and synthetic tests; the order worker picks the adapter by the order's processor; nothing uses `ProcessorDirectory` or attempts yet |
+| ERPNext capture posting for a second processor | Added, off by default | `capture_processors.py` |
+| MushroomProcess match for a second processor | In review | MushroomProcess migration 118; no account is enabled |
+| Order worker for a second processor | Added, off by default | `card_processors.py`; no adapter is qualified for live payments |
+| Operator review, guided decisions, completion and WordPress clearance for a second processor | Missing | `standing-clover-v1`, `clover_payments` checks |
 | Card for an order placed as cash | Missing | Cash tax proof is refused once the payment method changes; card captures must be paid on the checkout day |
 | Tax on orders created in the app | Missing | The WordPress adapter calculates for `store-api` and `admin` orders only, so `rest-api` orders have no evidence and are held |
 | Tax at a named collection place | Implemented for website pickup | `channel_tax_policy.pickup` taxes at the reviewed origin of each `pickup_location:N` |
@@ -69,6 +70,7 @@ Compute it separately for online and in-person payments, for the current year an
 - For a local delivery it is the delivery address. Changing from cash to card there changes no tax.
 - The guide says sellers at a farmers market have licensing, collection and filing duties for each market. A [special event licence](https://tax.colorado.gov/special-event-sales-tax) covers events with more than three sellers held at most three times a year. Such sales use their own return and cannot go on the ordinary retail return, unless a licensed organizer remits. An event held more often in one place needs a retail licence. Home-rule cities have their own rules. Accounting must record the answer for each market and year.
 - **Recommended design:** make each approved market an entry in the existing `pickup` policy with its own `pickup_location:N`, address, event dates, licence and remittance route. This reuses the calculation, signature, ERPNext liability and remittance checks. Do not add a second tax engine.
+- **Two remittance routes.** At some markets the seller files. At others the organizer collects the tax at the end of the day. Each market entry names its route. For the organizer route, record the day's tax as paid to the organizer, with the receipt and the exact taxes it covers (town only, or also state, county and district). Otherwise the same tax could be paid twice or part of it missed.
 - **Recommended marker for #330:** the market's pickup location on the order. An order from the app without it stays held. This names the place and needs no processor feature.
 
 ### GPS
@@ -87,13 +89,17 @@ GPS is not needed and should not be built first.
 | 1 | RootedOps: adapter contract, routing and attempt rules, Clover under the contract, Stripe test candidate | Nothing | Shared contract tests pass for four adapters; Clover regression unchanged |
 | 2a | RootedOps: ERPNext posts a capture of any explicitly configured processor into its own clearing account | 1 | Native ERPNext suite posts Clover and a simulated second processor; unknown ones are refused |
 | 2b | MushroomProcess: changes below | 1 | Native PostgreSQL tests for both processors, attempts and guards |
-| 2c | RootedOps: worker gateway map and routing, completion scope per processor, WordPress clearance | 2a, 2b | Installed Woo suite: a switch of new sales, an old-processor refund read, rollback, no double collection |
+| 2c | RootedOps: worker gateway map and routing (added, off by default); then completion scope per processor, operator review and WordPress clearance | 2a; 2b before it can work | Installed Woo suite: a switch of new sales, an old-processor refund read, rollback, no double collection |
 | 3 | Card at the door (#374): accept the signed cash tax snapshot for a card attempt, and post on the payment day | 2 | The Windsor case and every failure listed in #374 |
 | 4 | Market sales (#330, #373): market policy entries, tax for `rest-api` orders, one-step handover | 2b; the tax and return for each market are recorded | Two markets including a shared-ZIP boundary, cash and card, replays change nothing |
 | 5 | Stripe qualification | Operator approval of account and test keys | Online test-mode checkout, then one approved live tap, refund and payout |
 | 6 | Switch new sales, then retire Clover | 5 and the list below | Every retirement item is signed off |
 
 Phases 3 and 4 work for cash and for Clover as well. Market cash (#330) needs phase 4 but not phases 3, 5 or 6, so it can go first if the next market is close.
+
+### Order of work
+
+The operator decided on 2027-01-01 to move online payments to Stripe first: phases 2 and 5, then the switch in phase 6. Cash sales at markets follow. Card at the door (phase 3) waits until there is demand; until then such orders are paid in cash at the door or by card online.
 
 ### Decisions
 
@@ -108,9 +114,11 @@ Still open: whether the new processor gets its own clearing account (recommended
 
 ### MushroomProcess changes for a later wave
 
-No MushroomProcess file was changed.
+Item 1 and the tender rule of item 4 are in MushroomProcess migration 118 (#85), which also refuses cash and a card payment for the same order. The rest is open and belongs to card at the door and market sales.
 
-1. `mp_commerce_match_payment`: replace the literal `clover` with an allow-list of configured processors. Keep every other check. Record environment and merchant account as columns; the key `(processor, site_key, payment_id)` cannot tell two merchant accounts apart.
+**Order of integration:** #410, #413, #415, then MushroomProcess migration 118; then set `MUSHROOMPROCESS_REVISION` in `commerce-integration.yml` to the merged commit, so that CI runs the worker against it. Either repository is safe without the other: without 118 the worker holds the orders, and without #415 nothing sends them. Install 118 before any processor is configured in RootedOps.
+
+1. `mp_commerce_match_payment`: replace the literal `clover` with an allow-list of configured processors. Return that list from `mp_commerce_capture_processors() RETURNS text[]`, which the order worker reads before it admits such an order. Keep every other check. Record environment and merchant account as columns; the key `(processor, site_key, payment_id)` cannot tell two merchant accounts apart.
 2. Add a payment attempt ledger with the rules of `payment_attempts.py`, written under the existing order lock `520052`.
 3. Add `mp_commerce_payment_verified`, true for a full cash receipt or a matched capture. Use it in `mp_shipping_guard_cash` and `mp_commerce_guard_cash_dispatch`. Both guards look only at orders whose snapshot says cash, so they stop protecting an order once its tender changes.
 4. `mp_commerce_collect_cash`: refuse while a card attempt is open, unknown, paid or in review. Ingest must keep the ordered tender when Woo changes the payment method.

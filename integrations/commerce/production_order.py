@@ -8,12 +8,14 @@ from pathlib import Path
 from time import monotonic
 from wsgiref.simple_server import make_server
 
+import card_processors
 import cash_orders
 from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort, merge_order_admission_config, validate_legacy_24_rollback
-from clover_sandbox import CloverSandboxEvidence, CloverUnavailable
+from clover_sandbox import CloverSandboxEvidence
 from customer_signals import ERPRequestError, request_erp_customer
 from guided_decisions import DECISION_REVIEW_CODES, evaluate_admission, sign_decision_attestation
 from inbox import ADMISSION_LIMIT_REVIEW, FINANCIAL_REVIEW_CODES, Inbox, PostgresInventory, ReviewedERP, application, deliver_one
+from payment_processors import ProcessorUnavailable
 from payment_reconciliation import reconcile_capture
 from orders import TAX_REVIEW_ACTIONS, normalize_order
 from shipment_reconciliation import reconcile_shipment
@@ -326,6 +328,9 @@ def routine_cycle(inbox, mp, config):
         raise ValueError('Explicit checkout tax and routine financial policy required')
     if tax.get('prepayment_required') is True and len(os.environ.get('COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY', '')) < 32:
         raise ValueError('Pre-payment verification key is unavailable')
+    if gift_only and finance.get('processors'):
+        raise ValueError('A gift-only policy takes no card processor')
+    further = card_processors.load(finance, SITE, os.environ)
     _, cutoff = order_scope(config, 'cycle')
     policies = dict(config['draft_policy'], routine=True, gift_only=gift_only)
     if policies.get('allow_zero_tax_fixture'):
@@ -343,6 +348,8 @@ def routine_cycle(inbox, mp, config):
         secret = os.environ['COMMERCE_CAPTURE_EVIDENCE_KEY']
     cash = cash_orders.load_policy(config)
     outcomes = []
+    ready = card_processors.matched_by_inventory(mp, further)
+    outcomes += [dict(processor=name, capture='inventory_cannot_match') for name in sorted(set(further) - ready)]
     if cash:
         # A recorded receipt does not wait for the admission of other orders.
         outcomes += cash_orders.post_receipts(
@@ -350,7 +357,8 @@ def routine_cycle(inbox, mp, config):
             partial(woo_request, config['woo_origin'], os.environ['WOO_MP_AUTHORIZATION'], 'POST', destination=DEST))
     proof_required = tax.get('prepayment_required') is True
     deadline = monotonic() + 60
-    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00', due_only=proof_required, cash=cash is not None):
+    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00', due_only=proof_required, cash=cash is not None,
+                                            **({'processors': ready} if ready else {})):
         if proof_required and monotonic() >= deadline:
             break
         key = ('woocommerce', SITE, order_id)
@@ -373,6 +381,10 @@ def routine_cycle(inbox, mp, config):
         # Ingest later lifecycle receipts even when the reservation already exists.
         config_for_order = pilot_config(config, mp=mp, order_id=order_id)
         config_for_order['channel_tax_policy'] = tax
+        allowed = card_processors.for_order(further, ready, mp, key)
+        if allowed:
+            config_for_order['gateways'].update({row['gateway']: name for name, row in allowed.items()})
+            config_for_order['capture_processors'] = frozenset(allowed)
         # An admitted cash order still needs its later changes, such as a cancellation, after cash is turned off.
         config_for_order['cash_receipt_pilot'] = cash is not None or ledger.get('mp_status') != 'missing'
         if config.get('guided_decisions'):
@@ -392,7 +404,7 @@ def routine_cycle(inbox, mp, config):
             event, _ = inbox.completed_woo_payment_source(key)
         except ValueError:
             continue
-        if (event.get('payment_processor') not in ('clover', 'no_payment_required', *(('cash',) if cash else ()))
+        if (event.get('payment_processor') not in ('clover', 'no_payment_required', *(('cash',) if cash else ()), *ready)
                 or event.get('refunds')
                 or event['status'] not in ('processing', 'completed')
                 or 'channel_tax_evidence' not in event
@@ -431,12 +443,14 @@ def routine_cycle(inbox, mp, config):
                 checkout = event['commercial']['order_date']
                 if paid_at.date().isoformat() != checkout:
                     raise ValueError('Posting date requires reconciliation')
+                other = further.get(event['payment_processor'])
                 finance_result = reconcile_capture(
-                    inbox, mp, erp, clover, key, checkout, secret,
+                    inbox, mp, erp, other['adapter'] if other else clover, key, checkout,
+                    other['secret'] if other else secret,
                     production=True, routine_policy_id=finance['policy_id'],
                 )
                 outcome['capture'] = finance_result['status']
-        except (ERPRequestError, CloverUnavailable) as error:
+        except (ERPRequestError, ProcessorUnavailable) as error:
             outcome['capture'] = inbox.note_routine_financial_result(
                 key, event['event_id'], claim, retryable=error.retryable)
             if approved and not error.retryable and hasattr(inbox, 'note_decision_outcome'):
