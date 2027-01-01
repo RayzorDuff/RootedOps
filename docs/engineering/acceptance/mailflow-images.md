@@ -292,3 +292,25 @@ official-baseline upgrade preservation, encrypted backup/restore, and
 pre-binding rollback startup. Base-image CVE remediation/disposition, registry
 publication, independent fresh-host recovery, and live provider authorization
 remain separately gated.
+
+## Dependency update (`4.5.3-rootedops.2`)
+
+Advisories published after the `.1` validation affect eight of its production
+backend packages (four high, four moderate). Commit
+`627631f0ad471b57e5f1af0a0cbec82e2f8e3cd9` on `downstream/rootedops`
+updates them. It changes no migration, route or frontend source. HTML
+nested more than 1,000 levels deep is now dropped by the sanitizer, which is the
+upstream fix for a denial of service.
+
+Checked on this revision with Node 22.24.0:
+
+- Production audit: 0 backend and 0 frontend findings.
+- Backend tests without a database: 4,711 passed, 0 failed, 405 skipped. Most
+  skipped tests need PostgreSQL.
+- Backend lint, plugin boundaries and downstream hygiene passed.
+
+Not yet run on this revision: the frontend suite and build, the matched image
+build and scan, and `mailflow-dev-release-test.sh` upgrade, restore and rollback
+checks. The OrgWorks branch carries a hosted contract test that runs the
+PostgreSQL suites and machine API against this revision; see RootedOps #181 for
+its result. The `.1` image IDs and scan results above do not apply to `.2`.
