@@ -114,7 +114,7 @@ Still open: whether the new processor gets its own clearing account (recommended
 
 ### MushroomProcess changes for a later wave
 
-Items 1 and the tender rule of item 4 are in MushroomProcess migration 118 (#85), which also refuses cash and a card payment for the same order. The rest is open and belongs to card at the door and market sales.
+Item 1 and the tender rule of item 4 are in MushroomProcess migration 118 (#85), which also refuses cash and a card payment for the same order. The rest is open and belongs to card at the door and market sales.
 
 **Order of integration:** #410, #413, #415, then MushroomProcess migration 118; then set `MUSHROOMPROCESS_REVISION` in `commerce-integration.yml` to the merged commit, so that CI runs the worker against it. Either repository is safe without the other: without 118 the worker holds the orders, and without #415 nothing sends them. Install 118 before any processor is configured in RootedOps.
 
