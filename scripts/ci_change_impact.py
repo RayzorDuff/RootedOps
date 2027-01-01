@@ -47,7 +47,9 @@ RULES: tuple[tuple[frozenset, tuple[str, ...]], ...] = (
     (only(*AGENTWORKS, "commerce_foundation", "host_recovery"), (
         "scripts/deployment_*.py", "tests/test_deployment_orchestrator.py", "scripts/install_n8n_workflows.py",
         "scripts/n8n_project_workflows.py", "tests/test_n8n_project_workflows.py", "tests/n8n_project_acceptance.py",
-        "scripts/github_broker_recovery.py", "tests/signaturegate_*")),
+        "scripts/github_broker_recovery.py", "tests/signaturegate_*",
+        # Imported by the deployment components, so the suites that run them reach these too.
+        "scripts/signaturegate_database.py", "scripts/signaturegate_fence.py")),
     # AgentWorks, including the documents its release validation reads.
     (only(*AGENTWORKS), (
         "docs/agentworks/*", "docs/engineering/specifications/agentworks*", "docs/operations/agentworks*",
