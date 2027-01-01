@@ -23,6 +23,10 @@ SG = Path(os.environ["SG_REPO"]).resolve()
 NAME = "sg-accept-n8n"
 IMAGE = os.environ.get("N8N_IMAGE", "n8nio/n8n:latest")
 PROBE = "SyntheticProbe01"
+SLOW = "SyntheticSlow001"
+CUT = "SyntheticCut0001"
+DB_IMAGE = os.environ.get("SG_DB_IMAGE", "postgres:16")
+DATABASE = "sg-accept-n8n-db"
 SCHEDULED = "SyntheticTimer01"
 EXPECTED_VERSION = os.environ.get("N8N_EXPECTED_VERSION")
 
@@ -47,16 +51,16 @@ def cli(*arguments, data=None):
     return sh("docker", "exec", NAME, "n8n", *arguments)
 
 
-def webhook():
+def webhook(path="synthetic-probe"):
     """HTTP status class of the synthetic webhook as served by the running instance."""
-    script = ("fetch('http://127.0.0.1:5678/webhook/synthetic-probe').then(r=>console.log(r.status))"
+    script = (f"fetch('http://127.0.0.1:5678/webhook/{path}').then(r=>console.log(r.status))"
               ".catch(()=>console.log(0))")
     return int(sh("docker", "exec", NAME, "node", "-e", script).strip() or 0)
 
 
-def settles(wanted, seconds=60):
+def settles(wanted, seconds=60, path="synthetic-probe"):
     for _ in range(seconds):
-        if (webhook() == 200) is wanted:
+        if (webhook(path) == 200) is wanted:
             return True
         time.sleep(1)
     return False
@@ -236,10 +240,199 @@ def main():
                       "--backup-dir", str(private / "rollback"), *restart)
     expect(again["ok"] and all(w["action"] == "unchanged" for w in again["workflows"]), "a second run changes nothing")
     print("N8N_PROJECT_ACCEPTANCE=ok")
+    coordinated(n8n, old_id, before[old_id], work, needs_restart)
+    writer_fence(n8n, project, work, needs_restart)
+
+
+def coordinated(n8n, old_id, older, work, needs_restart):
+    """One sealed deployment of schema and workflows, with writers fenced and resumed automatically."""
+    import deployment_component as dc
+    import deployment_orchestrator as orchestrator
+
+    image_identity("POSTGRES_IMAGE_IDENTITY", DB_IMAGE)
+    sh("docker", "run", "-d", "--name", DATABASE, "-e", "POSTGRES_USER=signaturegate",
+       "-e", "POSTGRES_DB=signaturegate", "-e", "POSTGRES_PASSWORD=synthetic-only", DB_IMAGE)
+    for _ in range(60):
+        if subprocess.run(["docker", "exec", DATABASE, "pg_isready", "-h", "127.0.0.1"], capture_output=True).returncode == 0:
+            break
+        time.sleep(1)
+    sh("docker", "exec", "-i", DATABASE, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "signaturegate",
+       "-d", "signaturegate", data=sh("git", "-C", str(SG), "show", "v1.2.0:db/schema.sql"))
+
+    # Put the older definition back and publish two SignatureGate workflows.
+    older = {k: v for k, v in older.items() if k != "activeVersionId"}
+    n8n.import_workflow(old_id, json.dumps(dict(older, active=False)).encode())
+    listing = "0mAHXDGhAjdlllrO"
+    for wid in (old_id, listing):
+        n8n.publish(wid)
+    served = {wid: n8n.export(wid)["activeVersionId"] for wid in (listing, PROBE)}
+
+    deployment = work / "deploy"
+    deployment.mkdir(mode=0o700)
+    (deployment / "receipt.json").write_text('{"mode": "isolated-full-test"}\n')
+    (deployment / "TEST_ENVIRONMENT").write_text("rootedops-full-test\n")
+    (deployment / ".env").write_text("SIG_DB_NAME=signaturegate\nSIG_DB_USER=signaturegate\n")
+    (work / "backup.json").write_text('{"ok": true, "synthetic": true}\n')
+    repos = {"RootedOps": ROOT, "SignatureGate": SG}
+    options = {"sg_container": DATABASE, "sg_n8n_container": NAME, "sg_maintenance_window": "synthetic-window",
+               "sg_drain_seconds": 30, "sg_n8n_restart": needs_restart}
+
+    class Core(dc.DeploymentComponent):
+        descriptor = dc.CoreComposeComponent.descriptor
+
+        def preflight(self, ctx):
+            return dc.ComponentResult(ok=True, status="verified")
+
+        apply = verify = preflight
+
+    coordinator = orchestrator.DeploymentOrchestrator(
+        components=[Core(), dc.SignatureGateDbComponent(docker_cmd=["docker"]),
+                    dc.SignatureGateWorkflowsComponent(docker_cmd=["docker"])],
+        state_dir=work / "state", unrelated_services_probe=lambda: [NAME])
+    document = coordinator.plan(
+        mode="in-place-upgrade", deployment_dir=deployment, environment_id="ci", hostname_suffix="-test3", repos=repos,
+        backup_receipt=work / "backup.json", db_identities={"signaturegate": "signaturegate"}, options=options,
+        runtime_binding=dict(options))
+    result = coordinator.apply(document, repos=repos, options=options)
+    expect(result["ok"], f"the coordinated deployment applies: {result}")
+    expect(coordinator.verify(document, repos=repos, options=options)["ok"], "the coordinated deployment verifies")
+    expect(not (work / "state/signaturegate-fence.json").exists(), "writers were resumed")
+    expect(n8n.export(listing)["activeVersionId"] == served[listing]
+           and n8n.export(PROBE)["activeVersionId"] == served[PROBE], "unchanged workflows serve their recorded version")
+    expect(base.published(n8n.export(old_id)), "the updated workflow is published")
+    others = set(n8n.names()) - {old_id, listing, PROBE}
+    expect(not any(base.published(n8n.export(wid)) for wid in others), "nothing else became published")
+    expect(settles(True), "webhooks are served again")
+    repeated = coordinator.apply(document, repos=repos, options=options)
+    expect(repeated["ok"] and all(s["action"] == "skipped_verified" for s in repeated["stages"][1:]),
+           f"repeating the apply changes nothing: {repeated}")
+    print("SIGNATUREGATE_COORDINATED_WRITERS_ACCEPTANCE=ok")
+
+
+def execution_statuses(workflow_id):
+    script = ("const {DatabaseSync}=require('node:sqlite');"
+              "const db=new DatabaseSync('/home/node/.n8n/database.sqlite',{readOnly:true});"
+              "console.log(JSON.stringify(db.prepare('SELECT status FROM execution_entity WHERE workflowId=? ORDER BY id')"
+              ".all(process.argv[1]).map(r=>r.status)))")
+    return json.loads(sh("docker", "exec", NAME, "node", "-e", script, workflow_id).strip())
+
+
+def publication():
+    """Published version of every installed workflow, read in one query (each CLI export takes seconds)."""
+    script = ("const {DatabaseSync}=require('node:sqlite');"
+              "const db=new DatabaseSync('/home/node/.n8n/database.sqlite',{readOnly:true});"
+              "console.log(JSON.stringify(Object.fromEntries(db.prepare('SELECT id,activeVersionId FROM workflow_entity')"
+              ".all().map(r=>[r.id,r.activeVersionId||null]))))")
+    return json.loads(sh("docker", "exec", NAME, "node", "-e", script).strip())
+
+
+def writer_fence(n8n, project, work, needs_restart):
+    """Draining, interruption and restoration against the running instance, with an execution in flight."""
+    import signaturegate_fence as fencing
+
+    slow = {"id": SLOW, "name": "Synthetic - Slow", "active": False, "settings": {},
+            "nodes": [{"id": "1", "name": "Hook", "type": "n8n-nodes-base.webhook", "typeVersion": 2,
+                       "position": [0, 0], "webhookId": "synthetic-slow",
+                       "parameters": {"path": "synthetic-slow", "options": {}}},
+                      {"id": "2", "name": "Hold", "type": "n8n-nodes-base.wait", "typeVersion": 1.1,
+                       "position": [200, 0], "webhookId": "synthetic-slow-wait",
+                       "parameters": {"amount": 150, "unit": "seconds"}}],
+            "connections": {"Hook": {"main": [[{"node": "Hold", "type": "main", "index": 0}]]}}}
+    drill = work / "drill"
+    drill.mkdir()
+    shutil.copy(project / "zz_probe.json", drill)
+    (drill / "zz_slow.json").write_text(json.dumps(slow))
+    cut = json.loads(json.dumps(slow).replace("synthetic-slow", "synthetic-cut").replace('"amount": 150', '"amount": 60'))
+    cut.update(id=CUT, name="Synthetic - Cut off")
+    (drill / "zz_cut.json").write_text(json.dumps(cut))
+    cli("import:workflow", data=json.dumps([slow, cut]))
+    n8n.publish(SLOW)
+    n8n.publish(CUT)
+    if needs_restart:
+        n8n.restart()
+    expect(settles(True) and settles(True, path="synthetic-slow"), "the synthetic writers are served")
+    original = publication()
+    expect(any(original.values()) and not all(original.values()), "the installation has both published and unpublished")
+
+    def fence(state, **options):
+        values = dict(container=DATABASE, database="signaturegate", n8n_container=NAME, workflows_dir=drill,
+                      docker_cmd=["docker"], drain_seconds=300, n8n_restart=needs_restart)
+        return fencing.Fence(work / state, **{**values, **options})
+
+    def refused(action):
+        try:
+            action()
+        except (fencing.FenceError, RuntimeError) as exc:
+            print(f"refused: {str(exc)[:200]}", flush=True)
+            return True
+        return False
+
+    if needs_restart:
+        forbidden = fence("fence-forbidden", n8n_restart=False)
+        expect(refused(lambda: forbidden.engage("synthetic")) and forbidden.record() is None
+               and publication() == original, "without restart permission the fence changes nothing")
+
+    def start_execution(workflow_id=SLOW, path="synthetic-slow"):
+        expect(webhook(path) == 200, "a slow execution is started")
+        for _ in range(20):
+            if n8n.running_executions([workflow_id]):
+                return
+            time.sleep(1)
+        raise SystemExit("FAILED: the slow execution is not visible as running")
+
+    # Draining: a short timeout interrupts the fence; running it again finishes it.
+    start_execution()
+    interrupted = fence("fence", drain_seconds=2)
+    expect(refused(lambda: interrupted.engage("synthetic")) and interrupted.record() is not None,
+           "an execution in flight stops the fence, which stays recorded")
+    recorded = interrupted.record()["workflows"]
+    resumed = fence("fence")
+    resumed.engage("synthetic")
+    expect(resumed.record()["workflows"] == recorded, "the rerun keeps the first recorded publication state")
+    expect(execution_statuses(SLOW)[-1] == "success", "the in-flight execution finished instead of being cut off")
+    stopped = publication()
+    expect(not any(stopped[w["id"]] for w in recorded), "the writers are unpublished")
+    expect({k: v for k, v in stopped.items() if k not in (PROBE, SLOW, CUT)}
+           == {k: v for k, v in original.items() if k not in (PROBE, SLOW, CUT)}, "no other workflow was touched")
+    expect(settles(False) and settles(False, path="synthetic-slow"), "the running instance no longer serves them")
+    expect(resumed.network_rejected(), "network database access is rejected")
+
+    # n8n dies while fenced, and resumption is interrupted once.
+    sh("docker", "kill", NAME)
+    sh("docker", "start", NAME)
+    n8n.restart()
+    resumed.engage("synthetic")
+    expect(settles(False), "the writers stay stopped after n8n crashes and restarts")
+    real = base.N8n.publish
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("synthetic interruption during publication")
+
+    base.N8n.publish = broken
+    try:
+        expect(refused(resumed.release) and resumed.record() is not None, "an interrupted resumption stays recorded")
+    finally:
+        base.N8n.publish = real
+    result = fencing.from_record(work / "fence").release()
+    expect(result["hba_restored_exactly"], "database access rules are restored exactly")
+    expect(publication() == original, "the original publication state and versions are restored")
+    expect(settles(True) and settles(True, path="synthetic-slow"), "the running instance serves them again")
+
+    # An execution cut off by a crash must not block the next fence.
+    start_execution(CUT, "synthetic-cut")
+    sh("docker", "kill", NAME)
+    sh("docker", "start", NAME)
+    n8n.restart()
+    after_crash = fence("fence-after-crash")
+    after_crash.engage("synthetic")
+    record("EXECUTION_STATUS_AFTER_CRASH", execution_statuses(CUT)[-1])
+    after_crash.release()
+    expect(publication() == original and settles(True), "fencing works after a crash mid-execution")
+    print("N8N_WRITER_FENCE_ACCEPTANCE=ok")
 
 
 if __name__ == "__main__":
     try:
         main()
     finally:
-        subprocess.run(["docker", "rm", "-f", NAME], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", NAME, DATABASE], capture_output=True)

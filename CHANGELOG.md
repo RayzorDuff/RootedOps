@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Writer fencing restarts n8n 2.16.1 after unpublishing and after republishing, only with `--sg-n8n-restart`; drain, interruption, crash and restoration acceptance runs on 2.16.1 and 3.7.9 with PostgreSQL 16.13. Not deployed.
+- SignatureGate writers are now fenced and resumed automatically (#384): workflows are unpublished and drained, network database access is rejected and verified, and the recorded publication state is restored after verification. Replaces the operator-declared `--sg-writers-fenced` with `--sg-maintenance-window`. Not deployed.
 - Qualify SignatureGate workflow management on the installed n8n 2.16.1 as well as 3.7.9: publication changes there need an explicit restart (`--restart-n8n`, `--sg-n8n-restart`), and are refused without it.
 - Manage SignatureGate n8n workflows with the shared installer (#303): project mode keeps installed IDs, credential bindings, webhook IDs and publication state; `signaturegate-n8n` runs it in the coordinated deployment. Not deployed.
 
