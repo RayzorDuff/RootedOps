@@ -1,0 +1,52 @@
+name: Installed application inventory
+on:
+  pull_request:
+    paths:
+      - 'scripts/inventory_installed_applications.py'
+      - 'tests/test_installed_inventory.py'
+      - '.github/workflows/installed-inventory.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  disposable-applications:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: python3 -m unittest tests/test_installed_inventory.py -v
+      - name: Start the installed versions, pinned by digest
+        run: |
+          set -euo pipefail
+          docker run -d --name n8n -e N8N_ENCRYPTION_KEY=synthetic-only -e N8N_DIAGNOSTICS_ENABLED=false \
+            n8nio/n8n@sha256:ad20607cdd24bac004ec44804b6b8ded9a2fbf92ed46c4496bf007762c883af2
+          # Only the version file is read, so Appsmith itself is not started.
+          docker run -d --name appsmith --entrypoint sleep \
+            appsmith/appsmith-ce@sha256:ec74dfc5136c72f75581012226d56963dded0e5492e1153b7c35b3441072c49f 900
+          docker run -d --name signaturegate-postgres -e POSTGRES_USER=signaturegate -e POSTGRES_DB=signaturegate \
+            -e POSTGRES_PASSWORD=synthetic-only \
+            postgres@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59
+          for i in $(seq 120); do
+            docker exec n8n wget -qO- http://127.0.0.1:5678/healthz/readiness >/dev/null 2>&1 &&
+              docker exec signaturegate-postgres pg_isready -h 127.0.0.1 >/dev/null 2>&1 && break
+            sleep 1
+          done
+          echo '[{"id":"SyntheticProbe01","name":"Synthetic - Probe","active":false,"nodes":[],"connections":{}}]' |
+            docker exec -i n8n sh -c 'cat > /tmp/in.json && n8n import:workflow --input=/tmp/in.json'
+      - name: Inventory reads the real containers
+        run: |
+          set -euo pipefail
+          python3 scripts/inventory_installed_applications.py --output "$RUNNER_TEMP/inventory.json"
+          python3 - "$RUNNER_TEMP/inventory.json" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          apps = report["applications"]
+          print(json.dumps(report, indent=2))
+          assert report["ok"]
+          assert all(a["version_qualified"] for a in apps.values())
+          assert apps["n8n"]["image_is_the_qualified_one"] and apps["appsmith"]["image_is_the_qualified_one"]
+          assert [w["id"] for w in apps["n8n"]["workflows"]] == ["SyntheticProbe01"]
+          assert apps["n8n"]["workflows"][0]["published_version"] is None
+          PY
