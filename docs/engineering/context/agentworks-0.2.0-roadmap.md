@@ -11,7 +11,7 @@ Order of the remaining work for [#368](https://github.com/RayzorDuff/RootedOps/i
 | 0.1.3 | Deployed, according to [#400](https://github.com/RayzorDuff/RootedOps/pull/400), which ran supervised launches on it. Not tagged; its changelog entry still says it is not released |
 | 0.1.4 | Merged ([#430](https://github.com/RayzorDuff/RootedOps/pull/430)). No deployment recorded |
 | 0.1.5 | Merged ([#444](https://github.com/RayzorDuff/RootedOps/pull/444)); deployed, as reported by the operator. Enabling admission and measuring its limits is not recorded as accepted |
-| 0.1.6 | Draft [#445](https://github.com/RayzorDuff/RootedOps/pull/445), owned by a separate worker: admission activation, opt-in Archive revocation, reclamation and a queue that outlives one wave. Not merged or deployed; it needs a refresh against `main` |
+| 0.1.6 | Draft [#445](https://github.com/RayzorDuff/RootedOps/pull/445), owned by a separate worker: admission activation, opt-in Archive revocation, reclamation and a queue that outlives one wave. Not merged or deployed; at `a19ed563` it merges cleanly with `main` and its checks pass |
 
 Wave report export ([#446](https://github.com/RayzorDuff/RootedOps/pull/446)) is merged; a native action is tracked in [#447](https://github.com/RayzorDuff/RootedOps/issues/447). The 0.1.5 entries under "Still open" below now mean live acceptance.
 
@@ -44,7 +44,7 @@ Each stage is its own reviewed increment. A later stage may be developed early, 
 
 Unattended starts are not in 0.2.0 unless the operator adds them. They would need stages 3 and 4 and, for confidential work, a separate machine. Omnigent 0.24.0 has no hook before a session starts. It does have an agent-run, polled GitHub trigger, which [#445](https://github.com/RayzorDuff/RootedOps/pull/445) assessed: it cannot yet drive a managed worker, and needs one server-side action per match that records an approval-gated request. [#444](https://github.com/RayzorDuff/RootedOps/pull/444) holds the notes on upgrading to 0.27.0.
 
-Integration order: #445 first, after its owner refreshes it; then #436, #440 and #441, keeping every changelog and index entry.
+Integration order: #445 first, once its owner releases it for review; then #436, #440 and #441, keeping every changelog and index entry.
 
 ## What the queue must never do
 
