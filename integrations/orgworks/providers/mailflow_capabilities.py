@@ -11,6 +11,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Requ
 # Exact reviewed compatibility builds. Public endpoints establish deployment
 # identity but cannot inspect administrator or machine API permissions.
 MACHINE_REVISIONS = frozenset({
+    "627631f0ad471b57e5f1af0a0cbec82e2f8e3cd9",
     "5556e8246899263cec5be0e02c79a97ec7fbe701",
     "35ba0433968ee42cefa4c4bed6601169a428908c",
     "f306f2341924cb80600a358d92691bf8a26bbd8a",

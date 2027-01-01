@@ -52,3 +52,6 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
 pid=$(sudo -n docker inspect "$container" --format '{{.State.Pid}}')
 sudo -n nsenter -n -t "$pid" runuser -u "$(id -un)" -- \
     "$python_bin" tests/orgworks/broker_native.py "$fixture"
+
+# The simulator above covers the generic contract. Repeat it with pinned MailFlow.
+tests/orgworks/native-mailflow-contract.sh

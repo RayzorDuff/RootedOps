@@ -1,12 +1,15 @@
 import io
 import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "integrations/orgworks/broker"))
+import credential_broker
 from credential_broker import BrokerError, MailFlowMachine
 
 
@@ -55,6 +58,42 @@ class MailFlowMachineTests(unittest.TestCase):
         with self.assertRaisesRegex(BrokerError, "binding_conflict"):
             self.client.deliver(self.job, self.binding, "private")
         self.client.opener.open.assert_not_called()
+
+
+class MailFlowCommandTests(unittest.TestCase):
+    """The installed command must honor both documented MailFlow modes."""
+
+    def dispatch(self, mode, document):
+        with tempfile.TemporaryDirectory() as directory:
+            def private(name, value):
+                path = Path(directory) / name
+                with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w") as target:
+                    target.write(value)
+                return str(path)
+
+            config = private("config", json.dumps({
+                "organization": "dank", "destination_origin": "https://localhost",
+                "database_file": private("dsn", "unused"),
+                "destination_token_file": private("token", "mfam_fixture"),
+                mode: private("document", json.dumps(document))}))
+            with patch.object(sys, "argv", ["broker", config, str(uuid4())]), \
+                    patch.object(credential_broker.psycopg, "connect", return_value=MagicMock()), \
+                    patch.object(credential_broker, "run") as generic, \
+                    patch.object(credential_broker, "run_mailflow", return_value={"state": "awaiting_admin"}) as machine, \
+                    patch("sys.stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(credential_broker.main(), 0)
+            generic.assert_not_called()
+            self.assertEqual(json.loads(output.getvalue())["state"], "awaiting_admin")
+            return machine.call_args.args[4], machine.call_args.kwargs["policy"]
+
+    def test_policy_mode_reaches_the_machine_api(self):
+        policy = {"issuer": "https://identity.invalid", "provider_id": str(uuid4()), "configuration": {}}
+        self.assertEqual(self.dispatch("mailflow_policy_file", policy), (None, policy))
+
+    def test_binding_mode_reaches_the_machine_api(self):
+        binding = {"operation": "fixture"}
+        self.assertEqual(self.dispatch("mailflow_binding_file", binding), (binding, None))
+
 
 if __name__ == "__main__":
     unittest.main()

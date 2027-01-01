@@ -286,9 +286,9 @@ def main():
             destination = Destination(config["destination_origin"], token, config.get("ca_file"))
         dsn = read_private(config["database_file"]).decode().strip()
         with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as connection:
-            if binding_file:
+            if binding_file or policy_file:
                 result = run_mailflow(connection, destination, args.operation, config["organization"],
-                                      binding, args.operator_import)
+                                      binding, args.operator_import, policy=policy)
             else:
                 result = {"state": run(connection, destination, args.operation, config["organization"],
                                        args.operator_import)}

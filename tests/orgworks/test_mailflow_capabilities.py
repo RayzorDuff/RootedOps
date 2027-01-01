@@ -39,6 +39,7 @@ class MailFlowDiscoveryTests(unittest.TestCase):
             ("4.5.2", "8afaffc37a99958085f1278a541eab5a25f76975"),
             ("4.5.3", "35ba0433968ee42cefa4c4bed6601169a428908c"),
             ("4.5.3-rootedops.1", "5556e8246899263cec5be0e02c79a97ec7fbe701"),
+            ("4.5.3-rootedops.2", "627631f0ad471b57e5f1af0a0cbec82e2f8e3cd9"),
         ):
             with self.subTest(version=version, revision=revision):
                 result = self.discover([{"status": "ok"}, {"version": version, "sha": revision},

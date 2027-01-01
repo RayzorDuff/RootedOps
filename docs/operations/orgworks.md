@@ -226,7 +226,9 @@ python3 integrations/orgworks/broker/credential_broker.py "$broker_config" "$ope
   --operator-import "$private_import"
 ```
 
-The first form reconciles read-only. If delivery is interrupted, repeat
+The first form reconciles read-only for the generic destination contract. With
+a MailFlow configuration it reports the recorded ledger state and contacts
+nothing; see [MailFlow broker configuration](#mailflow-broker-configuration). If delivery is interrupted, repeat
 the read-only command first. A missing receipt for an ambiguous action
 requires provider and destination review. Preserve the same operation
 identifier until it is resolved. Do not issue another application password

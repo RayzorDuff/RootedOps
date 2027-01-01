@@ -357,3 +357,29 @@ Follow-up refinements addressed December 9, 2026 hands-on operator feedback whil
 - **Validation:** Extended deterministic suites (`test_native_binder.py`, `test_operator_access.py`, `native_transport_regression.cjs` with 11 tests) and isolated Test3 native published browser acceptance (`native-published.cjs`) covering empty states, editor zero-error checks, hidden `Sign in`, both organizations, checkpoints, credential planning, offboarding, revocation, logout, and sanitized visual acceptance captures.
 - **Refreshed MailFlow 4.5.3 compatibility integration:** Updated `mailflow_capabilities.py` and `operator-evaluation.sh` to recognize and verify the MailFlow 4.5.3 synchronized three-feature compatibility candidate `35ba0433968ee42cefa4c4bed6601169a428908c` (matched local images `sha256:ef6c407b89ac...` backend and `sha256:f6b46616dcc3...` frontend, alongside historical 4.5.2 `8afaffc3`) and four pre-configured synthetic Google OAuth applications (default unused, organizational associated, replacement unused, and legacy disabled unused).
 - **Consolidated MailFlow downstream distribution (`4.5.3-rootedops.1`):** Updated `mailflow_capabilities.py`, `test_mailflow_capabilities.py`, and `operator-evaluation.sh` to accept downstream semver release strings (`4.5.3-rootedops.1`) and pin the consolidated `downstream/rootedops` revision `5556e8246899263cec5be0e02c79a97ec7fbe701` (matched local images `sha256:a2fae229253c...` backend and `sha256:b1fb19666a6c...` frontend). Isolated ephemeral paired OrgWorks + MailFlow revalidation on Test3 verified end-to-end Authentik SSO, AGPL-3.0 corresponding-source rendering, `/api/version` provenance, four synthetic Google OAuth applications, managed mailboxes, scoped machine API, and private broker handoff without disrupting the active operator evaluation session.
+
+### MailFlow machine API contract in hosted CI
+
+`tests/orgworks/native-mailflow-contract.sh` builds the pinned MailFlow
+backend from its public source, runs MailFlow's own PostgreSQL suites, and
+then drives the installed broker command against the running backend and the
+real OrgWorks ledger. All processes share a network namespace with only a
+loopback interface. `tests/orgworks/native-broker.sh` runs it after the
+simulated destination, so the existing OrgWorks workflow covers it.
+
+The contract covers a response lost after MailFlow commits, exact and
+conflicting replay, an ungranted recipient, machine credential replacement,
+rotation, offboarding and revocation. It also searches broker output, the
+ledger, receipts and the MailFlow log for the synthetic secrets.
+
+Writing it exposed a defect: the broker command accepted
+`mailflow_policy_file` but sent the operation to the generic destination
+endpoint, which MailFlow does not provide. Earlier Test3 acceptance called
+the delivery function directly and did not exercise the command. The command
+now uses the machine API in both MailFlow modes, with a regression test.
+
+The contract does not cover Appsmith, Authentik, n8n, the MailFlow frontend,
+attachment after a first login, or real mail transport. The browser
+evaluation in `operator-evaluation.sh` still pins `4.5.3-rootedops.1` and
+its local images. It needs a matched `4.5.3-rootedops.2` image pair and a
+new run before that release has browser evidence.
