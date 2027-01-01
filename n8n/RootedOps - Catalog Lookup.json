@@ -1,0 +1,201 @@
+{
+  "id": "RoCatLookup00001",
+  "name": "RootedOps - Catalog Lookup",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rootedops/catalog/lookup",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "rcl-webhook",
+      "name": "Webhook - Catalog Lookup",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "5b0c8f1e-2d7a-4c36-9e41-217000000001"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ `${$env.COMMERCE_CATALOG_METADATA_URL}/v1/run` }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ `Bearer ${$env.COMMERCE_CATALOG_METADATA_TOKEN}` }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ `n8n-${$execution.id}` }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"interval_seconds\": 300, \"max_age_hours\": 12}",
+        "options": {
+          "timeout": 25000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "rcl-groups",
+      "name": "HTTP - Refresh ERPNext Lists",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ `${$env.COMMERCE_CATALOG_REQUESTS_URL}/v1/categories` }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ `Bearer ${$env.COMMERCE_CATALOG_REQUESTS_TOKEN}` }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ `n8n-${$execution.id}` }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "timeout": 25000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "rcl-categories",
+      "name": "HTTP - Refresh WooCommerce Categories",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// One short state for each list. The page reads the lists themselves from MushroomProcess.\nconst read = name => $(name).first().json;\nconst state = response => {\n  if (response.error) return { state: 'failed', detail: 'The catalog endpoint is unreachable or too slow.' };\n  const code = Number(response.statusCode);\n  const body = response.body && typeof response.body === 'object' ? response.body : {};\n  if (code === 200 && body.refreshed) return { state: 'refreshed' };\n  if (code === 200 && body.status === 'backoff') return { state: 'retry_later' };\n  if (code === 200) return { state: 'current' };\n  if (code === 409) return { state: 'running' };\n  if (code === 503) return { state: 'disabled' };\n  return { state: 'failed', detail: String(body.error || `HTTP ${code}`).slice(0, 200) };\n};\nconst groups = read('HTTP - Refresh ERPNext Lists');\nconst lists = { item_groups: state(groups), categories: state(read('HTTP - Refresh WooCommerce Categories')) };\n// The ERPNext run reports classifications it could not read without failing the Item Groups.\nconst warning = groups.body && groups.body.warning;\nlists.tax_classifications = warning ? { state: 'failed', detail: String(warning).slice(0, 200) } : lists.item_groups;\nconst bad = Object.values(lists).filter(l => ['failed', 'disabled', 'retry_later'].includes(l.state)).length;\nreturn [{ json: { status: bad ? 'partial' : 'ok', lists, correlation_id: `n8n-${$execution.id}` } }];\n"
+      },
+      "id": "rcl-result",
+      "name": "Code - Summarize Lists",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "rcl-respond",
+      "name": "Respond - Lookup Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1040,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - Catalog Lookup": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Refresh ERPNext Lists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Refresh ERPNext Lists": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Refresh WooCommerce Categories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Refresh WooCommerce Categories": {
+      "main": [
+        [
+          {
+            "node": "Code - Summarize Lists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Summarize Lists": {
+      "main": [
+        [
+          {
+            "node": "Respond - Lookup Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "executionTimeout": 60
+  },
+  "pinData": {},
+  "tags": [],
+  "meta": {
+    "rootedops_owner": "RootedOps",
+    "rootedops_contract": "docs/engineering/decisions/catalog-request-execution.md",
+    "rootedops_generator": "scripts/render_catalog_n8n_workflows.py",
+    "rootedops_source_sha256": "058fa85a77e045ffe78c0510574bbf70897f8f8396cb61de7eada7dc09814c30"
+  }
+}

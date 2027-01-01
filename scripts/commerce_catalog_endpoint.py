@@ -22,6 +22,9 @@ Interface (JSON, ``Authorization: Bearer <token>``):
                     "limit": 5} (requests) or {"interval_seconds": 300,
                     "max_age_hours": 12} (metadata); ``X-Correlation-Id`` names
                     the n8n execution
+  POST /v1/categories   ``requests`` only: read WooCommerce's product categories when
+                    MushroomProcess says they are due (an operator asked, or the list is
+                    old). Reads WooCommerce and executes no catalog request
 
 Responses: 200 with the run summary (``status`` idle, ok or attention), 401
 without a valid token, 409 while another run of the same service holds the
@@ -158,7 +161,7 @@ def _bounded(body, key, low, high, default):
 class Endpoint:
     """Routing, authentication and authorization; independent of the socket for tests."""
 
-    def __init__(self, service, credentials_dir, state_dir, runner=None):
+    def __init__(self, service, credentials_dir, state_dir, runner=None, categories=None):
         if service not in SERVICES:
             raise ValueError('Unknown catalog endpoint service')
         self.service = service
@@ -166,6 +169,7 @@ class Endpoint:
         self.environ, self.authorization_problem = read_projection(credentials_dir, 'catalog-' + service)
         self.state_dir = Path(state_dir) if state_dir else None
         self.runner = runner or self._run
+        self.categories = categories or self._categories
 
     # --- configuration -------------------------------------------------
     def missing(self):
@@ -204,11 +208,14 @@ class Endpoint:
     def handle(self, method, path, headers, body):
         """Return (HTTP status, JSON payload)."""
         path = path.split('?', 1)[0]
-        if path not in ('/v1/health', '/v1/run'):
+        routes = {'/v1/health': 'GET', '/v1/run': 'POST'}
+        if self.service == 'requests':
+            routes['/v1/categories'] = 'POST'
+        if path not in routes:
             return 404, {'status': 'not_found'}
         if not self.token_valid(headers):
             return 401, {'status': 'unauthorized'}
-        if (path, method) not in (('/v1/health', 'GET'), ('/v1/run', 'POST')):
+        if method != routes[path]:
             return 405, {'status': 'method_not_allowed'}
         problem = self.configuration_problem()
         enabled = self.authorized_environment()
@@ -222,11 +229,12 @@ class Endpoint:
             return 503, {'status': 'disabled', 'service': self.service, 'detail': self.authorization_problem}
         if len(body) > MAX_BODY:
             return 413, {'status': 'too_large'}
+        allowed = {'interval_seconds', 'limit', 'max_age_hours'} if path == '/v1/run' else set()
         try:
             options = json.loads(body.decode() or '{}')
             if not isinstance(options, dict):
                 raise ValueError('JSON object required')
-            unknown = set(options) - {'interval_seconds', 'limit', 'max_age_hours'}
+            unknown = set(options) - allowed
             if unknown:
                 raise ValueError('Unsupported option ' + sorted(unknown)[0])
             options = {
@@ -236,6 +244,15 @@ class Endpoint:
             }
         except (ValueError, UnicodeDecodeError) as exc:
             return 400, {'status': 'bad_request', 'detail': str(exc)[:200]}
+        if path == '/v1/categories':
+            # No run lock: MushroomProcess lets one caller claim a due read, and no request is executed.
+            try:
+                count = self.categories()
+            except Exception as exc:
+                from catalog_automation import sanitize_error
+                return 502, {'status': 'error', 'component': 'storefront_categories', 'error': sanitize_error(exc)}
+            return 200, {'status': 'idle' if count is None else 'ok', 'component': 'storefront_categories',
+                         'refreshed': count is not None, 'category_count': count}
         from catalog_automation import correlation
         options['correlation_id'] = correlation(headers.get('X-Correlation-Id'))
         lock = None
@@ -256,6 +273,16 @@ class Endpoint:
             if lock:
                 lock.close()
         return (502 if result.get('status') == 'error' else 200), result
+
+    def _categories(self):
+        """Number of categories recorded, or None when MushroomProcess has no read due."""
+        from catalog_mapping import refresh_storefront_categories
+        from commerce_catalog_requests import Database, WooCatalog
+        env = self.environ
+        woo = WooCatalog({'woo_origin': env['COMMERCE_CATALOG_WOO_ORIGIN'].strip(),
+                          'woo_authorization': env['WOO_AUTHORIZATION'].strip()})
+        return refresh_storefront_categories(Database(env['COMMERCE_CATALOG_MP_DSN'].strip()), woo, site=self.site(),
+                                             actor='n8n/catalog-lookup')
 
     def _run(self, options):
         from catalog_automation import run_catalog_requests, run_metadata_refresh
