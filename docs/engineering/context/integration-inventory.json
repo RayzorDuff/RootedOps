@@ -694,7 +694,7 @@
       "name": "Customer profile sync between WooCommerce and ERPNext",
       "owner": "RootedOps",
       "kind": "business",
-      "placement": "untracked-host-units",
+      "placement": "systemd-timer",
       "sources": [
         {
           "repository": "RootedOps",
@@ -715,6 +715,34 @@
         {
           "repository": "RootedOps",
           "path": "backup/commerce-timer-fence.sh"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/dank-customer-inbox.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/dank-customer-sync.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/dank-customer-sync.timer"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-customer-sync-run.socket"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "config/systemd/rootedops-customer-sync-run@.service"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "scripts/commerce_worker_endpoint.py"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "n8n/RootedOps - Customer Sync.json"
         }
       ],
       "trigger": "Webhook receiver dank-customer-inbox, timer dank-customer-sync (15 s), ERPNext scheduler (5 min)",
@@ -728,10 +756,10 @@
       "idempotency": "Digests, locks, review on ambiguity",
       "diagnostics": "Customer link status in ERPNext; host journal.",
       "disposition": "hybridize",
-      "target": "Put the units under version control first. Then n8n schedules the inbound worker; ERPNext keeps validation and requests projection through n8n.",
+      "target": "The endpoint and the inactive n8n workflow exist in source. Next: managed installation with settings projection and authorization, then activation. After that, ERPNext requests projection to WooCommerce through n8n.",
       "phase": 2,
       "issue": "#406",
-      "drift": "The installed units match an archived guide and have no maintained source. Backup fencing and ERPNext upgrades name the timer, and fencing refuses a host without it, so a rebuilt host is incomplete. ERPNext calls WooCommerce from its own scheduler.",
+      "drift": "Business schedule outside n8n. The units are in Git now, but no tool installs them and they use private files and a Python environment outside the checkout. The installed receiver and timer start at boot without an authorization. ERPNext calls WooCommerce from its own scheduler.",
       "scheduler_events": [
         "rootedops_commerce.customer_sync.queue_projections"
       ]

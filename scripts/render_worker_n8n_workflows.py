@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the n8n workflows that schedule commerce workers (#405). Edit this file, then run it.
+"""Render the n8n workflows that schedule commerce workers (#405, #406). Edit this file, then run it.
 
   python3 scripts/render_worker_n8n_workflows.py            # rewrite the exports
   python3 scripts/render_worker_n8n_workflows.py --check    # fail if an export is stale
@@ -90,7 +90,10 @@ def worker(wid, name, label, prefix, env, timeout_ms):
 def workflows():
     return {'RootedOps - Customer Notifications.json': worker(
         'RoNotifyRun00001', 'RootedOps - Customer Notifications', 'Customer notifications', 'rcn',
-        'COMMERCE_NOTIFICATIONS', 140000)}
+        'COMMERCE_NOTIFICATIONS', 140000),
+            'RootedOps - Customer Sync.json': worker(
+        'RoCustomerSync01', 'RootedOps - Customer Sync', 'Customer sync', 'rcs',
+        'COMMERCE_CUSTOMER_SYNC', 160000)}
 
 
 def main(argv=None):
