@@ -1571,6 +1571,47 @@
       "phase": 3,
       "issue": "#409",
       "drift": "Exports are still marked active."
+    },
+    {
+      "id": "orgworks-synthetic-fixtures",
+      "name": "OrgWorks synthetic provisioning and workforce workflows",
+      "owner": "RootedOps",
+      "kind": "business",
+      "placement": "n8n",
+      "sources": [
+        {
+          "repository": "RootedOps",
+          "path": "n8n/orgworks-ledger-synthetic-mailbox.json"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "n8n/orgworks-ledger-synthetic-worker.json"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "n8n/orgworks-synthetic-mailbox.json"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "n8n/orgworks-synthetic-provisioning.json"
+        },
+        {
+          "repository": "RootedOps",
+          "path": "n8n/orgworks-workforce-synthetic-worker.json"
+        }
+      ],
+      "trigger": "manual or called by another of these workflows; exported inactive",
+      "systems": [
+        "n8n",
+        "OrgWorks PostgreSQL",
+        "synthetic providers"
+      ],
+      "authority": "OrgWorks approved provisioning steps",
+      "durable_state": "OrgWorks PostgreSQL step claims and receipts",
+      "idempotency": "step claim and recorded receipt",
+      "diagnostics": "n8n executions and sanitized receipts",
+      "disposition": "retain",
+      "target": "Replace synthetic providers only after separate acceptance"
     }
   ]
 }

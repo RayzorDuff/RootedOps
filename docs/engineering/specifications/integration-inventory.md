@@ -111,6 +111,7 @@ The migration moves the schedules of **Host timers and services** to n8n and kee
 | OrgWorks account provisioning | business | n8n | n8n worker over a PostgreSQL ledger (draft PR #181) | retain | Keeps the n8n design of #178. Not on main and not audited further here; its exports must be added to this inventory when it merges. ([#178](https://github.com/RayzorDuff/RootedOps/issues/178)) |
 | BookWorks and board publication scripts | infrastructure | manual | Operator command | retain | Reviewed deployment tooling, not business orchestration. |
 | Backup, mounts, credential broker and AgentWorks services | infrastructure | systemd-service | Host scheduler and boot | retain | Infrastructure. Must work without n8n. Excluded from this assignment. |
+| OrgWorks synthetic provisioning and workforce workflows | business | n8n | manual or called by another of these workflows; exported inactive | retain | Replace synthetic providers only after separate acceptance |
 
 ### MushroomProcess
 
