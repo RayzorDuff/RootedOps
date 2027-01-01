@@ -539,8 +539,39 @@ class CoreComposeComponent(DeploymentComponent):
         authorization_required=False,
     )
 
-    def __init__(self, *, runner=subprocess.run):
+    def __init__(self, *, docker_cmd: list[str] | None = None, runner=subprocess.run):
+        self.docker_cmd = docker_cmd or ["sudo", "docker"]
         self.runner = runner
+
+    def _observe(self, ctx: ExecutionContext) -> ComponentResult:
+        """Identify an installation that has no receipt, read-only, and refuse if it changed since review.
+
+        Nothing is written that recovery tooling could mistake for a receipt.
+        """
+        database = ctx.options.get("sg_container")
+        if not database:
+            return ComponentResult(ok=False, status="missing_container",
+                                   error="An installation without a receipt needs --sg-container")
+        n8n = ctx.options.get("sg_n8n_container")
+        observed = {}
+        for name in [database] + ([n8n] if n8n and n8n != "none" else []):
+            result = self.runner(self.docker_cmd + ["inspect", "--type", "container", name],
+                                 capture_output=True, text=True, check=False)
+            if result.returncode:
+                return ComponentResult(ok=False, status="container_not_found", error=f"No container named {name}")
+            # Only identity fields: the rest of inspect output holds secrets.
+            info = json.loads(result.stdout)[0]
+            if not info["State"]["Running"]:
+                return ComponentResult(ok=False, status="container_not_running", error=f"{name} is not running")
+            observed[name] = {"id": info["Id"], "image": info["Image"],
+                              "volumes": sorted(m.get("Name") or m.get("Source", "") for m in info.get("Mounts") or [])}
+        reviewed = (ctx.options.get("reviewed_preflight") or {}).get("installation")
+        if reviewed and reviewed != observed:
+            return ComponentResult(ok=False, status="installation_changed",
+                                   error="The containers differ from the reviewed plan; plan again")
+        return ComponentResult(ok=True, status="verified", state_digest=canonical_digest(observed),
+                               evidence={"installation": observed},
+                               readback={"installation": sorted(observed)})
 
     def _receipt_path(self, ctx: ExecutionContext) -> Path:
         return ctx.deployment_dir / "receipt.json"
@@ -559,7 +590,12 @@ class CoreComposeComponent(DeploymentComponent):
                 readback={"deployment_dir": str(ctx.deployment_dir), "mode": ctx.mode},
             )
         if not self._receipt_path(ctx).is_file():
-            return ComponentResult(ok=False, status="missing_receipt", error=f"Missing deployment receipt: {self._receipt_path(ctx)}")
+            if ctx.mode == "in-place-upgrade" and ctx.options.get("existing_installation"):
+                return self._observe(ctx)
+            return ComponentResult(
+                ok=False, status="missing_receipt",
+                error=f"Missing deployment receipt: {self._receipt_path(ctx)}. For an installation that "
+                      "host_recovery.py did not prepare, plan with --existing-installation")
         receipt = json.loads(self._receipt_path(ctx).read_text(encoding="utf-8"))
         return ComponentResult(
             ok=True,
@@ -578,6 +614,9 @@ class CoreComposeComponent(DeploymentComponent):
         return self.verify(ctx)
 
     def verify(self, ctx: ExecutionContext) -> ComponentResult:
+        if (ctx.mode == "in-place-upgrade" and ctx.options.get("existing_installation")
+                and not self._receipt_path(ctx).is_file()):
+            return self._observe(ctx)
         startup = ctx.deployment_dir / "startup-receipt.json"
         if startup.is_file():
             data = json.loads(startup.read_text(encoding="utf-8"))

@@ -46,6 +46,17 @@ The writer fence restarts n8n twice on 2.16.1: after unpublishing, to drop timer
 
 `docker/docker-compose.yml` still names `n8nio/n8n:latest`, so recreating the container could change version. Pinning it is a separate reviewed change.
 
+### Operations that restart the shared instance (2.16.1)
+
+| Operation | Restarts | Without the restart |
+| --- | --- | --- |
+| SignatureGate migration deployment (writer fence) | Two: stopping and resuming writers | Refused before anything changes |
+| Update of published SignatureGate workflows, no migration | One | Refused before anything changes |
+| Catalog `publish` or `unpublish` (`--restart-n8n`) | One per command | Reports `restart_required`; the change is only partly applied |
+| `commerce_release.py` catalog workflow publication and fence | **Not handled** | It passes no restart option: republished workflows may not be served, and fenced schedule-triggered catalog workflows keep firing until n8n is restarted |
+
+Each restart affects every application using this instance, not only the one being deployed: webhooks are refused and schedules do not run while n8n starts, and executions still running after the 60-second stop timeout are cut off. Only SignatureGate executions are drained first. List the installed active workflows and their triggers from the installed-application inventory, choose a quiet window, and check senders that do not redeliver.
+
 ## Required upgrade and recovery safeguards
 
 Before replacing existing workflows, inventory IDs, ownership, credential references, dependencies, current draft and published versions and trigger state. Retain private rollback exports, drain executions and coordinate downtime. Never duplicate by name or commit secret values. Preserve stable IDs and reviewed credential associations. Verify installed version and dependency publication order. Restore only reviewed previously published workflows; new publication requires explicit approval. Keep production triggers and remote writes fenced during isolated recovery. Do not treat a successful idle execution as evidence that data refreshed.
