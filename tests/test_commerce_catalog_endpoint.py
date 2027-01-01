@@ -144,6 +144,48 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual([], self.calls)
         self.assertEqual(200, self.endpoint().handle("POST", "/v1/run", self.auth(), b"")[0])
 
+    def categories(self, result, service="requests"):
+        def read():
+            self.calls.append("categories")
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return ep.Endpoint(service, self.creds, self.state, categories=read,
+                           runner=lambda options: self.fail("the lookup must not execute catalog requests"))
+
+    def test_category_lookup_reads_only_categories(self):
+        self.install()
+        status, body = self.categories(4).handle("POST", "/v1/categories", self.auth(), b"{}")
+        self.assertEqual((200, "ok", True, 4), (status, body["status"], body["refreshed"], body["category_count"]))
+        status, body = self.categories(None).handle("POST", "/v1/categories", self.auth(), b"")
+        self.assertEqual((200, "idle", False), (status, body["status"], body["refreshed"]))
+        status, body = self.categories(RuntimeError("token=abc123 refused")).handle(
+            "POST", "/v1/categories", self.auth(), b"")
+        self.assertEqual(502, status)
+        self.assertNotIn("abc123", json.dumps(body))
+
+    def test_category_lookup_does_not_wait_for_a_running_request_run(self):
+        self.install()
+        with open(self.state / "requests.lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(200, self.categories(1).handle("POST", "/v1/categories", self.auth(), b"")[0])
+
+    def test_category_lookup_keeps_authentication_authorization_and_input_limits(self):
+        self.install()
+        endpoint = self.categories(1)
+        self.assertEqual(401, endpoint.handle("POST", "/v1/categories", self.auth("x" * 48), b"")[0])
+        self.assertEqual(405, endpoint.handle("GET", "/v1/categories", self.auth(), b"")[0])
+        for body in (b'{"limit": 1}', b'{"site_key": "other"}', b"[]"):
+            self.assertEqual(400, endpoint.handle("POST", "/v1/categories", self.auth(), body)[0])
+        self.install(authorize=False)
+        (self.creds / "authorized").unlink()
+        self.assertEqual(503, self.categories(1).handle("POST", "/v1/categories", self.auth(), b"")[0])
+        self.assertEqual([], self.calls)
+        # The read-only ERPNext service has no WooCommerce credential and no such route.
+        self.install("metadata")
+        self.assertEqual(404, self.categories(1, "metadata").handle(
+            "POST", "/v1/categories", self.auth(METADATA_TOKEN), b"")[0])
+
     def test_failed_run_is_a_gateway_error(self):
         self.install()
         status, body = self.endpoint(result={"status": "error", "error": "OperationalError"}).handle(

@@ -92,6 +92,7 @@ Inside `scripts/commerce_release.py --component-interface`:
 | RootedOps | `n8n/RootedOps - Catalog Run Outcomes.json` | `RoCatOutcomes001` | `false` | Imported inactive via `install_n8n_workflows.py install` |
 | RootedOps | `n8n/RootedOps - Catalog Requests.json` | `RoCatRequests001` | `false` | Imported inactive via `install_n8n_workflows.py install` |
 | RootedOps | `n8n/RootedOps - Catalog Item Groups.json` | `RoCatMetadata001` | `false` | Imported inactive via `install_n8n_workflows.py install` |
+| RootedOps | `n8n/RootedOps - Catalog Lookup.json` | `RoCatLookup00001` | `false` | Optional; imported with `--workflow` after the catalog workflows, because an administrator selects its webhook credential in n8n |
 | RootedOps | `n8n/Bank CSV Upload to ERPNext API (Webhook).json` | `BczEfbmzoNNfek8k` | `false` | Optional inactive import via `--workflow` |
 | RootedOps | `n8n/SignatureGate - Cash Deposit to ERPNext.json`, `SignatureGate - ERP Bank Accounts.json` | `0ZuleFnfUSSklwkp`, `RmQPZZokNYbzsyUb` | `true` | Import selectively only after local ERP/PG credentials exist; keep inactive |
 | MushroomProcess | `n8n/workflows/* - PGSQL.json` (Fulfillment API, QR Resolver, Shipping Print, Woo Pack and Dispatch) | Per file | Mixed | Import selectively with local credentials; skip Airtable/Ecwid/Clover/SMTP exports |
