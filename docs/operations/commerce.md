@@ -582,10 +582,26 @@ direct edit of the Item description.
 product metadata `_rootedops_seo_title` and `_rootedops_seo_description`. The
 **RootedOps Commerce SEO** WordPress plugin
 (`wordpress/rootedops-commerce/rootedops-commerce.php`) outputs them as the product
-page's document title and meta description. When Yoast SEO is active, the plugin
-supplies them to Yoast's title and description instead of printing its own tag.
+page's document title and meta description. When Yoast SEO or Rank Math is active, the plugin
+supplies them to that plugin's title and description instead of printing its own tag.
 WooCommerce's product editor does not show these fields; view them with the page
 source or the SEO plugin's preview. No other SEO plugin is required.
+
+**Hidden products and search engines.** A published product whose catalog visibility is *Hidden* stays
+reachable and purchasable by its link. Neither WooCommerce nor Rank Math marks it `noindex`, so search engines may
+list it. The plugin can do that. It is off by default; a WordPress administrator turns it on for the site:
+
+```bash
+wp option update rootedops_noindex_hidden_products yes   # wp option delete ... turns it off again
+```
+
+While it is on, each *Hidden* product page has `noindex` and is left out of the WordPress and Rank Math sitemaps.
+*Catalog only* and *Search only* products are unaffected. Nothing is saved on the product: making it visible removes
+the `noindex` at once, and a `noindex` that someone chose for the product in Rank Math stays. An explicit *Index*
+choice in Rank Math does not override it. Clear any page cache after changing the option. Search engines drop a page
+only when they visit it again, so do not also block it in `robots.txt`. This is not access control: do not rely on it
+to keep a product private. To check a product, view its page source for `<meta name="robots"` and look for its link in
+`/product-sitemap.xml` (Rank Math) or `/wp-sitemap.xml`.
 
 **Publication requests.** The same automatic run processes MushroomProcess publication
 and editorial-check requests after creation and link requests:

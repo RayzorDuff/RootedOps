@@ -53,6 +53,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - AgentWorks 0.1.1 (development increment toward 0.2.0): add an opt-in browser launch for workers, approved at the identity provider for the exact repositories, permissions and commits (#368, #317, #318, #212). Managed sessions also stop loading claude.ai connectors. Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - Expose customer shipping, returns, terms and privacy policies in the Dank storefront footer and preserve the previous privacy policy URL with a permanent redirect.
 - Add an optional n8n webhook, **RootedOps - Catalog Lookup**, that runs a list refresh queued in Inventory & Commerce Mapping within seconds instead of at the next scheduled run (MushroomProcess #217, #297). It takes no parameters and executes no catalog request. The scheduled refresh stays the fallback. Inactive until an administrator selects a webhook credential and publishes it. Not deployed.
+- RootedOps Commerce SEO 0.2.0 (MushroomProcess #200): supply the ERPNext search title and description to Rank Math, without a second description tag, and optionally mark products with *Hidden* catalog visibility `noindex` and leave them out of sitemaps. Off until an administrator sets `rootedops_noindex_hidden_products`. Not deployed.
 
 ## [1.8.0] - 2026-12-28
 
