@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- BookWorks original-HTML pages have one repeatable lifecycle for any publication: check, stage, preview, adopt, promote and roll back, with the page ID and address unchanged, a recorded history and recovery from interruptions (#15, #16). Breaking for operators: `--revision` alone no longer implies a publication, `BOOKWORKS_ARTIFACT_ROOT` must be set, and a page published by hand must be adopted explicitly. Not deployed; see [websites and publication](docs/operations/websites-and-publication.md#original-html-pages).
+
 - AgentWorks 0.1.4 (development increment toward 0.2.0): refuse hosts that cannot run the chosen agent before granting access, revoke a session's assignment when it is deleted, recover abandoned launches and failed revocations, accept approval-gated automation requests, renew the history-search sign-in, add a web-search-only Claude chat agent, and review and remove ChatGPT imports (#368, #208, #318, #216). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 
 - AgentWorks: allow an explicit native Claude Auto permission-mode selection for supervised manifest launches; retain Accept Edits by default and record the requested mode in the approved wave receipt. A live supervised batch launched with native Auto requested; effective mode remains an operator UI check.
