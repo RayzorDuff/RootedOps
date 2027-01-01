@@ -1,6 +1,6 @@
 # Shared US payroll implementation
 
-**Status: proposed (RootedOps #386).** The operator has approved contacting Bizmap and will send the message. The other decisions below are open. No code has been extracted, relicensed or offered to another project.
+**Status: proposed (RootedOps #386).** The operator has approved contacting Bizmap, and offering `tax/`, `nacha_file.py` and `nacha_export_core.py` under MIT (2027-01-01). The decisions below are open. No code has been extracted, relicensed or offered to another project.
 
 ## Recommendation
 
@@ -87,8 +87,9 @@ Publish the limits with the component: no filing or remittance, federal and Colo
 ## Decisions needed from the operator
 
 1. Approve this direction, or choose another option.
-2. Agree that `tax/`, `nacha_file.py` and `nacha_export_core.py` may be offered under MIT, on behalf of their copyright holder. Needed before step 4, not before contacting Bizmap.
-3. Approve a separate repository as the fallback.
+2. Approve a separate repository as the fallback.
+
+Before the NACHA code is shared, ask @vbvikibabu to agree to MIT for the character replacement list suggested on #6, or replace that list. The files stay GPL-3.0 in this repository until they are published under MIT.
 
 ## Not verified
 
