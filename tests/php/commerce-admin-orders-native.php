@@ -250,6 +250,15 @@ $complete = static function () use ($pickup, $when, $request, $first) {
     return rootedops_mp_fulfillment_event($request($body, $pickup));
 };
 $expect($refused($complete) && wc_get_order($pickup)->has_status('processing'), 'An unpaid order was completed');
+// Completing by hand: the real order screen and bulk hooks keep the order in Processing instead of ending in an error page.
+$_POST['order_status'] = 'wc-completed';
+do_action('woocommerce_process_shop_order_meta', $pickup, wc_get_order($pickup));
+$expect($_POST['order_status'] === 'wc-processing', 'The order screen would still complete an undelivered order');
+unset($_POST['order_status']);
+$expect(apply_filters('woocommerce_bulk_action_ids', [$pickup], 'mark_completed', 'order') === []
+    && apply_filters('woocommerce_bulk_action_ids', [$pickup], 'mark_cancelled', 'order') === [$pickup],
+    'The bulk action does not skip exactly the undelivered order');
+$expect(wc_get_order($pickup)->has_status('processing'), 'A refused manual completion changed the order');
 $paid = $receipt(wc_get_order($pickup), $first);
 $expect($refused(static fn() => rootedops_mp_cash_receipt($request(array_replace($paid, ['amount' => '10.00']), $pickup))),
     'A partial amount was accepted');
