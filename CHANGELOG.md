@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- ERPNext image acceptance runs on the platform recorded on production instead of the newest version 16, and checks each app's assets and the websocket after recreation. A Compose volume that recovery would not capture now fails in the pull request (#369).
 - AgentWorks: conversational chat can be given the user's local date, time and zone (#368).
 - AgentWorks: history search names its client, so that a proxy refusing Python's default name (HTTP 403, Cloudflare error 1010) no longer blocks recall (#208, #368).
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
