@@ -17,7 +17,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import frappe
-from rootedops_payroll.services.co_ui_wage_export import _get_ssn
+from rootedops_payroll.services.co_ui_wage_export import _get_ssn, private_output
 from rootedops_payroll.services import tax_context
 
 HEADERS = (
@@ -118,10 +118,8 @@ def export(company, year, quarter, output_path, payment_amount_total='0', settle
         BusAdrCity=a.city,BusAdrStateCode='CO',BusAdrPostalCode=a.pincode,BusAdrCountry='United States',
         TotalWagesThisPeriod=f'{total_subject:.2f}',TotalContributionsDue=f'{assessed:.2f}',
         PaymentAmountTotal=f'{payment:.2f}',IsFinalReturn='false')
-    output=Path(output_path)
-    if not output.is_absolute() or output.suffix.lower()!='.csv':frappe.throw('Use an absolute .csv output path')
-    if output.exists():frappe.throw('Refusing to overwrite output')
-    output.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if Path(output_path).suffix.lower()!='.csv':frappe.throw('Use an absolute .csv output path')
+    output=private_output(output_path)
     fd,tmp=tempfile.mkstemp(prefix='.famli-',dir=output.parent)
     try:
         os.fchmod(fd,0o600)
