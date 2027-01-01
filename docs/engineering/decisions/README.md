@@ -14,5 +14,6 @@ Durable decisions describe context, alternatives, the choice and consequences. T
 - [Variable product families](variable-product-families.md) keeps presentation separate from availability: one mapping, Item and price per variation, a parent that is never a stock pool, and reviewed flask volume for culture syringes packaged after the order.
 - [Omnigent shared context retrieval](omnigent-shared-context-retrieval.md) evaluates native Omnigent `v0.24.0` storage/search against PostgreSQL FTS, `pgvector`, Qdrant, Hindsight, and local Ollama embeddings, and defines the minimal disposable retrieval index, five-layer knowledge boundary, and provider privacy policy (#208).
 - Runtime ownership and integration decisions are summarized in [Architecture](../../ARCHITECTURE.md), with detailed original rationale in [the source archive](../archive/README.md).
+- [OrgWorks browser identity](orgworks-browser-identity.md) defines individual identity through the sibling-origin Appsmith panel.
 
 Add a named decision when a real architectural choice needs durable rationale; do not create empty numbered ADRs merely to populate this directory.

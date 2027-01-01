@@ -1,0 +1,53 @@
+{
+  "id": "OrgWorksMock0001",
+  "name": "orgworks-synthetic-mailbox",
+  "active": false,
+  "nodes": [
+    {
+      "id": "receive-fixture",
+      "name": "Receive fixture",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "reconcile-synthetic-mailbox",
+      "name": "Reconcile synthetic mailbox",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const providers = {\n  purelymail: '10000000-0000-4000-8000-000000000001',\n  google_workspace: '10000000-0000-4000-8000-000000000002',\n};\nreturn $input.all().map(({ json }) => {\n  if (json.mode !== 'synthetic' || !Object.hasOwn(providers, json.provider)) {\n    throw new Error('Unsupported synthetic fixture');\n  }\n  return { json: {\n    mode: 'synthetic',\n    provider: json.provider,\n    state: 'completed',\n    reference: providers[json.provider],\n  } };\n});"
+      }
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "connections": {
+    "Receive fixture": {
+      "main": [
+        [
+          {
+            "node": "Reconcile synthetic mailbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
