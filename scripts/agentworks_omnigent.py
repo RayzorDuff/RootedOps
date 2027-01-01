@@ -18,6 +18,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# A proxy in front of the server may refuse urllib's default name (Cloudflare error 1010). Generic: no contact data.
+USER_AGENT = "rootedops-agentworks"
 SESSION = re.compile(r"[A-Za-z0-9_-]{4,128}")
 SECRET = re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|"
                     r"AIza[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END[^-]*-----|$))")
@@ -38,7 +40,7 @@ class Api:
 
     def call(self, method, path, body=None, query=None):
         url = self.base + path + ("?" + urllib.parse.urlencode(query) if query else "")
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
         if body is not None:
             headers["Content-Type"] = "application/json"
         if self.token:

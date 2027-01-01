@@ -4,7 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
-- Add an optional n8n webhook, **RootedOps - Catalog Lookup**, that runs a list refresh queued in Inventory & Commerce Mapping within seconds instead of at the next scheduled run (MushroomProcess #217, #297). It takes no parameters and executes no catalog request. The scheduled refresh stays the fallback. Inactive until an administrator selects a webhook credential and publishes it. Not deployed.
+- AgentWorks: conversational chat can be given the user's local date, time and zone (#368).
+- AgentWorks: history search names its client, so that a proxy refusing Python's default name (HTTP 403, Cloudflare error 1010) no longer blocks recall (#208, #368).
 - Add a read-only inventory of installed n8n, Appsmith and SignatureGate PostgreSQL versions, image identities and workflow publication, compared with the versions CI qualifies (#384).
 - AgentWorks 0.1.3 (development increment toward 0.2.0): opt-in conversational chat agents without execution tools, scoped history search through a pinned Dejavu release, and selective ChatGPT import with linked revisions of changed conversations (#368, #208). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - CI runs component acceptance suites only when a change can affect them, with shared and unrecognised paths running everything, weekly and release-candidate full runs, and one gate check per workflow. No required-check settings change.
@@ -15,6 +16,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Payroll for 2027 (RootedOps #359): taxes are chosen by the date wages are paid, from versioned rule files for 2026 and 2027, and payroll is refused when rules, employer settings or a payment date are missing. Adds 2027 federal and graduated Colorado withholding, the 2027 DR 0004 fields, Social Security, FAMLI and UI limits, Additional Medicare, yearly employer settings, a record of each calculation and a readiness check. Quarterly reports and wage exports use that record and the payment date. Deploying needs a migration and the [2027 configuration](docs/operations/payroll-tax-rules.md). The CDLE UI wage base confirmation is outstanding.
 - AgentWorks 0.1.1 (development increment toward 0.2.0): add an opt-in browser launch for workers, approved at the identity provider for the exact repositories, permissions and commits (#368, #317, #318, #212). Managed sessions also stop loading claude.ai connectors. Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - Expose customer shipping, returns, terms and privacy policies in the Dank storefront footer and preserve the previous privacy policy URL with a permanent redirect.
+- Add an optional n8n webhook, **RootedOps - Catalog Lookup**, that runs a list refresh queued in Inventory & Commerce Mapping within seconds instead of at the next scheduled run (MushroomProcess #217, #297). It takes no parameters and executes no catalog request. The scheduled refresh stays the fallback. Inactive until an administrator selects a webhook credential and publishes it. Not deployed.
 
 ## [1.8.0] - 2026-12-28
 

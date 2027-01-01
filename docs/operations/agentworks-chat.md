@@ -61,7 +61,7 @@ agentworks-memory sync      # build or refresh the indexes
 agentworks-memory status    # last run, records per scope, errors
 ```
 
-Run `sync` once before first use. After that a search first picks up any new, changed or removed Omnigent conversation in its scope. Claude Code, Codex and OpenCode transcripts refresh in the background once the index is five minutes old, so their newest messages can be missing from one search.
+HTTP 403 from `sync` while the web interface works means a proxy in front of the server refused the request; the server itself answers 401 to a missing or expired login. Run `sync` once before first use. After that a search first picks up any new, changed or removed Omnigent conversation in its scope. Claude Code, Codex and OpenCode transcripts refresh in the background once the index is five minutes old, so their newest messages can be missing from one search.
 
 A scope is private unless you name it `NAME:public`. Add `disclose_to` to say which providers may receive it; a search on behalf of any other is refused:
 
@@ -151,6 +151,8 @@ Render again whenever you re-activate pinned agents, so that `chat.env` lists bo
  "checkout": "/home/OPERATOR/agentworks-release"}
 ```
 
+Add `"timezone": "America/Denver"` (an IANA name) to give chat the user's local date and time; otherwise it uses the host's clock, usually UTC. One zone applies to the whole chat host: Omnigent 0.24.0 has no general time-zone preference. Restart the chat host service after changing it.
+
 `disclose_private_history` is the authorization to send these projects' history to Anthropic. While it is `false`, only the chat agent without recall is offered.
 
 | Command | What it does |
@@ -227,3 +229,4 @@ A rebuilt index holds only what still exists in the sources.
 - Codex subscriptions are not offered: the Codex harness keeps its own shell and patch tools, which cannot be allow-listed or policy-checked. Upstream would need a way to disable them.
 - Omnigent starts its own short model-list probe of the Claude program from the home folder when a host connects. It is given no prompt.
 - Projects have no shared instructions in Omnigent 0.24.0.
+- Chat cannot search the web. A possible route, not built or tested: Claude Code's own `WebSearch`, on the existing subscription, allowed for a separately named chat agent in the gate, the rendered policy and the manifest, with `WebFetch` left out. Search queries could carry recalled history, and results are untrusted text, so such an agent should not also search private scopes.
