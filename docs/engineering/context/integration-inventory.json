@@ -324,6 +324,10 @@
         },
         {
           "repository": "RootedOps",
+          "path": "n8n/RootedOps - Catalog Lookup.json"
+        },
+        {
+          "repository": "RootedOps",
           "path": "config/systemd/rootedops-catalog-metadata.socket"
         },
         {
