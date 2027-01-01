@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Board access (#150): a director who is signed out or offboarded while their session is renewing stays signed out; before, the renewal restored the session and the board role. Board pages no longer appear in search, feeds, sitemaps, page lists, embeds or the REST API for people without current board access, including a managed director's password session. Adds regression tests for denied renewal and copied document addresses, and a list of [open identity gates](docs/engineering/acceptance/identity-access-gates.md). Applies only where board sign-in is enabled. Not deployed.
 - AgentWorks 0.1.4 (development increment toward 0.2.0): refuse hosts that cannot run the chosen agent before granting access, revoke a session's assignment when it is deleted, recover abandoned launches and failed revocations, accept approval-gated automation requests, renew the history-search sign-in, add a web-search-only Claude chat agent, and review and remove ChatGPT imports (#368, #208, #318, #216). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 
 - AgentWorks: allow an explicit native Claude Auto permission-mode selection for supervised manifest launches; retain Accept Edits by default and record the requested mode in the approved wave receipt. A live supervised batch launched with native Auto requested; effective mode remains an operator UI check.
