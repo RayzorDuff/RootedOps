@@ -68,6 +68,8 @@ def main():
     assert state(core) == {'open': indexed, 'concealed': excluded, 'manual': indexed}, state(core)
     wp('option', 'delete', OPTION)
 
+    # Rank Math loads nothing until its account step is completed or skipped. This is its own skip setting.
+    wp('option', 'update', 'rank_math_registration_skip', '1')
     wp('plugin', 'install', '/fixture/rank-math.zip', '--activate')
     rank = BASE + '/?sitemap=product'
     # Rank Math alone indexes hidden products. Its cached sitemap must follow the option and each change.
@@ -82,6 +84,7 @@ def main():
 
     wp('plugin', 'deactivate', 'seo-by-rank-math')
     wp('plugin', 'delete', 'seo-by-rank-math')
+    wp('option', 'delete', 'rank_math_registration_skip')
     for product in products.values():
         wp('post', 'delete', str(product['id']), '--force')
     print('Search texts and hidden-product indexing passed with WordPress and Rank Math')
