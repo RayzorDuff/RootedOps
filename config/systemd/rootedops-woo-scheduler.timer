@@ -1,0 +1,10 @@
+[Unit]
+Description=Run due WooCommerce actions every minute, also when the shop has no visitors
+ConditionPathExists=/run/rootedops/commerce-woo-scheduler-authorized
+
+[Timer]
+OnActiveSec=20s
+# Measured from the previous completion, so runs never overlap.
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=rootedops-woo-scheduler.service

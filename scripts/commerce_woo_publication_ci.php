@@ -31,16 +31,20 @@ try {
     rootedops_mp_guard_completion($order);
     throw new RuntimeException('Label completion was accepted before MP dispatch');
 } catch (Throwable $error) {
-    mp_expect(str_contains($error->getMessage(), 'Complete dispatch in MushroomProcess'), 'Premature completion guard failed');
+    mp_expect(str_contains($error->getMessage(), 'Verify delivery or collection in MushroomProcess'), 'Premature completion guard failed');
 }
 try { $order->save(); } catch (Throwable $error) {
-    mp_expect(str_contains($error->getMessage(), 'Complete dispatch in MushroomProcess'), 'Unexpected save failure');
+    mp_expect(str_contains($error->getMessage(), 'Verify delivery or collection in MushroomProcess'), 'Unexpected save failure');
 }
 $order = wc_get_order($order->get_id());
 mp_expect($order->has_status('processing'), 'Completion guard did not protect the saved order');
 $snapshot = array('revision' => 1, 'products' => array(array('woo_id' => $id, 'sku' => 'MP-CI-PUBLISHED',
     'source_key' => 'synthetic:mp', 'available' => 8, 'represented' => array($order->get_id() . ':' . $line => 2))));
-rootedops_mp_stock(mp_request($snapshot));
+$receipt = rootedops_mp_stock(mp_request($snapshot));
+mp_expect($receipt['revision'] === 1 && $receipt['products'] === array(array(
+    'woo_id' => $id, 'sku' => 'MP-CI-PUBLISHED', 'quantity' => 8, 'woo_status' => 'publish',
+    'type' => 'simple', 'purchasable' => true, 'catalog_visibility' => 'visible')),
+    'Stock response missing verified destination identity');
 mp_expect(wc_get_product($id)->get_stock_quantity() === 8, 'MP hold double deducted');
 $late = wc_create_order();
 $late->add_product(wc_get_product($id), 1);
@@ -55,6 +59,39 @@ rootedops_mp_shipment(mp_request($packet, $order->get_id()));
 mp_expect(wc_get_order($order->get_id())->get_status() === 'processing', 'Partial order completed');
 rootedops_mp_shipment(mp_request($packet, $order->get_id()));
 $packet['reference'] = 'synthetic-package-2';
+rootedops_mp_shipment(mp_request($packet, $order->get_id()));
+rootedops_mp_shipment(mp_request($packet, $order->get_id()));
+$order = wc_get_order($order->get_id());
+mp_expect($order->has_status('processing'), 'Dispatch or retry completed an undelivered order');
+$order->set_payment_method('clover_payments');
+$order->set_currency('USD');
+$order->set_transaction_id('synthetic-fixture-only');
+$order->set_date_paid(time());
+$order->save();
+$when = gmdate('c');
+define('ROOTEDOPS_COMPLETION_KEY', bin2hex(random_bytes(32)));
+define('ROOTEDOPS_CLOVER_MERCHANT', 'fixture');
+$completion = [
+    'order_id'=>$order->get_id(), 'event_key'=>'order:'.$order->get_id().':order_completed',
+    'milestone'=>'order_completed', 'event_at'=>$when, 'fulfillment_method'=>'pickup',
+    'all_order_units_delivered'=>true, 'payment_digest'=>rootedops_mp_payment_digest($order),
+    'evidence_sha256'=>hash('sha256', 'fixture'), 'completed_shipments'=>[],
+];
+foreach (['synthetic-package-1','synthetic-package-2'] as $ref) {
+    rootedops_mp_fulfillment_event(mp_request([
+        'event_key'=>$ref.':customer_collected', 'milestone'=>'customer_collected',
+        'event_at'=>$when, 'fulfillment_method'=>'pickup', 'shipment_id'=>$ref,
+        'box_contents'=>[['name'=>'Disposable MP publication','quantity'=>1]], 'send_email'=>false,
+    ], $order->get_id()));
+    $completion['completed_shipments'][] = [
+        'reference'=>'box:'.$ref, 'shipment_id'=>$ref, 'fulfillment_method'=>'pickup',
+        'completed_at'=>$when, 'lines'=>$packet['lines'],
+    ];
+}
+$body = json_encode(['scope'=>'reviewed-clover-v1', 'merchant'=>'fixture', 'origin'=>rtrim(home_url(), '/'),
+    'number'=>(string)$order->get_order_number(), 'checked_at'=>time(), 'terminal_email_sent'=>false,
+    'event'=>$completion]);
+$completion['clearance'] = ['body'=>$body, 'mac'=>hash_hmac('sha256', $body, ROOTEDOPS_COMPLETION_KEY)];
 $failed_completion = false;
 $completion_count = 0;
 add_action('woocommerce_before_order_object_save', function ($candidate) use ($order, &$failed_completion) {
@@ -67,16 +104,16 @@ add_action('woocommerce_order_status_completed', function ($id) use ($order, &$c
     if ($id === $order->get_id()) $completion_count++;
 });
 try {
-    rootedops_mp_shipment(mp_request($packet, $order->get_id()));
+    rootedops_mp_fulfillment_event(mp_request($completion, $order->get_id()));
     throw new RuntimeException('Failed Woo completion was acknowledged');
 } catch (Throwable $error) {
-    mp_expect(str_contains($error->getMessage(), 'Woo completion failed'), 'Completion failure not returned for retry');
+    mp_expect($failed_completion && str_contains($error->getMessage(), 'Woo completion failed'), 'Completion failure not returned for retry');
 }
 mp_expect(wc_get_order($order->get_id())->has_status('processing'), 'Failed completion changed the persisted status');
-rootedops_mp_shipment(mp_request($packet, $order->get_id()));
+rootedops_mp_fulfillment_event(mp_request($completion, $order->get_id()));
 mp_expect(wc_get_order($order->get_id())->get_status() === 'completed', 'Full order not completed');
 mp_expect(wc_get_product($id)->get_stock_quantity() === 7, 'Dispatch deducted Woo stock again');
-rootedops_mp_shipment(mp_request($packet, $order->get_id()));
+rootedops_mp_fulfillment_event(mp_request($completion, $order->get_id()));
 mp_expect($completion_count === 1, 'Completion replay emitted another notification event');
 $packet['tracking']['tracking_number'] = 'SYNTHETIC-REPLACEMENT';
 rootedops_mp_shipment(mp_request($packet, $order->get_id()));
@@ -144,6 +181,144 @@ try {
     rootedops_mp_cash_receipt(mp_request(array_merge($cash_packet, array('amount' => '999.00')), $cash_order->get_id()));
     throw new RuntimeException('Mismatched cash amount accepted');
 } catch (InvalidArgumentException $expected) {}
+
+// Verify WooCommerce-native fulfillment email classes, ordinary WC emails, idempotency & historical cutoffs.
+$captured_mail = array();
+$capture_mail_cb = function ($args) use (&$captured_mail) {
+    $captured_mail[] = $args;
+    return $args;
+};
+add_filter('wp_mail', $capture_mail_cb, 1);
+$wc_emails = WC()->mailer()->get_emails();
+mp_expect(isset($wc_emails['WC_Email_Customer_Completed_Order']) && $wc_emails['WC_Email_Customer_Completed_Order']->is_enabled(),
+    'Ordinary WooCommerce completed-order email must remain enabled');
+foreach (array(
+    'WC_Email_RootedOps_Order_Preparing',
+    'WC_Email_RootedOps_Shipment_Ready',
+    'WC_Email_RootedOps_Carrier_Handover',
+    'WC_Email_RootedOps_Shipment_Delivered',
+) as $email_cls) {
+    mp_expect(isset($wc_emails[$email_cls]), "Missing WooCommerce email class {$email_cls}");
+}
+$notif_order = wc_create_order();
+$notif_order->add_product(wc_get_product($id), 2);
+$notif_order->set_billing_first_name('Alex');
+$notif_order->set_billing_email('customer@example.invalid');
+$notif_order->set_date_created('2026-12-15T10:00:00+00:00');
+$notif_order->calculate_totals();
+$notif_order->update_status('processing');
+$captured_before_events = count($captured_mail);
+mp_expect($captured_before_events >= 1, 'Ordinary WooCommerce processing email did not fire');
+$cutoff_iso = '2026-12-15T00:00:00Z';
+$res_prep = rootedops_mp_fulfillment_event(mp_request(array(
+    'event_key' => 'order:' . $notif_order->get_id() . ':preparing',
+    'milestone' => 'preparing',
+    'event_at' => '2026-12-15T11:00:00Z',
+    'cutoff_iso' => $cutoff_iso,
+    'box_contents' => array(array('name' => 'Disposable MP publication', 'quantity' => 2)),
+    'send_email' => true,
+), $notif_order->get_id()));
+mp_expect($res_prep['status'] === 'sent' && $res_prep['email_sent'] === true, 'Preparing WooCommerce email failed');
+$res_prep_dup = rootedops_mp_fulfillment_event(mp_request(array(
+    'event_key' => 'order:' . $notif_order->get_id() . ':preparing',
+    'milestone' => 'preparing',
+    'event_at' => '2026-12-15T11:05:00Z',
+    'cutoff_iso' => $cutoff_iso,
+    'box_contents' => array(array('name' => 'Disposable MP publication', 'quantity' => 2)),
+    'send_email' => true,
+), $notif_order->get_id()));
+mp_expect($res_prep_dup['status'] === 'duplicate' && $res_prep_dup['email_sent'] === false, 'Duplicate preparing event emitted a second email');
+$res_ready = rootedops_mp_fulfillment_event(mp_request(array(
+    'event_key' => 'BOX-CI-1:ready_for_pickup:9400111899223456789012',
+    'milestone' => 'ready_for_pickup',
+    'shipment_id' => 'BOX-CI-1',
+    'carrier' => 'USPS',
+    'service' => 'USPS Ground Advantage',
+    'tracking_number' => '9400111899223456789012',
+    'pickup_scheduled_date' => '2026-12-16',
+    'partial_shipment' => true,
+    'box_contents' => array(array('name' => 'Disposable MP publication', 'quantity' => 1)),
+    'event_at' => '2026-12-15T12:00:00Z',
+    'cutoff_iso' => $cutoff_iso,
+    'send_email' => true,
+), $notif_order->get_id()));
+mp_expect($res_ready['status'] === 'sent' && $res_ready['email_sent'] === true, 'Ready-for-pickup WooCommerce email failed');
+$ready_mail = end($captured_mail);
+mp_expect(str_contains($ready_mail['message'], 'https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223456789012'), 'Ready email missing tracking URL');
+mp_expect(str_contains($ready_mail['message'], 'Part of your order'), 'Ready email missing partial shipment notice');
+mp_expect(str_contains($ready_mail['message'], 'has not yet taken custody'), 'Ready email missing pre-custody disclaimer');
+$res_handover = rootedops_mp_fulfillment_event(mp_request(array(
+    'event_key' => 'BOX-CI-1:carrier_handover:9400111899223456789012',
+    'milestone' => 'carrier_handover',
+    'shipment_id' => 'BOX-CI-1',
+    'carrier' => 'USPS',
+    'service' => 'USPS Ground Advantage',
+    'tracking_number' => '9400111899223456789012',
+    'partial_shipment' => true,
+    'box_contents' => array(array('name' => 'Disposable MP publication', 'quantity' => 1)),
+    'event_at' => '2026-12-16T22:13:00Z',
+    'cutoff_iso' => $cutoff_iso,
+    'send_email' => true,
+), $notif_order->get_id()));
+mp_expect($res_handover['status'] === 'sent' && $res_handover['email_sent'] === true, 'Carrier handover WooCommerce email failed');
+$res_deliv_off = rootedops_mp_fulfillment_event(mp_request(array(
+    'event_key' => 'BOX-CI-1:delivered:9400111899223456789012',
+    'milestone' => 'delivered',
+    'shipment_id' => 'BOX-CI-1',
+    'carrier' => 'USPS',
+    'service' => 'USPS Ground Advantage',
+    'tracking_number' => '9400111899223456789012',
+    'box_contents' => array(array('name' => 'Disposable MP publication', 'quantity' => 1)),
+    'event_at' => '2026-12-18T18:00:00Z',
+    'cutoff_iso' => $cutoff_iso,
+    'send_email' => false,
+), $notif_order->get_id()));
+mp_expect($res_deliv_off['status'] === 'recorded' && $res_deliv_off['email_sent'] === false, 'Disabled delivery email should not send');
+$res_deliv_on = rootedops_mp_fulfillment_event(mp_request(array(
+    'event_key' => 'BOX-CI-2:delivered:9400111899223456789099',
+    'milestone' => 'delivered',
+    'shipment_id' => 'BOX-CI-2',
+    'carrier' => 'USPS',
+    'service' => 'USPS Ground Advantage',
+    'tracking_number' => '9400111899223456789099',
+    'box_contents' => array(array('name' => 'Disposable MP publication', 'quantity' => 1)),
+    'event_at' => '2026-12-18T19:00:00Z',
+    'cutoff_iso' => $cutoff_iso,
+    'send_email' => true,
+), $notif_order->get_id()));
+mp_expect($res_deliv_on['status'] === 'sent' && $res_deliv_on['email_sent'] === true, 'Enabled delivery WooCommerce email failed');
+$status_read = rootedops_mp_fulfillment_events_status(array('id' => $notif_order->get_id()));
+mp_expect(isset($status_read['events']['BOX-CI-1:carrier_handover:9400111899223456789012']), 'Reconciliation readback missing persisted event');
+mp_expect(count($captured_mail) === $captured_before_events + 4, 'Unexpected WooCommerce email count after events + duplicate');
+
+$hist_order = wc_create_order();
+$hist_order->add_product(wc_get_product($id), 1);
+$hist_order->set_billing_email('historical@example.invalid');
+$hist_order->set_date_created('2026-12-13T16:00:00+00:00');
+$hist_order->calculate_totals();
+$hist_order->save();
+$count_before_hist = count($captured_mail);
+try {
+    rootedops_mp_fulfillment_event(mp_request(array(
+        'event_key' => 'BOX-HIST:carrier_handover:9400111899223456789240',
+        'milestone' => 'carrier_handover',
+        'shipment_id' => 'BOX-HIST',
+        'carrier' => 'USPS',
+        'tracking_number' => '9400111899223456789240',
+        'box_contents' => array(array('name' => 'Disposable MP publication', 'quantity' => 1)),
+        'event_at' => '2026-12-15T12:00:00Z',
+        'cutoff_iso' => $cutoff_iso,
+        'send_email' => true,
+    ), $hist_order->get_id()));
+    throw new RuntimeException('Historical pre-cutoff order was allowed to emit email');
+} catch (InvalidArgumentException $expected) {
+    mp_expect(str_contains($expected->getMessage(), 'Historical order'), 'Wrong historical cutoff error');
+}
+mp_expect(count($captured_mail) === $count_before_hist, 'Historical order emitted email');
+remove_filter('wp_mail', $capture_mail_cb, 1);
+$hist_order->delete(true);
+$notif_order->delete(true);
+
 $cash_order->delete(true);
 $order->delete(true);
 $late->delete(true);

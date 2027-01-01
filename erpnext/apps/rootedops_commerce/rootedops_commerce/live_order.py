@@ -7,7 +7,7 @@ ERP_SITE = 'erp.danks.store'
 WOO_SITE = 'danks.store'
 
 
-def authorize(event, *, capture=False):
+def authorize(event, *, capture=False, return_approval=False):
     if getattr(getattr(frappe, 'local', None), 'site', None) != ERP_SITE:
         return False
     config = frappe.conf.get('commerce_live_order') or {}
@@ -31,4 +31,4 @@ def authorize(event, *, capture=False):
     if capture and (approval.get('capture_enabled') is not True or not approval.get('clover_charge_id')
                     or event.get('payment_id') != approval['clover_charge_id']):
         raise ValueError('Production Clover charge is outside the approved launch scope')
-    return True
+    return approval if return_approval else True

@@ -1,0 +1,18 @@
+{
+  "kind": "rootedops.agentworks_compatibility",
+  "schema_version": 1,
+  "omnigent": {
+    "version": "0.24.0",
+    "server_image": "ghcr.io/omnigent-ai/omnigent-server:v0.24.0@sha256:c5d7fad37e08c5b65d4fce1433e13a982e55354f8742dff2c2368a9acee5b076",
+    "postgres_image": "postgres:16.14-alpine3.22@sha256:786dab398303b8ce7cb76b407bb21ef2e4dfbbbd4c6abcf3d29b3130467ffdbc"
+  },
+  "broker": {"state_database": "broker.sqlite3", "policy_kind": "rootedops.github_broker_policy"},
+  "schemas": {"session_workspace": 1, "workspace_request": 1, "orchestration": 1},
+  "dejavu": {"version": "0.27.1", "pinned_in": "config/agentworks/dejavu.json"},
+  "harnesses": {
+    "claude-code": {"observed": "2.1.358", "qualification": "one manual allow and deny on ai-rooted, 2026-12-26; not a full qualification"},
+    "codex": {"observed": "0.174.0", "qualification": "none live"},
+    "opencode": {"observed": "2.0.32", "qualification": "none live"},
+    "antigravity": {"observed": "1.6.4", "qualification": "none live"}
+  }
+}

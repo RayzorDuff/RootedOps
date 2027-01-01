@@ -1,0 +1,85 @@
+{
+  "id": "RoCatOutcomes001",
+  "name": "RootedOps - Catalog Run Outcomes",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "rco-trigger",
+      "name": "When Called by a Catalog Dispatcher",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per request the run settled; MushroomProcess or the tax metadata state holds durable state.\nconst run = $input.first().json;\nif (run.component === 'catalog_metadata') {\n  return [{ json: { component: run.component, correlation_id: run.correlation_id, status: run.status,\n    trigger: run.trigger, group_count: run.group_count, snapshot_id: run.snapshot_id } }];\n}\nif (run.component === 'tax_metadata') {\n  return [{ json: { component: run.component, correlation_id: run.correlation_id, status: run.status,\n    reason: run.reason || null, refreshed: Boolean(run.refreshed), changed: Boolean(run.changed),\n    cache_sha256: run.cache_sha256 || (run.cache && run.cache.cache_sha256) || null,\n    valid_through: run.valid_through || (run.cache && run.cache.valid_through) || null,\n    days_until_expiry: run.cache ? run.cache.days_until_expiry : null,\n    alert: run.cache ? run.cache.alert : null,\n    error: run.error || (run.cache && run.cache.alert && run.cache.alert.codes && run.cache.alert.codes.join(',')) || null } }];\n}\nconst rows = (run.processed || []).map(r => ({ json: {\n  component: run.component, correlation_id: run.correlation_id, request_id: r.request_id,\n  request_kind: r.request_kind, ecommerce_id: r.ecommerce_id, mode: r.mode, status: r.status,\n  error: r.error || null } }));\nreturn rows.length ? rows : [{ json: { component: run.component, correlation_id: run.correlation_id,\n  status: run.status, recovered: run.recovered } }];\n"
+      },
+      "id": "rco-list",
+      "name": "Code - List Settled Requests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fail this execution when any request or metadata alert needs operator attention, so it is listed as an error.\nconst rows = $input.all().map(i => i.json);\nconst taxAlerts = rows.filter(r => r.component === 'tax_metadata' && ['attention', 'error', 'failed'].includes(r.status));\nif (taxAlerts.length) {\n  const alert = taxAlerts[0];\n  const codes = (alert.alert && Array.isArray(alert.alert.codes) && alert.alert.codes.length)\n    ? alert.alert.codes.join(', ') : (alert.error || alert.status);\n  throw new Error(`Colorado tax administration metadata needs attention (${codes}; valid_through=${alert.valid_through || 'unknown'}, ` +\n    `days_until_expiry=${alert.days_until_expiry ?? 'unknown'}). Inspect rootedops-tax-metadata.socket and checkout-tax /health.`);\n}\nconst unsettled = rows.filter(r => ['failed', 'uncertain', 'error'].includes(r.status));\nif (unsettled.length) {\n  const list = unsettled.map(r => `${r.request_kind} ${r.request_id} (mapping ${r.ecommerce_id}): ${r.status}` +\n    (r.error ? ` - ${String(r.error).slice(0, 160)}` : '')).join('; ');\n  throw new Error(`${unsettled.length} catalog request(s) need attention in Inventory & Commerce Mapping: ${list}`);\n}\nreturn $input.all();\n"
+      },
+      "id": "rco-attention",
+      "name": "Code - Flag Requests Needing Attention",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "When Called by a Catalog Dispatcher": {
+      "main": [
+        [
+          {
+            "node": "Code - List Settled Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - List Settled Requests": {
+      "main": [
+        [
+          {
+            "node": "Code - Flag Requests Needing Attention",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC"
+  },
+  "pinData": {},
+  "tags": [],
+  "meta": {
+    "rootedops_owner": "RootedOps",
+    "rootedops_contract": "docs/engineering/decisions/catalog-request-execution.md",
+    "rootedops_generator": "scripts/render_catalog_n8n_workflows.py",
+    "rootedops_source_sha256": "59c67c1111d08533ae3934885759d1f2349b5ab4f210d867cf891ee66a2e5b1e"
+  }
+}

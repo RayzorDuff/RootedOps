@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import MagicMock, Mock
 
 from test_commerce_order_pilot import SITE
+from customer_signals import ERPRequestError
 from payment_reconciliation import reconcile_capture
 
 
@@ -51,3 +52,33 @@ class CaptureFlow(unittest.TestCase):
         packet = json.loads(requests[0].args[-1]['payload'])
         self.assertEqual(packet['provider'], 'woocommerce')
         self.assertEqual(self.db.execute.call_count, 6)
+
+    def test_routine_reads_financial_identity_before_repeating_a_write(self):
+        self.order.update(revision=42, channel_tax_evidence={'quote_id': 'synthetic-quote'})
+        self.clover.evidence.return_value['captured_amount'] = '8.55'
+        self.clover.evidence.return_value['payment_id'] = 'synthetic-capture'
+        failure = ERPRequestError(endpoint='clover_payment', operation='reconcile_capture',
+                                  status=500, classification='http_error',
+                                  correlation='a' * 32, retryable=True)
+        absent = {'message': {'status': 'not_posted'}}
+        durable = {'message': self.result}
+        for posted, responses in (
+            (False, [absent, failure, absent, durable, durable]),
+            (True, [absent, failure, durable]),
+        ):
+            with self.subTest(posted=posted):
+                self.erp.request.reset_mock()
+                self.db.execute.reset_mock()
+                self.erp.request.side_effect = responses
+                args = (self.inbox, self.inventory, self.erp, self.clover,
+                        ('woocommerce', SITE, '1'), '2026-11-16', 'x' * 32)
+                with self.assertRaises(ERPRequestError):
+                    reconcile_capture(*args, routine_policy_id='synthetic-policy')
+                self.db.execute.assert_not_called()
+                self.assertEqual(reconcile_capture(*args, routine_policy_id='synthetic-policy')['status'],
+                                 'confirmed')
+                calls = self.erp.request.call_args_list
+                writes = [call for call in calls if call.args[0].endswith('.reconcile_capture')]
+                self.assertEqual(len(writes), 1 if posted else 2)
+                self.assertTrue(all(call == writes[0] for call in writes))
+                self.assertEqual(self.db.execute.call_count, 3)

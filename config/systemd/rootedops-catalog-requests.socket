@@ -1,0 +1,13 @@
+[Unit]
+Description=RootedOps catalog requests endpoint for n8n (private port 8104)
+Documentation=file:/home/dankmushrooms/RootedOps/docs/operations/commerce.md
+
+[Socket]
+# The installer adds a drop-in that binds the reviewed private bridge address
+# (deploy_commerce_release_b.py install --catalog-bind). Loopback by default.
+ListenStream=127.0.0.1:8104
+FreeBind=yes
+Accept=yes
+MaxConnections=4
+MaxConnectionsPerSource=2
+NoDelay=yes

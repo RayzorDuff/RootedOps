@@ -169,11 +169,11 @@ class TestRootedOpsPayrollEntryMixin(unittest.TestCase):
     def test_no_rootedops_marker_uses_native_path(self):
         slips = [
             {"name": "Sal Slip/HR-EMP-00005/00030", "employee": "HR-EMP-00005",
-             "company": "Dank Mushrooms, LLC", "payroll_entry": None},
+             "company": "Dank Mushrooms, LLC", "payroll_entry": None, "gross_pay": 100, "net_pay": 90},
             {"name": "Sal Slip/HR-EMP-00008/00003", "employee": "HR-EMP-00008",
-             "company": "Dank Mushrooms, LLC", "payroll_entry": None},
+             "company": "Dank Mushrooms, LLC", "payroll_entry": None, "gross_pay": 100, "net_pay": 90},
             {"name": "Sal Slip/HR-EMP-00009/00001", "employee": "HR-EMP-00009",
-             "company": "Dank Mushrooms, LLC", "payroll_entry": None},
+             "company": "Dank Mushrooms, LLC", "payroll_entry": None, "gross_pay": 100, "net_pay": 90},
         ]
         self._assert_adoption(slips, None, False)
 

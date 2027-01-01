@@ -1,0 +1,275 @@
+{
+  "id": "RoCatMetadata001",
+  "name": "RootedOps - Catalog Item Groups",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "rcm-manual",
+      "name": "Manual Trigger - Run Now (administrators)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "rcm-schedule",
+      "name": "Schedule - Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ `${$env.COMMERCE_CATALOG_METADATA_URL}/v1/run` }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ `Bearer ${$env.COMMERCE_CATALOG_METADATA_TOKEN}` }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ `n8n-${$execution.id}` }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"interval_seconds\": 300, \"max_age_hours\": 12}",
+        "options": {
+          "timeout": 285000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "rcm-http",
+      "name": "HTTP - Run Catalog Metadata Endpoint",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        110
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Classify one endpoint response into exactly one outcome (no credentials are read or stored).\nconst item = $input.first().json;\nconst component = 'metadata';\nconst setOutcome = (outcome, extra = {}) => {\n  try {\n    $execution.customData.set('outcome', outcome);\n    for (const [k, v] of Object.entries(extra)) $execution.customData.set(k, String(v).slice(0, 255));\n  } catch (e) { /* custom execution data unavailable: the terminal node still names the outcome */ }\n};\nif (item.error) {\n  const message = typeof item.error === 'string' ? item.error : (item.error.message || 'connection failed');\n  setOutcome('failed', { reason: 'unreachable' });\n  throw new Error(`Catalog ${component} endpoint unreachable: ${String(message).slice(0, 200)}. ` +\n    'Check that its socket is started (catalog-status) and the n8n firewall rule exists.');\n}\nconst code = Number(item.statusCode);\nconst body = item.body && typeof item.body === 'object' ? item.body : {};\nconst correlation_id = `n8n-${$execution.id}`;\nif (code === 200 && body.status === 'idle') {\n  setOutcome('idle');\n  return [{ json: { outcome: 'idle', component, correlation_id } }];\n}\nif (code === 200 && body.status === 'backoff') {\n  setOutcome('backoff');\n  return [{ json: { outcome: 'backoff', component, correlation_id, observed_at: body.observed_at || null } }];\n}\nif (code === 200 && ['ok', 'attention'].includes(body.status)) {\n  const count = Array.isArray(body.processed) ? body.processed.length : (body.refreshed ? 1 : 0);\n  setOutcome('processed', { settled: count, status: body.status });\n  return [{ json: { ...body, outcome: 'processed', http_status: code, correlation_id } }];\n}\nif (code === 409) {\n  setOutcome('busy');\n  return [{ json: { outcome: 'busy', component, correlation_id } }];\n}\nif (code === 503) {\n  setOutcome('disabled');\n  throw new Error(`Catalog ${component} endpoint is disabled: ${String(body.detail || 'not authorized').slice(0, 200)}. ` +\n    'An administrator must authorize it (deploy_commerce_release_b.py enable-catalog) or unpublish this workflow.');\n}\nif (code === 401) {\n  setOutcome('failed', { reason: 'unauthorized' });\n  throw new Error(`Catalog ${component} endpoint rejected the n8n token (HTTP 401); ` +\n    'the n8n environment and the endpoint projection hold different tokens.');\n}\nsetOutcome('failed', { reason: `http_${code}` });\nconst detail = body.error || body.detail || body.status || 'no detail';\nthrow new Error(`Catalog ${component} run failed (HTTP ${code}): ${String(detail).slice(0, 300)}`);\n"
+      },
+      "id": "rcm-classify",
+      "name": "Code - Classify Run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        110
+      ]
+    },
+    {
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.outcome }}",
+        "rules": {
+          "rules": [
+            {
+              "value2": "idle",
+              "output": 0
+            },
+            {
+              "value2": "processed",
+              "output": 1
+            },
+            {
+              "value2": "busy",
+              "output": 2
+            },
+            {
+              "value2": "backoff",
+              "output": 3
+            }
+          ]
+        },
+        "fallbackOutput": -1
+      },
+      "id": "rcm-route",
+      "name": "Switch - Route Outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        780,
+        110
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "rcm-idle",
+      "name": "Idle - Nothing Queued",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": "RoCatOutcomes001",
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "rcm-outcome",
+      "name": "Execute - Record Run Outcome",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        180
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "rcm-busy",
+      "name": "Busy - Previous Run Still Active",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        360
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "rcm-backoff",
+      "name": "Backoff - Refresh Retry Not Due",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        540
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger - Run Now (administrators)": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Run Catalog Metadata Endpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule - Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Run Catalog Metadata Endpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Run Catalog Metadata Endpoint": {
+      "main": [
+        [
+          {
+            "node": "Code - Classify Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Classify Run": {
+      "main": [
+        [
+          {
+            "node": "Switch - Route Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch - Route Outcome": {
+      "main": [
+        [
+          {
+            "node": "Idle - Nothing Queued",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execute - Record Run Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Busy - Previous Run Still Active",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Backoff - Refresh Retry Not Due",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "executionTimeout": 300
+  },
+  "pinData": {},
+  "tags": [],
+  "meta": {
+    "rootedops_owner": "RootedOps",
+    "rootedops_contract": "docs/engineering/decisions/catalog-request-execution.md",
+    "rootedops_generator": "scripts/render_catalog_n8n_workflows.py",
+    "rootedops_source_sha256": "1550239510ee5d3fa1ac72371df0a03729412af4e25d539f63604e31628d4c88"
+  }
+}

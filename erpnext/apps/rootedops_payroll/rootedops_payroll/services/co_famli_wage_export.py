@@ -18,7 +18,7 @@ from pathlib import Path
 
 import frappe
 from rootedops_payroll.services.co_ui_wage_export import _get_ssn
-from rootedops_payroll.services.payroll_engine import calculate_colorado_famli_premium, ytd_gross_before_period
+from rootedops_payroll.services import tax_context
 
 HEADERS = (
     'DocumentCount AmendedReturn FAMLIPremiumStartDate FAMLIPremiumEndDate '
@@ -69,24 +69,20 @@ def export(company, year, quarter, output_path, payment_amount_total='0', settle
     start=date(year,start_m,1)
     last=date(year+int(end_m==12),end_m%12+1,1).toordinal()-1
     end=date.fromordinal(last)
-    # Most existing payroll reports aggregate by posting_date. Confirm payroll
-    # date basis for FAMLI, especially where payday differs from work dates.
-    slips=frappe.get_all('Salary Slip',filters={'company':company,'docstatus':1,'posting_date':['between',[date(year,1,1),end]]}, fields=['name','employee','posting_date','start_date','gross_pay'],order_by='employee asc, posting_date asc')
-    current=[s for s in slips if start<=s.posting_date<=end]
+    # Wages are reported in the quarter they were paid.
+    slips=tax_context.slips_paid_between(company, date(year,1,1), end)
+    current=[s for s in slips if s.paid_on>=start]
     if not current: frappe.throw('No submitted slips in selected quarter')
-    # Share the exact premium engine and YTD basis of the existing quarter report;
-    # when the employer pays the employee share, the employee's withheld
-    # contribution is zero while employer expense contains that share.
+    # Use the premiums recorded when each slip was calculated.
     premium_by_slip={}
     for slip in slips:
-        prior=ytd_gross_before_period(slip.employee, slip.start_date, exclude_slip_name=slip.name)
-        premium_by_slip[slip.name]=calculate_colorado_famli_premium(
-            company, slip.gross_pay, prior, slip.posting_date)
+        slip.company=company
+        premium_by_slip[slip.name]=tax_context.slip_employer_amounts(slip, legacy_date=slip.posting_date)['colorado_famli']
     grouped=defaultdict(list)
     for s in slips: grouped[s.employee].append(s)
     employees=[]
     for employee, all_slips in sorted(grouped.items()):
-        qslips=[s for s in all_slips if start<=s.posting_date<=end]
+        qslips=[s for s in all_slips if s.paid_on>=start]
         if not qslips: continue
         rec=frappe.db.get_value('Employee',employee,['first_name','middle_name','last_name'],as_dict=True)
         if not rec or not rec.first_name or not rec.last_name: frappe.throw('Employee first and last name required')

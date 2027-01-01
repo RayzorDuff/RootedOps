@@ -1,6 +1,6 @@
 # RootedOps
 
-Current version: **1.7.0**.
+Current version: **1.8.0**.
 
 RootedOps is a self-hosted operations platform for organizations that run their business tools together. It brings databases, automation, internal applications, accounting and websites into a managed Docker environment, with shared deployment, backup and recovery procedures.
 
@@ -23,6 +23,10 @@ The main Compose stack defines Appsmith, n8n, NocoDB, ERPNext/HRMS, Documenso, L
 Optional Compose profiles provide **authentik** for shared identity and **MailFlow** for webmail. A Minecraft Bedrock sidecar is available separately from business operations and is excluded from the isolated evaluation bootstrap.
 
 WordPress websites and Tymeslot appointments use separate Compose configurations. Rallly meeting polls use a separate, pinned upstream deployment. These services are supported by the recovery tooling, but they are not all started by the main Compose file. The evaluation bootstrap prepares the supported projects together; optional profiles remain opt-in.
+
+## AI workers (AgentWorks)
+
+[AgentWorks](docs/engineering/specifications/agentworks.md) is the RootedOps subsystem that deploys, secures and manages AI workers. It runs on the upstream Omnigent software and is optional and off by default.
 
 ## Get started
 

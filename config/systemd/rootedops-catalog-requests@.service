@@ -1,0 +1,38 @@
+[Unit]
+Description=RootedOps catalog requests run (one n8n connection)
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+User=dankmushrooms
+Group=dankmushrooms
+# The projected role environment and the volatile authorization marker written
+# by deploy_commerce_release_b.py activate. Without both the run does not start;
+# the endpoint also requires the marker to name this exact projection.
+LoadCredential=catalog.env:/run/rootedops/commerce-catalog-requests.env
+LoadCredential=authorized:/run/rootedops/catalog-requests-authorized
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+StateDirectory=rootedops-catalog-requests
+StateDirectoryMode=0700
+WorkingDirectory=/home/dankmushrooms/RootedOps
+Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/scripts/commerce_catalog_endpoint.py --service requests
+RuntimeMaxSec=290
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/scripts
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

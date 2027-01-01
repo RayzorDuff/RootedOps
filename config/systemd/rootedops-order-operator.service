@@ -1,0 +1,32 @@
+[Unit]
+Description=RootedOps order operator (private port 8103)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/run/rootedops/commerce-order-operator-authorized
+ConditionPathExists=/run/rootedops/commerce-order-operator.env
+
+[Service]
+Type=simple
+User=dankmushrooms
+Group=dankmushrooms
+EnvironmentFile=/run/rootedops/commerce-order-operator.env
+LoadCredential=commerce-order.json:/etc/rootedops/commerce-order-operator.json
+WorkingDirectory=/home/dankmushrooms/RootedOps/integrations/commerce
+Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/production_order.py operator --config %d/commerce-order.json --port 8103
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

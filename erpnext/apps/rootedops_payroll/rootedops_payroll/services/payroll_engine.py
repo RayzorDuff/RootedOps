@@ -32,10 +32,12 @@ from frappe.utils import cint, date_diff, flt, getdate, money_in_words
 from hrms.payroll.doctype.salary_slip.salary_slip import SalarySlip
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
-SS_WAGE_BASE_2026 = 184500.0
-SS_RATE = 0.062
-MEDICARE_RATE = 0.0145
-COLORADO_RATE_2026 = 0.044
+from rootedops_payroll.services import tax_context
+from rootedops_payroll.services.notifications import request_salary_slip_notification
+from rootedops_payroll.tax import calc, rules as tax_rules
+
+# Used only for the Company fields, which now describe 2026. Later years take
+# wage bases from the versioned rules.
 DEFAULT_COLORADO_UI_WAGE_BASE_2026 = 30600.0
 
 PAY_MODEL_STANDARD_HOURLY = "standard_hourly"
@@ -56,118 +58,63 @@ PAY_PERIODS_PER_YEAR = {
     "Daily": 260,
 }
 
-FEDERAL_WEEKLY_TABLES_2026 = {
-    "standard": {
-        "married_filing_jointly": [
-            (0.00, 619.00, 0.00, 0.00, 0.00),
-            (619.00, 1096.00, 0.00, 0.10, 619.00),
-            (1096.00, 2558.00, 47.70, 0.12, 1096.00),
-            (2558.00, 4685.00, 223.14, 0.22, 2558.00),
-            (4685.00, 8380.00, 691.08, 0.24, 4685.00),
-            (8380.00, 10474.00, 1577.88, 0.32, 8380.00),
-            (10474.00, 15402.00, 2247.96, 0.35, 10474.00),
-            (15402.00, None, 3972.76, 0.37, 15402.00),
-        ],
-        "single_or_married_filing_separately": [
-            (0.00, 310.00, 0.00, 0.00, 0.00),
-            (310.00, 548.00, 0.00, 0.10, 310.00),
-            (548.00, 1279.00, 23.80, 0.12, 548.00),
-            (1279.00, 2342.00, 111.52, 0.22, 1279.00),
-            (2342.00, 4190.00, 345.38, 0.24, 2342.00),
-            (4190.00, 5237.00, 788.90, 0.32, 4190.00),
-            (5237.00, 12629.00, 1123.94, 0.35, 5237.00),
-            (12629.00, None, 3711.14, 0.37, 12629.00),
-        ],
-        "head_of_household": [
-            (0.00, 464.00, 0.00, 0.00, 0.00),
-            (464.00, 805.00, 0.00, 0.10, 464.00),
-            (805.00, 1762.00, 34.10, 0.12, 805.00),
-            (1762.00, 2497.00, 148.94, 0.22, 1762.00),
-            (2497.00, 4344.00, 310.64, 0.24, 2497.00),
-            (4344.00, 5391.00, 753.92, 0.32, 4344.00),
-            (5391.00, 12784.00, 1088.96, 0.35, 5391.00),
-            (12784.00, None, 3676.51, 0.37, 12784.00),
-        ],
-    },
-    "step2": {
-        "married_filing_jointly": [
-            (0.00, 310.00, 0.00, 0.00, 0.00),
-            (310.00, 548.00, 0.00, 0.10, 310.00),
-            (548.00, 1279.00, 23.80, 0.12, 548.00),
-            (1279.00, 2342.00, 111.52, 0.22, 1279.00),
-            (2342.00, 4190.00, 345.38, 0.24, 2342.00),
-            (4190.00, 5237.00, 788.90, 0.32, 4190.00),
-            (5237.00, 7701.00, 1123.94, 0.35, 5237.00),
-            (7701.00, None, 1986.34, 0.37, 7701.00),
-        ],
-        "single_or_married_filing_separately": [
-            (0.00, 155.00, 0.00, 0.00, 0.00),
-            (155.00, 274.00, 0.00, 0.10, 155.00),
-            (274.00, 639.00, 11.90, 0.12, 274.00),
-            (639.00, 1171.00, 55.70, 0.22, 639.00),
-            (1171.00, 2095.00, 172.74, 0.24, 1171.00),
-            (2095.00, 2619.00, 394.50, 0.32, 2095.00),
-            (2619.00, 6314.00, 562.18, 0.35, 2619.00),
-            (6314.00, None, 1855.43, 0.37, 6314.00),
-        ],
-        "head_of_household": [
-            (0.00, 232.00, 0.00, 0.00, 0.00),
-            (232.00, 402.00, 0.00, 0.10, 232.00),
-            (402.00, 881.00, 17.00, 0.12, 402.00),
-            (881.00, 1249.00, 74.48, 0.22, 881.00),
-            (1249.00, 2172.00, 155.44, 0.24, 1249.00),
-            (2172.00, 2696.00, 376.96, 0.32, 2172.00),
-            (2696.00, 6392.00, 544.64, 0.35, 2696.00),
-            (6392.00, None, 1838.24, 0.37, 6392.00),
-        ],
-    },
-}
-
 COMPANY_UI_CUSTOM_FIELDS = {
     "Company": [
         {
             "fieldname": "rootedops_colorado_ui_section",
-            "label": "Colorado Unemployment Insurance",
+            "label": "Colorado Unemployment Insurance Registration",
             "fieldtype": "Section Break",
             "insert_after": "tax_id",
             "collapsible": 1,
         },
         {
-            "fieldname": "rootedops_colorado_ui_enabled",
-            "label": "Accrue Colorado UI",
-            "fieldtype": "Check",
-            "insert_after": "rootedops_colorado_ui_section",
-            "default": "0",
-        },
-        {
             "fieldname": "rootedops_colorado_ui_employer_account",
             "label": "Colorado UI Employer Account",
             "fieldtype": "Data",
-            "insert_after": "rootedops_colorado_ui_enabled",
+            "insert_after": "rootedops_colorado_ui_section",
+            "description": "Kept here only. Rates for each year are in RootedOps Employer Tax Setting.",
+        },
+        {
+            "fieldname": "rootedops_colorado_ui_history_section",
+            "label": "Historical 2026 Colorado UI (read only)",
+            "fieldtype": "Section Break",
+            "insert_after": "rootedops_colorado_ui_employer_account",
+            "collapsible": 1,
+            "description": "Describes payroll through 2026. Current and future settings are in RootedOps Employer Tax Setting.",
+        },
+        {
+            "fieldname": "rootedops_colorado_ui_enabled",
+            "label": "Accrue Colorado UI (2026)",
+            "fieldtype": "Check",
+            "insert_after": "rootedops_colorado_ui_history_section",
+            "default": "0",
+            "read_only": 1,
         },
         {
             "fieldname": "rootedops_colorado_ui_rate",
-            "label": "Colorado UI Total Rate (%)",
+            "label": "Colorado UI Total Rate (%) (2026)",
             "fieldtype": "Percent",
-            "insert_after": "rootedops_colorado_ui_employer_account",
+            "insert_after": "rootedops_colorado_ui_enabled",
             "precision": "4",
+            "read_only": 1,
         },
         {
             "fieldname": "rootedops_colorado_ui_wage_base",
-            "label": "Colorado UI Annual Wage Base",
+            "label": "Colorado UI Annual Wage Base (2026)",
             "fieldtype": "Currency",
             "insert_after": "rootedops_colorado_ui_rate",
             "default": "30600",
+            "read_only": 1,
         },
         {
             "fieldname": "rootedops_colorado_ui_effective_date",
-            "label": "Colorado UI Effective Date",
+            "label": "Colorado UI Effective Date (2026)",
             "fieldtype": "Date",
             "insert_after": "rootedops_colorado_ui_wage_base",
+            "read_only": 1,
         },
     ]
 }
-
 
 EMPLOYEE_TAX_CUSTOM_FIELDS = {
     "Employee": [
@@ -256,16 +203,37 @@ EMPLOYEE_TAX_CUSTOM_FIELDS = {
         },
         {
             "fieldname": "rootedops_colorado_dr0004_line3",
-            "label": "Colorado DR 0004 Line 3 Additional Withholding",
+            "label": "DR 0004 (2022-2026) Line 3 Additional Withholding",
             "fieldtype": "Currency",
             "insert_after": "rootedops_colorado_dr0004_line2",
+            "default": "0",
+        },
+        {
+            "fieldname": "rootedops_colorado_dr0004_form_year",
+            "label": "Colorado DR 0004 Form Year",
+            "fieldtype": "Int",
+            "insert_after": "rootedops_colorado_dr0004_line3",
+            "description": "Year printed on the signed certificate. Blank means 2026 or earlier.",
+        },
+        {
+            "fieldname": "rootedops_colorado_dr0004_line3_credit",
+            "label": "DR 0004 (2027+) Line 3 Annual Tax Credit Allowance",
+            "fieldtype": "Currency",
+            "insert_after": "rootedops_colorado_dr0004_form_year",
+            "default": "0",
+        },
+        {
+            "fieldname": "rootedops_colorado_dr0004_line4",
+            "label": "DR 0004 (2027+) Line 4 Additional Withholding Per Pay Period",
+            "fieldtype": "Currency",
+            "insert_after": "rootedops_colorado_dr0004_line3_credit",
             "default": "0",
         },
         {
             "fieldname": "rootedops_colorado_exempt",
             "label": "Colorado Withholding Exempt",
             "fieldtype": "Check",
-            "insert_after": "rootedops_colorado_dr0004_line3",
+            "insert_after": "rootedops_colorado_dr0004_line4",
             "default": "0",
         },
         {
@@ -294,13 +262,13 @@ EMPLOYEE_TAX_CUSTOM_FIELDS = {
 
 COMPANY_FAMLI_CUSTOM_FIELDS = {
     "Company": [
-        {"fieldname": "rootedops_colorado_famli_section", "label": "Colorado FAMLI", "fieldtype": "Section Break", "insert_after": "rootedops_colorado_ui_effective_date", "collapsible": 1},
-        {"fieldname": "rootedops_colorado_famli_enabled", "label": "Accrue Colorado FAMLI", "fieldtype": "Check", "insert_after": "rootedops_colorado_famli_section", "default": "0"},
-        {"fieldname": "rootedops_colorado_famli_employee_rate", "label": "FAMLI Employee Rate (%)", "fieldtype": "Percent", "insert_after": "rootedops_colorado_famli_enabled", "default": "0.44"},
-        {"fieldname": "rootedops_colorado_famli_employer_rate", "label": "FAMLI Employer Rate (%)", "fieldtype": "Percent", "insert_after": "rootedops_colorado_famli_employee_rate", "default": "0"},
-        {"fieldname": "rootedops_colorado_famli_wage_base", "label": "FAMLI Annual Wage Base", "fieldtype": "Currency", "insert_after": "rootedops_colorado_famli_employer_rate", "default": "184500"},
-        {"fieldname": "rootedops_colorado_famli_employer_pays_employee", "label": "Employer Pays Employee FAMLI Share", "fieldtype": "Check", "insert_after": "rootedops_colorado_famli_wage_base", "default": "0"},
-        {"fieldname": "rootedops_colorado_famli_effective_date", "label": "FAMLI Effective Date", "fieldtype": "Date", "insert_after": "rootedops_colorado_famli_employer_pays_employee", "default": "2026-01-01"},
+        {"fieldname": "rootedops_colorado_famli_section", "label": "Historical 2026 Colorado FAMLI (read only)", "fieldtype": "Section Break", "insert_after": "rootedops_colorado_ui_effective_date", "collapsible": 1},
+        {"fieldname": "rootedops_colorado_famli_enabled", "label": "Accrue Colorado FAMLI (2026)", "fieldtype": "Check", "insert_after": "rootedops_colorado_famli_section", "default": "0", "read_only": 1},
+        {"fieldname": "rootedops_colorado_famli_employee_rate", "label": "FAMLI Employee Rate (%) (2026)", "fieldtype": "Percent", "insert_after": "rootedops_colorado_famli_enabled", "default": "0.44", "read_only": 1},
+        {"fieldname": "rootedops_colorado_famli_employer_rate", "label": "FAMLI Employer Rate (%) (2026)", "fieldtype": "Percent", "insert_after": "rootedops_colorado_famli_employee_rate", "default": "0", "read_only": 1},
+        {"fieldname": "rootedops_colorado_famli_wage_base", "label": "FAMLI Annual Wage Base (2026)", "fieldtype": "Currency", "insert_after": "rootedops_colorado_famli_employer_rate", "default": "184500", "read_only": 1},
+        {"fieldname": "rootedops_colorado_famli_employer_pays_employee", "label": "Employer Pays Employee FAMLI Share (2026)", "fieldtype": "Check", "insert_after": "rootedops_colorado_famli_wage_base", "default": "0", "read_only": 1},
+        {"fieldname": "rootedops_colorado_famli_effective_date", "label": "FAMLI Effective Date (2026)", "fieldtype": "Date", "insert_after": "rootedops_colorado_famli_employer_pays_employee", "default": "2026-01-01", "read_only": 1},
     ]
 }
 
@@ -357,6 +325,9 @@ def employee_tax_custom_fieldnames():
         "rootedops_colorado_dr0004_line2_override",
         "rootedops_colorado_dr0004_line2",
         "rootedops_colorado_dr0004_line3",
+        "rootedops_colorado_dr0004_form_year",
+        "rootedops_colorado_dr0004_line3_credit",
+        "rootedops_colorado_dr0004_line4",
         "rootedops_colorado_exempt",
         "rootedops_hourly_rate",
         "rootedops_pay_model",
@@ -392,6 +363,9 @@ def get_employee_tax_profile(employee):
         "dr0004_line2": colorado_line2_value if colorado_line2_override else None,
         "dr0004_line2_override": colorado_line2_override,
         "dr0004_line3": flt(values.get("rootedops_colorado_dr0004_line3") or 0.0, 2),
+        "dr0004_form_year": cint(values.get("rootedops_colorado_dr0004_form_year") or 0),
+        "dr0004_line3_credit": flt(values.get("rootedops_colorado_dr0004_line3_credit") or 0.0, 2),
+        "dr0004_line4": flt(values.get("rootedops_colorado_dr0004_line4") or 0.0, 2),
         "exempt": cint(values.get("rootedops_colorado_exempt") or 0),
     }
 
@@ -463,6 +437,12 @@ def update_employee_tax_profile(
 
     if "dr0004_line3" in colorado_profile:
         updates["rootedops_colorado_dr0004_line3"] = flt(colorado_profile.get("dr0004_line3") or 0.0, 2)
+
+    if "dr0004_form_year" in colorado_profile:
+        updates["rootedops_colorado_dr0004_form_year"] = cint(colorado_profile.get("dr0004_form_year") or 0)
+    for key in ("dr0004_line3_credit", "dr0004_line4"):
+        if key in colorado_profile:
+            updates[f"rootedops_colorado_{key}"] = flt(colorado_profile.get(key) or 0.0, 2)
 
     if "exempt" in colorado_profile:
         updates["rootedops_colorado_exempt"] = cint(colorado_profile.get("exempt") or 0)
@@ -1051,14 +1031,11 @@ def normalized_colorado_filing_status(value):
     if raw in ("married filing jointly", "mfj", "qualifying surviving spouse", "qss"):
         return "married_filing_jointly"
 
-    if raw in (
-        "single",
-        "married filing separately",
-        "single or married filing separately",
-        "head of household",
-        "hoh",
-    ):
-        return "other"
+    if raw in ("single", "married filing separately", "single or married filing separately"):
+        return "single_or_married_filing_separately"
+
+    if raw in ("head of household", "hoh"):
+        return "head_of_household"
 
     frappe.throw(
         "Unsupported Colorado filing_status. Use one of: "
@@ -1067,47 +1044,8 @@ def normalized_colorado_filing_status(value):
     )
 
 
-def ytd_gross_before_period(employee, start_date, exclude_slip_name=None):
-    rows = frappe.get_all(
-        "Salary Slip",
-        filters={
-            "employee": employee,
-            "docstatus": 1,
-            "end_date": ["<", start_date],
-        },
-        fields=["name", "gross_pay"],
-    )
-
-    total = 0.0
-    for row in rows:
-        if exclude_slip_name and row.name == exclude_slip_name:
-            continue
-        total += flt(row.gross_pay)
-
-    return flt(total, 2)
-
-
-def ss_employee_amount(current_gross, ytd_before):
-    taxable_remaining = max(0.0, SS_WAGE_BASE_2026 - flt(ytd_before))
-    taxable_now = min(flt(current_gross), taxable_remaining)
-    return flt(taxable_now * SS_RATE, 2)
-
-
-def medicare_employee_amount(current_gross):
-    return flt(flt(current_gross) * MEDICARE_RATE, 2)
-
-
-def ss_employer_amount(current_gross, ytd_before):
-    taxable_remaining = max(0.0, SS_WAGE_BASE_2026 - flt(ytd_before))
-    taxable_now = min(flt(current_gross), taxable_remaining)
-    return flt(taxable_now * SS_RATE, 2)
-
-
-def medicare_employer_amount(current_gross):
-    return flt(flt(current_gross) * MEDICARE_RATE, 2)
-
-
-def colorado_ui_company_profile(company, as_of_date=None):
+def company_field_ui_profile(company, as_of_date=None):
+    """The original Company fields, which describe the 2026 rate notice."""
     company_doc = frappe.get_doc("Company", company)
     effective_date = getattr(company_doc, "rootedops_colorado_ui_effective_date", None)
     as_of_date = getdate(as_of_date) if as_of_date else None
@@ -1128,29 +1066,6 @@ def colorado_ui_company_profile(company, as_of_date=None):
     }
 
 
-def ytd_ui_gross_before_period(employee, start_date, exclude_slip_name=None):
-    start_date = getdate(start_date)
-    year_start = start_date.replace(month=1, day=1)
-    rows = frappe.get_all(
-        "Salary Slip",
-        filters={
-            "employee": employee,
-            "docstatus": 1,
-            "end_date": ["between", [year_start, start_date]],
-        },
-        fields=["name", "gross_pay", "end_date"],
-    )
-
-    total = 0.0
-    for row in rows:
-        if exclude_slip_name and row.name == exclude_slip_name:
-            continue
-        if getdate(row.end_date) >= start_date:
-            continue
-        total += flt(row.gross_pay)
-    return flt(total, 2)
-
-
 def colorado_ui_amount(current_gross, ytd_before, rate_percent, wage_base):
     gross = max(0.0, flt(current_gross, 2))
     taxable_remaining = max(0.0, flt(wage_base, 2) - flt(ytd_before, 2))
@@ -1165,10 +1080,9 @@ def colorado_ui_amount(current_gross, ytd_before, rate_percent, wage_base):
     }
 
 
-def calculate_colorado_famli_premium(company, current_gross, ytd_before, payroll_date):
-    settings = get_company_colorado_famli_settings(company)
+def colorado_famli_premium(settings, current_gross, ytd_before, payment_date):
     effective_date = settings.get("effective_date")
-    enabled = settings["enabled"] and (not effective_date or getdate(payroll_date) >= getdate(effective_date))
+    enabled = settings["enabled"] and (not effective_date or getdate(payment_date) >= getdate(effective_date))
     taxable_remaining = max(0.0, settings["wage_base"] - flt(ytd_before)) if settings["wage_base"] else 0.0
     taxable_wages = min(flt(current_gross), taxable_remaining) if enabled else 0.0
     employee_premium = flt(taxable_wages * settings["employee_rate"] / 100.0, 2)
@@ -1192,156 +1106,40 @@ def calculate_colorado_famli_premium(company, current_gross, ytd_before, payroll
     }
 
 
-def lookup_federal_weekly_row_2026(adjusted_wage_amount, filing_status, step2_checked):
-    schedule_key = "step2" if cint(step2_checked) else "standard"
-    rows = FEDERAL_WEEKLY_TABLES_2026[schedule_key][filing_status]
-    wage = flt(adjusted_wage_amount, 2)
-
-    for lower, upper, base_tax, rate, excess_over in rows:
-        if upper is None:
-            if wage >= lower:
-                return {
-                    "lower": lower,
-                    "upper": upper,
-                    "base_tax": base_tax,
-                    "rate": rate,
-                    "excess_over": excess_over,
-                }
-        else:
-            if wage >= lower and wage < upper:
-                return {
-                    "lower": lower,
-                    "upper": upper,
-                    "base_tax": base_tax,
-                    "rate": rate,
-                    "excess_over": excess_over,
-                }
-
-    frappe.throw(
-        f"Unable to find weekly federal withholding row for adjusted wage {wage}, "
-        f"filing_status {filing_status}, step2_checked {step2_checked}"
-    )
-
-
-def calculate_federal_withholding_2026_weekly(gross, federal_profile=None):
+def calculate_federal_withholding(gross, payroll_frequency, federal_profile, payment_date):
+    rules = tax_context.rules_for(payment_date)
     profile = federal_profile or {}
-
     if cint(profile.get("exempt", 0)):
-        return {
-            "withholding": 0.0,
-            "detail": {
-                "method": "irs_2026_weekly_percentage_method",
-                "exempt": 1,
-            },
-        }
-
-    filing_status = normalized_federal_filing_status(profile.get("filing_status", "single"))
-    step2_checked = cint(profile.get("step2_checked", 0))
-    step3_annual_credits = flt(profile.get("step3_annual_credits", 0.0), 2)
-    step4a_other_income = flt(profile.get("step4a_other_income", 0.0), 2)
-    step4b_deductions = flt(profile.get("step4b_deductions", 0.0), 2)
-    step4c_extra_withholding = flt(profile.get("step4c_extra_withholding", 0.0), 2)
-
-    pay_periods = 52
-
-    line_1a = flt(gross, 2)
-    line_1d = flt(step4a_other_income / pay_periods, 2)
-    line_1e = flt(line_1a + line_1d, 2)
-    line_1g = flt(step4b_deductions / pay_periods, 2)
-    line_1h = max(0.0, flt(line_1e - line_1g, 2))
-
-    row = lookup_federal_weekly_row_2026(
-        adjusted_wage_amount=line_1h,
-        filing_status=filing_status,
-        step2_checked=step2_checked,
-    )
-
-    line_2d = flt(line_1h - row["excess_over"], 2)
-    line_2e = flt(line_2d * row["rate"], 2)
-    line_2f = flt(row["base_tax"] + line_2e, 2)
-
-    line_3b = flt(step3_annual_credits / pay_periods, 2)
-    line_3c = max(0.0, flt(line_2f - line_3b, 2))
-
-    line_4a = step4c_extra_withholding
-    line_4b = flt(line_3c + line_4a, 2)
-
-    return {
-        "withholding": flt(max(0.0, line_4b), 2),
-        "detail": {
-            "method": "irs_2026_weekly_percentage_method",
-            "filing_status": filing_status,
-            "step2_checked": step2_checked,
-            "step3_annual_credits": step3_annual_credits,
-            "step4a_other_income": step4a_other_income,
-            "step4b_deductions": step4b_deductions,
-            "step4c_extra_withholding": step4c_extra_withholding,
-            "line_1a_gross": line_1a,
-            "line_1d_other_income_per_period": line_1d,
-            "line_1e": line_1e,
-            "line_1g_deductions_per_period": line_1g,
-            "line_1h_adjusted_wage_amount": line_1h,
-            "line_2_row": row,
-            "line_2d_excess_wage": line_2d,
-            "line_2e_percentage_tax": line_2e,
-            "line_2f_tentative_withholding": line_2f,
-            "line_3b_credits_per_period": line_3b,
-            "line_3c_after_credits": line_3c,
-            "line_4b_final_withholding": flt(max(0.0, line_4b), 2),
-        },
-    }
+        return {"withholding": 0.0, "detail": {"rules": tax_rules.rule_id(rules), "exempt": 1}}
+    filing_status = normalized_federal_filing_status(profile.get("filing_status") or "single")
+    try:
+        return calc.federal_withholding(
+            rules, flt(gross, 2), get_pay_periods_per_year(payroll_frequency), filing_status, profile,
+            tax_context.money,
+        )
+    except tax_rules.RulesError as exc:
+        frappe.throw(str(exc))
 
 
-def calculate_colorado_withholding_2026(gross, payroll_frequency, colorado_profile=None):
+def calculate_colorado_withholding(gross, payroll_frequency, colorado_profile, payment_date):
+    rules = tax_context.rules_for(payment_date)
     profile = colorado_profile or {}
-
     if cint(profile.get("exempt", 0)):
-        return {
-            "withholding": 0.0,
-            "detail": {
-                "method": "colorado_dr1098_2026",
-                "exempt": 1,
-            },
-        }
-
-    pay_periods = get_pay_periods_per_year(payroll_frequency)
-    filing_status = normalized_colorado_filing_status(profile.get("filing_status", "single"))
-
-    line_1a = flt(gross, 2)
-    line_1b = pay_periods
-    line_1c = flt(line_1a * line_1b, 2)
-
-    dr0004_line2_override = cint(profile.get("dr0004_line2_override", 0))
-    dr0004_line2 = profile.get("dr0004_line2", None)
-
-    if dr0004_line2_override and dr0004_line2 not in (None, ""):
-        line_2a = flt(dr0004_line2, 2)
-    else:
-        line_2a = 11000.0 if filing_status == "married_filing_jointly" else 5500.0
-
-    line_2b = max(0.0, flt(line_1c - line_2a, 2))
-    line_2c = flt(line_2b * COLORADO_RATE_2026, 2)
-    line_2d = flt(line_2c / line_1b, 2)
-    line_2e = flt(profile.get("dr0004_line3", 0.0), 2)
-    line_2f = flt(line_2d + line_2e, 2)
-
-    return {
-        "withholding": flt(max(0.0, line_2f), 2),
-        "detail": {
-            "method": "colorado_dr1098_2026",
-            "filing_status": filing_status,
-            "line_1a_gross": line_1a,
-            "line_1b_pay_periods": line_1b,
-            "line_1c_annualized_wages": line_1c,
-            "line_2a_subtraction_amount": line_2a,
-            "line_2a_override_used": dr0004_line2_override,
-            "line_2b": line_2b,
-            "line_2c_tax_at_4_4_percent": line_2c,
-            "line_2d_per_period_tax": line_2d,
-            "line_2e_additional_withholding": line_2e,
-            "line_2f_final_withholding": flt(max(0.0, line_2f), 2),
-        },
+        return {"withholding": 0.0, "detail": {"rules": tax_rules.rule_id(rules), "exempt": 1}}
+    certificate = {
+        "form_year": cint(profile.get("dr0004_form_year") or 0),
+        "line2_override": cint(profile.get("dr0004_line2_override", 0))
+        and profile.get("dr0004_line2") not in (None, ""),
+        "line2": profile.get("dr0004_line2"),
+        "line3_additional": profile.get("dr0004_line3"),
+        "line3_credit": profile.get("dr0004_line3_credit"),
+        "line4_additional": profile.get("dr0004_line4"),
     }
+    return calc.colorado_withholding(
+        rules, flt(gross, 2), get_pay_periods_per_year(payroll_frequency),
+        normalized_colorado_filing_status(profile.get("filing_status") or "single"), certificate,
+        tax_context.money,
+    )
 
 
 def get_employee_doc(employee):
@@ -1432,46 +1230,35 @@ def get_existing_submitted_slip(employee, start_date, end_date):
 
 
 @contextmanager
-def custom_salary_slip_save_mode():
-    originals = {
-        "set_salary_structure_assignment": SalarySlip.set_salary_structure_assignment,
-        "calculate_net_pay": SalarySlip.calculate_net_pay,
-        "get_working_days_details": SalarySlip.get_working_days_details,
-        "compute_year_to_date": SalarySlip.compute_year_to_date,
-        "compute_month_to_date": getattr(SalarySlip, "compute_month_to_date", None),
-        "calculate_component_amounts": getattr(SalarySlip, "calculate_component_amounts", None),
-        "pull_sal_struct": getattr(SalarySlip, "pull_sal_struct", None),
-    }
+def custom_salary_slip_save_mode(slip):
+    """Keep native HRMS calculations from replacing RootedOps amounts on one slip.
 
-    def _noop(self, *args, **kwargs):
+    Only this instance is changed. Replacing the methods on the class would also
+    affect salary slips handled by concurrent requests in the same process.
+    """
+    names = (
+        "calculate_net_pay",
+        "get_working_days_details",
+        "compute_year_to_date",
+        "compute_month_to_date",
+        "calculate_component_amounts",
+        "pull_sal_struct",
+    )
+
+    def _noop(*args, **kwargs):
         return None
 
+    patched = [name for name in names if hasattr(slip, name)]
+    # Newer HRMS fills this while calculating amounts and reads it on submit.
+    if not hasattr(slip, "benefit_ledger_components"):
+        slip.benefit_ledger_components = []
     try:
-        SalarySlip.set_salary_structure_assignment = _noop
-        SalarySlip.calculate_net_pay = _noop
-        SalarySlip.get_working_days_details = _noop
-        SalarySlip.compute_year_to_date = _noop
-
-        if originals["compute_month_to_date"]:
-            SalarySlip.compute_month_to_date = _noop
-        if originals["calculate_component_amounts"]:
-            SalarySlip.calculate_component_amounts = _noop
-        if originals["pull_sal_struct"]:
-            SalarySlip.pull_sal_struct = _noop
-
+        for name in patched:
+            setattr(slip, name, _noop)
         yield
     finally:
-        SalarySlip.set_salary_structure_assignment = originals["set_salary_structure_assignment"]
-        SalarySlip.calculate_net_pay = originals["calculate_net_pay"]
-        SalarySlip.get_working_days_details = originals["get_working_days_details"]
-        SalarySlip.compute_year_to_date = originals["compute_year_to_date"]
-
-        if originals["compute_month_to_date"]:
-            SalarySlip.compute_month_to_date = originals["compute_month_to_date"]
-        if originals["calculate_component_amounts"]:
-            SalarySlip.calculate_component_amounts = originals["calculate_component_amounts"]
-        if originals["pull_sal_struct"]:
-            SalarySlip.pull_sal_struct = originals["pull_sal_struct"]
+        for name in patched:
+            slip.__dict__.pop(name, None)
 
 
 def get_company_default_letter_head(company):
@@ -1520,7 +1307,7 @@ def ensure_draft_salary_slip(employee, start_date, end_date, payroll_frequency="
     if hasattr(slip, "salary_structure_assignment"):
         slip.salary_structure_assignment = assignment.name
 
-    with custom_salary_slip_save_mode():
+    with custom_salary_slip_save_mode(slip):
         slip.insert(ignore_permissions=True)
 
     slip.reload()
@@ -1693,36 +1480,26 @@ def repair_salary_slip_totals(slip_or_name):
     deductions_sum = flt(sum(flt(row.amount) for row in slip.deductions), 2)
     net_pay = flt(earnings_sum - deductions_sum, 2)
 
-    prior_submitted = frappe.get_all(
-        "Salary Slip",
-        filters={
-            "employee": slip.employee,
-            "docstatus": 1,
-            "end_date": ["<", slip.start_date],
-        },
-        fields=["name", "gross_pay", "net_pay", "end_date"],
-    )
+    # Year-to-date values restart with each calendar year in which wages are paid.
+    payment_date = slip.get(tax_context.PAYMENT_DATE)
+    if payment_date:
+        paid_on = getdate(payment_date)
+        prior_submitted, _assumed = tax_context.slips_paid_earlier_in_year(slip.employee, paid_on, slip.name)
+    else:
+        paid_on = getdate(slip.end_date)
+        prior_submitted = tax_context.legacy_slips_before_period(
+            slip.employee, slip.start_date, slip.end_date, slip.name
+        )
 
     prior_gross_ytd = 0.0
     prior_net_ytd = 0.0
     prior_net_mtd = 0.0
 
-    current_month = getdate(slip.end_date).month
-    current_year = getdate(slip.end_date).year
-
     for row in prior_submitted:
-        if row.name == slip.name:
-            continue
-
-        row_end = getdate(row.end_date)
-        gross_val = flt(row.gross_pay, 2)
-        net_val = flt(row.net_pay, 2)
-
-        prior_gross_ytd += gross_val
-        prior_net_ytd += net_val
-
-        if row_end.year == current_year and row_end.month == current_month:
-            prior_net_mtd += net_val
+        prior_gross_ytd += flt(row.gross_pay, 2)
+        prior_net_ytd += flt(row.net_pay, 2)
+        if getdate(row.get("paid_on") or row.end_date).month == paid_on.month:
+            prior_net_mtd += flt(row.net_pay, 2)
 
     gross_year_to_date = flt(prior_gross_ytd + earnings_sum, 2)
     year_to_date = flt(prior_net_ytd + net_pay, 2)
@@ -1749,39 +1526,34 @@ def repair_salary_slip_totals(slip_or_name):
 
     frappe.db.set_value("Salary Slip", slip.name, updates, update_modified=False)
 
-    # Repair row-level YTD fields if present on Salary Detail rows.
-    running_earning_ytd = prior_gross_ytd
-    for row in slip.earnings:
-        row_updates = {}
-        running_earning_ytd = flt(running_earning_ytd + flt(row.amount), 2)
+    # Row-level year-to-date is cumulative per salary component.
+    prior_by_component = {}
+    if prior_submitted:
+        for row in frappe.get_all(
+            "Salary Detail",
+            filters={
+                "parenttype": "Salary Slip",
+                "parent": ["in", [prior.name for prior in prior_submitted]],
+            },
+            fields=["parentfield", "salary_component", "amount"],
+        ):
+            key = (row.parentfield, row.salary_component)
+            prior_by_component[key] = flt(prior_by_component.get(key, 0.0) + flt(row.amount), 2)
 
-        row_meta = frappe.get_meta(row.doctype)
-        fieldnames = {df.fieldname for df in row_meta.fields}
-
-        if "year_to_date" in fieldnames:
-            row_updates["year_to_date"] = running_earning_ytd
-        if "base_year_to_date" in fieldnames:
-            row_updates["base_year_to_date"] = running_earning_ytd
-
+    for row in list(slip.earnings) + list(slip.deductions):
+        fieldnames = {df.fieldname for df in frappe.get_meta(row.doctype).fields}
+        value = flt(
+            prior_by_component.get((row.parentfield, row.salary_component), 0.0) + flt(row.amount), 2
+        )
+        row_updates = {
+            fieldname: value
+            for fieldname in ("year_to_date", "base_year_to_date")
+            if fieldname in fieldnames
+        }
         if row_updates:
             frappe.db.set_value(row.doctype, row.name, row_updates, update_modified=False)
 
-    for row in slip.deductions:
-        row_updates = {}
-        row_meta = frappe.get_meta(row.doctype)
-        fieldnames = {df.fieldname for df in row_meta.fields}
-
-        # Usually deduction row YTD is cumulative by component amount, but if present,
-        # at least keep it internally consistent for single-slip cases.
-        if "year_to_date" in fieldnames:
-            row_updates["year_to_date"] = flt(row.amount, 2)
-        if "base_year_to_date" in fieldnames:
-            row_updates["base_year_to_date"] = flt(row.amount, 2)
-
-        if row_updates:
-            frappe.db.set_value(row.doctype, row.name, row_updates, update_modified=False)
-
-    frappe.db.commit()
+    # The caller owns the transaction.
     slip.reload()
     return slip
 
@@ -1800,104 +1572,51 @@ def finalize_custom_salary_slip(slip_or_name):
     return slip
 
 
-def submit_custom_salary_slip(slip_name):
-    slip = frappe.get_doc("Salary Slip", slip_name)
-
-    earnings_snapshot = [
-        {
-            "name": row.name,
-            "amount": flt(row.amount, 2),
-            "default_amount": flt(getattr(row, "default_amount", row.amount), 2),
-            "depends_on_payment_days": 0,
-        }
-        for row in slip.earnings
-    ]
-
-    deductions_snapshot = [
-        {
-            "name": row.name,
-            "amount": flt(row.amount, 2),
-            "default_amount": flt(getattr(row, "default_amount", row.amount), 2),
-            "depends_on_payment_days": 0,
-        }
-        for row in slip.deductions
-    ]
-
-    summary_snapshot = {
-        "payment_days": flt(getattr(slip, "payment_days", 0.0), 2),
-        "total_working_days": flt(getattr(slip, "total_working_days", 0.0), 2),
-        "absent_days": flt(getattr(slip, "absent_days", 0.0), 2),
-        "total_working_hours": flt(getattr(slip, "total_working_hours", 0.0), 2),
+def assert_salary_slip_consistent(slip):
+    """Refuse a salary slip whose stored totals disagree with its component rows."""
+    earnings = flt(sum(flt(row.amount) for row in slip.earnings), 2)
+    deductions = flt(sum(flt(row.amount) for row in slip.deductions), 2)
+    expected = {
+        "gross_pay": earnings,
+        "total_deduction": deductions,
+        "net_pay": flt(earnings - deductions, 2),
     }
+    wrong = [
+        f"{fieldname} is {flt(slip.get(fieldname), 2)}, expected {value}"
+        for fieldname, value in expected.items()
+        if abs(flt(slip.get(fieldname), 2) - value) >= 0.005
+    ]
+    if wrong:
+        frappe.throw(
+            f"Salary Slip {slip.name} has inconsistent financial values: {'; '.join(wrong)}. "
+            "It was not changed. Review it before continuing payroll."
+        )
 
-    # HRMS automatically queues the salary-slip email from SalarySlip.on_submit().
-    # RootedOps restores/finalizes the custom payroll values after submit(), so
-    # suppress that early email and send it only after the finalized slip is
-    # persisted.  Preserve the existing flag value in case this function is
-    # called from another payroll context.
+
+def submit_custom_salary_slip(slip_name):
+    """Submit and finalize one salary slip inside the caller's transaction.
+
+    Nothing is committed here: the submitted state, the final financial values
+    and the notification request become durable together or not at all.
+    """
+    slip = frappe.get_doc("Salary Slip", slip_name)
+    tax_context.require_current_calculation(slip)
+
+    # HRMS emails from SalarySlip.on_submit(), which renders the PDF inside this
+    # request. RootedOps requests the notification separately instead.
     previous_via_payroll_entry = getattr(frappe.flags, "via_payroll_entry", False)
     frappe.flags.via_payroll_entry = True
     try:
-        slip.submit()
+        with custom_salary_slip_save_mode(slip):
+            slip.submit()
     finally:
         frappe.flags.via_payroll_entry = previous_via_payroll_entry
 
-    frappe.db.commit()
+    finalize_custom_salary_slip(slip_name)
 
     slip = frappe.get_doc("Salary Slip", slip_name)
-
-    for row in earnings_snapshot:
-        frappe.db.set_value(
-            "Salary Detail",
-            row["name"],
-            {
-                "amount": row["amount"],
-                "default_amount": row["default_amount"],
-                "depends_on_payment_days": row["depends_on_payment_days"],
-            },
-            update_modified=False,
-        )
-
-    for row in deductions_snapshot:
-        frappe.db.set_value(
-            "Salary Detail",
-            row["name"],
-            {
-                "amount": row["amount"],
-                "default_amount": row["default_amount"],
-                "depends_on_payment_days": row["depends_on_payment_days"],
-            },
-            update_modified=False,
-        )
-
-    frappe.db.set_value(
-        "Salary Slip",
-        slip_name,
-        {
-            "payment_days": summary_snapshot["payment_days"],
-            "total_working_days": summary_snapshot["total_working_days"],
-            "absent_days": summary_snapshot["absent_days"],
-            "total_working_hours": summary_snapshot["total_working_hours"],
-        },
-        update_modified=False,
-    )
-    frappe.db.commit()
-
-    slip = frappe.get_doc("Salary Slip", slip_name)
-    finalize_custom_salary_slip(slip.name)
-    repair_salary_slip_totals(slip.name)
-
-    frappe.db.commit()
-
-    # Generate the PDF and enqueue the email only after all RootedOps
-    # salary-slip values have been restored and finalized.
-    slip = frappe.get_doc("Salary Slip", slip.name)
-    email_salary_slip = cint(
-        frappe.db.get_single_value("Payroll Settings", "email_salary_slip_to_employee")
-    )
-    if email_salary_slip:
-        slip.email_salary_slip()
-
+    assert_salary_slip_consistent(slip)
+    request_salary_slip_notification(slip)
     return slip
 
 
@@ -1926,14 +1645,14 @@ def normalize_saved_child_rows(slip):
 def save_custom_salary_slip(slip, employee, start_date):
     set_assignment_fields(slip, employee, start_date)
 
-    with custom_salary_slip_save_mode():
+    with custom_salary_slip_save_mode(slip):
         slip.save(ignore_permissions=True)
 
     slip.reload()
     normalize_saved_child_rows(slip)
 
     set_manual_totals(slip)
-    with custom_salary_slip_save_mode():
+    with custom_salary_slip_save_mode(slip):
         slip.save(ignore_permissions=True)
 
     slip.reload()
@@ -3039,7 +2758,6 @@ def create_journal_entry_draft_from_preview(preview, label="Journal Entry"):
         }
     )
     je.insert(ignore_permissions=True)
-    frappe.db.commit()
 
     return {
         "journal_entry_name": je.name,
@@ -3133,6 +2851,7 @@ def run_batched_hourly_payroll(
     consolidated_posting_date=None,
     consolidated_user_remark=None,
     process_auto_attendance_first=True,
+    payment_date=None,
 ):
     if not employees:
         frappe.throw("Provide at least one employee for batched payroll.")
@@ -3166,6 +2885,7 @@ def run_batched_hourly_payroll(
             account_overrides=employee_config.get("account_overrides") or account_overrides,
             pay_model=employee_config.get("pay_model"),
             overnight_flat_amount=employee_config.get("overnight_flat_amount"),
+            payment_date=payment_date,
         )
         payroll_results.append(result)
         employees_processed.append(employee)
@@ -3404,6 +3124,25 @@ def payroll_register_row(payroll_result):
     }
 
 
+def overtime_warnings(employee, start_date, end_date):
+    """Flag hours that may require an overtime premium, which this payroll does not calculate."""
+    issues = []
+    sessions = standard_hourly_checkin_summary(employee, start_date, end_date)["rows"]
+    weeks, days = {}, {}
+    for session in sessions:
+        day = getdate(session["start"])
+        week = frappe.utils.add_days(day, -day.weekday())
+        weeks[week] = weeks.get(week, 0.0) + session["hours"]
+        days[day] = days.get(day, 0.0) + session["hours"]
+    for week, hours in sorted(weeks.items()):
+        if hours > 40:
+            issues.append(f"Employee {employee} worked {flt(hours, 2)} hours in the week of {week}; no overtime premium is calculated.")
+    for day, hours in sorted(days.items()):
+        if hours > 12:
+            issues.append(f"Employee {employee} worked {flt(hours, 2)} hours starting {day}; no daily overtime premium is calculated.")
+    return issues
+
+
 def payroll_prerequisite_issues(
     employee,
     start_date,
@@ -3414,6 +3153,7 @@ def payroll_prerequisite_issues(
     colorado_profile=None,
     pay_model=PAY_MODEL_STANDARD_HOURLY,
     overnight_flat_amount=None,
+    rules=None,
 ):
     summary = attendance_summary(employee, start_date, end_date)
     checkins = checkin_diagnostics(employee, start_date, end_date)
@@ -3460,15 +3200,22 @@ def payroll_prerequisite_issues(
             taxable_base = summary["hours"] * flt(hourly_rate or 0.0)
         hybrid = None
 
+    default = (
+        "it is treated as Single"
+        if rules and rules["missing_certificate"] == "single"
+        else "withholding will default to 0.0"
+    )
     if taxable_base > 0 and not effective_federal.get("filing_status"):
         issues.append(
-            f"Employee {employee} is missing a stored or explicit federal filing status; federal withholding will default to 0.0."
+            f"Employee {employee} is missing a stored or explicit federal filing status; {default}."
         )
 
-    if taxable_base > 0 and not effective_colorado.get("filing_status"):
+    if taxable_base > 0 and not (effective_colorado.get("filing_status") or effective_federal.get("filing_status")):
         issues.append(
-            f"Employee {employee} is missing a stored or explicit Colorado filing status; Colorado withholding will default to 0.0."
+            f"Employee {employee} is missing a stored or explicit Colorado filing status; {default}."
         )
+
+    issues.extend(overtime_warnings(employee, start_date, end_date))
 
     return {
         "attendance_summary": summary,
@@ -3493,7 +3240,22 @@ def rebuild_hourly_salary_slip(
     account_overrides=None,
     pay_model=None,
     overnight_flat_amount=None,
+    payment_date=None,
 ):
+    if not payment_date:
+        draft = get_existing_draft_slip(employee, start_date, end_date)
+        payment_date = draft and frappe.db.get_value("Salary Slip", draft, tax_context.PAYMENT_DATE)
+    if not payment_date:
+        frappe.throw(
+            "Set the Payment Date, the date these wages are paid. It selects the tax year and rules."
+        )
+    payment_date = getdate(payment_date)
+    if payment_date < getdate(start_date):
+        frappe.throw("The Payment Date cannot be before the pay period starts.")
+    rules = tax_context.rules_for(payment_date)
+    # Refuse before anything is created if this employer has no settings for the date.
+    tax_context.employer_settings(company or frappe.db.get_value("Employee", employee, "company"), payment_date)
+
     stored_profile = get_employee_tax_profile(employee) if use_employee_tax_profile else None
 
     if pay_model is None:
@@ -3519,6 +3281,8 @@ def rebuild_hourly_salary_slip(
             f"Employee {employee} has an hourly rate of {flt(hourly_rate, 2)}. Store a positive RootedOps Hourly Rate or pass hourly_rate explicitly."
         )
 
+    certificate_default = rules["missing_certificate"] == "single"
+
     if federal_withholding is None and not federal_profile and stored_profile:
         candidate = stored_profile.get("federal_profile") or {}
         if candidate.get("filing_status"):
@@ -3539,6 +3303,7 @@ def rebuild_hourly_salary_slip(
         colorado_profile=colorado_profile,
         pay_model=pay_model,
         overnight_flat_amount=overnight_flat_amount,
+        rules=rules,
     )
 
     stored_profile = get_employee_tax_profile(employee) if use_employee_tax_profile else {}
@@ -3598,37 +3363,29 @@ def rebuild_hourly_salary_slip(
         overnight_flat_pay = 0.0
         gross = hourly_gross
 
-    ytd_before = ytd_gross_before_period(employee, start_date, exclude_slip_name=slip.name)
+    ytd_rows, ytd_assumed = tax_context.slips_paid_earlier_in_year(employee, payment_date, slip.name)
+    ytd_before = flt(sum(flt(row.gross_pay) for row in ytd_rows), 2)
 
-    ss_employee = ss_employee_amount(gross, ytd_before)
-    medicare_employee = medicare_employee_amount(gross)
-    ss_employer = ss_employer_amount(gross, ytd_before)
-    medicare_employer = medicare_employer_amount(gross)
-    colorado_ui_profile = colorado_ui_company_profile(slip.company, end_date)
-    colorado_ui_ytd_before = ytd_ui_gross_before_period(
-        employee, start_date, exclude_slip_name=slip.name
-    )
-    colorado_ui_detail = colorado_ui_amount(
-        gross,
-        colorado_ui_ytd_before,
-        colorado_ui_profile["rate_percent"] if colorado_ui_profile["enabled"] else 0.0,
-        colorado_ui_profile["wage_base"],
-    )
+    employer = tax_context.employer_amounts(slip.company, gross, ytd_before, payment_date)
+    ss_employee = calc.social_security(rules, gross, ytd_before, tax_context.money)
+    medicare_employee = calc.medicare_employee(rules, gross, ytd_before, tax_context.money)
+    ss_employer = employer["social_security"]
+    medicare_employer = employer["medicare"]
+    colorado_ui_profile = employer["ui_profile"]
+    colorado_ui_detail = employer["colorado_ui"]
     colorado_ui_employer = colorado_ui_detail["amount"]
-    colorado_famli = calculate_colorado_famli_premium(
-        slip.company, gross, ytd_before, end_date
-    )
+    colorado_famli = employer["colorado_famli"]
 
     federal_detail = None
     colorado_detail = None
+    federal_status = (federal_profile or {}).get("filing_status")
 
     if federal_withholding is None:
-        if federal_profile:
-            if payroll_frequency != "Weekly":
-                frappe.throw(
-                    "Federal withholding automation in this script is currently implemented for weekly payroll only."
-                )
-            fed = calculate_federal_withholding_2026_weekly(gross, federal_profile=federal_profile)
+        if federal_profile or certificate_default:
+            stored_federal = (stored_profile or {}).get("federal_profile") or {}
+            fed = calculate_federal_withholding(
+                gross, payroll_frequency, federal_profile or stored_federal, payment_date
+            )
             federal_withholding = fed["withholding"]
             federal_detail = fed["detail"]
         else:
@@ -3637,18 +3394,31 @@ def rebuild_hourly_salary_slip(
         federal_withholding = flt(federal_withholding, 2)
 
     if colorado_withholding is None:
-        if colorado_profile:
-            co = calculate_colorado_withholding_2026(
-                gross,
-                payroll_frequency=payroll_frequency,
-                colorado_profile=colorado_profile,
-            )
+        if colorado_profile or certificate_default:
+            # DR 1098: without a DR 0004 filing status, use the one expected from the W-4.
+            state_profile = dict(colorado_profile or (stored_profile or {}).get("colorado_profile") or {})
+            state_profile["filing_status"] = state_profile.get("filing_status") or federal_status
+            co = calculate_colorado_withholding(gross, payroll_frequency, state_profile, payment_date)
             colorado_withholding = co["withholding"]
             colorado_detail = co["detail"]
         else:
             colorado_withholding = 0.0
     else:
         colorado_withholding = flt(colorado_withholding, 2)
+
+    slip.set(tax_context.PAYMENT_DATE, payment_date)
+    slip.set(tax_context.PROVENANCE, frappe.as_json({
+        "rules": tax_rules.rule_id(rules),
+        "rules_sha256": rules["sha256"],
+        "payment_date": str(payment_date),
+        "settings_source": employer["settings_source"],
+        "ytd_gross_before": ytd_before,
+        "ytd_payment_date_assumed_from_period": ytd_assumed,
+        "gross": gross,
+        "federal": federal_detail,
+        "colorado": colorado_detail,
+        "employer": employer,
+    }))
 
     earnings_rows = build_earnings_rows(hourly_gross, overnight_flat_pay)
     deduction_rows = build_deduction_rows(
@@ -3666,7 +3436,7 @@ def rebuild_hourly_salary_slip(
     manual_totals = set_manual_totals(slip)
     slip = save_custom_salary_slip(slip, employee, start_date)
     apply_summary_fields_to_slip(slip, summary)
-    with custom_salary_slip_save_mode():
+    with custom_salary_slip_save_mode(slip):
         slip.save(ignore_permissions=True)
     slip.reload()
 
@@ -3700,7 +3470,7 @@ def rebuild_hourly_salary_slip(
         "colorado_ui_employer": colorado_ui_employer,
         "colorado_ui_taxable_wages": colorado_ui_detail["taxable_wages"],
         "colorado_ui_excess_wages": colorado_ui_detail["excess_wages"],
-        "colorado_ui_ytd_before_period": colorado_ui_ytd_before,
+        "colorado_ui_ytd_before_period": ytd_before,
         "colorado_ui_profile": colorado_ui_profile,
         "colorado_famli_employer": colorado_famli["employer_expense"],
         "colorado_famli_statutory_employer": colorado_famli["statutory_employer_premium"],

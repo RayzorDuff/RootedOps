@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish reviewed MushroomProcess stock to WooCommerce every minute
+ConditionPathExists=/run/rootedops/commerce-stock-authorized
+
+[Timer]
+OnActiveSec=15s
+# Measured from the previous completion, so publications never overlap.
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=rootedops-stock-publisher.service

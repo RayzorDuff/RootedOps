@@ -1,0 +1,14 @@
+[Unit]
+Description=RootedOps Colorado tax administration metadata endpoint for n8n (private port 8106)
+Documentation=file:/home/dankmushrooms/RootedOps/docs/operations/commerce.md
+
+[Socket]
+# The installer adds a drop-in that binds the reviewed private bridge address
+# (deploy_commerce_release_b.py install --components tax-metadata --catalog-bind ...).
+# Loopback by default.
+ListenStream=127.0.0.1:8106
+FreeBind=yes
+Accept=yes
+MaxConnections=4
+MaxConnectionsPerSource=2
+NoDelay=yes

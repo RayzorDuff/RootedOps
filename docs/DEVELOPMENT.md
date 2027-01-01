@@ -22,6 +22,14 @@ History-preservation checks require the recorded commits/tags to be fetched; CI 
 
 Review documentation examples against CLI parsers, Compose definitions and installed-version behavior. The supplemental `integrations/commerce/validation/` harness uses an isolated pinned PGlite database; it is not a replacement for native database acceptance. Historical detailed setup/API recipes remain accessible through the engineering index, with their original source identity.
 
+## CI suite selection
+
+On a pull request, `scripts/ci_change_impact.py` decides which of the payroll, commerce integration, commerce foundation, ERPNext image, AgentWorks and host recovery suites run. The cheap AgentWorks unit job is selected separately, because it also runs commerce recovery and deployment tests. A path is narrowed only when a rule says one component owns it; shared infrastructure and anything no rule knows runs every suite. Pushes to `main` and `release/**`, weekly schedules, manual runs, `release/*` branches and release version changes always run everything. Start a manual full run from the workflow's **Run workflow** button.
+
+Each of these workflows starts on every pull request and ends in one gate job: `ERPNext Payroll Lifecycle Acceptance`, `AgentWorks Acceptance`, `Commerce Integration Acceptance`, `Commerce Foundation Acceptance`, `ERPNext Image Acceptance` and `Fresh Host Recovery Acceptance`. A gate passes only if the selection succeeded and each job succeeded when selected, or was skipped when not. Require the gate, never an individual job, and do not add a path filter to these workflows: a filtered workflow reports nothing and a required check would wait for ever.
+
+To give a component its own paths, add a rule to the script and a case to `tests/test_ci_change_impact.py`. Those tests also fail when a suite reads a file whose change would not select it.
+
 ## Documentation maintenance
 
 Update an existing authoritative guide rather than creating a new issue/date-named instruction file by default. Human-facing pages must work without prior conversations. Keep task procedures, configuration reference, specifications, decisions and acceptance distinct. Use descriptive topic names and link to deeper context only where useful.
@@ -46,6 +54,8 @@ VERSION identifies a prepared/accepted milestone. Routine commits and CI use Git
 | Accepted correction | Patch version |
 | Incompatible public contract | Major version when warranted |
 
+[AgentWorks releases](engineering/specifications/agentworks.md#release-identity) are identified by name and commit, separately from upstream Omnigent and harness versions.
+
 Prepare from a clean reviewed branch with `make prepare-release VERSION=x.y.z RELEASE_DATE=YYYY-MM-DD`. Complete the dated changelog entry and `releases/vX.Y.Z/RELEASE_NOTES.md`, run `make release-check` and applicable focused checks, then open a PR for owner review. These commands do not deploy or publish.
 
 Release notes are the human-readable GitHub Release body: overview, meaningful highlights, upgrade/compatibility guidance and material limitations. Put detailed engineering closeout/evidence elsewhere. Never publish placeholder notes, preparation-stage narration or commit-by-commit history as the user announcement.
@@ -60,4 +70,4 @@ For publication, confirm each PR is merged and its final CI passed; resolve the 
 
 Once all reviewed tags are fetched, `scripts/write_coordinated_release_receipt.py --workspace .. --manifest <committed-packet>/manifest.json --output <new-file>` verifies annotated tags, source ancestry, versions and exact manifest bytes at the RootedOps tag. It records final commits and the manifest SHA256 without a circular self-SHA. It requires an unused output filename. Review before attaching a new asset without replacement. The writer refuses archived packets; never regenerate a published receipt.
 
-The default `python3 scripts/validate_coordinated_release.py` validates the immutable [2026.12 archive](../releases/archive/coordinated/README.md), including its original manifest hash and 44 development release archives. Add `--workspace ..` to verify component artifacts and provenance at the recorded published commits. Current application versions/files need not match this historical baseline. These commands do not create tags, deploy, reactivate migrations or reopen completed acceptance gates.
+The default `python3 scripts/validate_coordinated_release.py` validates the immutable [2026.12 archive](../releases/archive/coordinated/README.md), including its original manifest hash and 44 development release archives. Add `--workspace ..` to verify component artifacts and provenance at the recorded published commits. Current application versions/files need not match this historical baseline. CI also runs `python3 scripts/validate_coordinated_release.py --current`: for an already tagged VERSION it verifies that the published manifest remains byte-identical to the tagged record and that the tag is an ancestor of the candidate, without comparing development runtime files to that release. For an unpublished VERSION with a coordination manifest it runs strict candidate validation. Explicit `--manifest` always validates current candidate bytes. A normal feature PR must not bump VERSION merely to pass CI. These commands do not create tags, deploy, reactivate migrations or reopen completed acceptance gates.

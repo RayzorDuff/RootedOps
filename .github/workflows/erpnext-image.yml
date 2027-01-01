@@ -1,0 +1,53 @@
+name: ERPNext persistent image parity
+on:
+  pull_request:
+  push:
+    branches: [main, 'release/**']
+  schedule:
+    - cron: '27 8 * * 1'  # weekly full run
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  impact:
+    uses: ./.github/workflows/change-impact.yml
+  parity:
+    needs: impact
+    if: needs.impact.outputs.erpnext_image == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: python3 -m unittest discover -s tests -p 'test_erpnext_*.py' -v
+      - name: Reproduce the drift, promote, recreate, repeat, restore and roll back
+        env:
+          ERPNEXT_PARITY_ACCEPTANCE: '1'
+          EVIDENCE_DIR: ${{ runner.temp }}/erpnext-evidence
+        run: bash scripts/erpnext_parity_acceptance.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: erpnext-parity-evidence
+          path: ${{ runner.temp }}/erpnext-evidence
+          if-no-files-found: warn
+  result:
+    # One stable name. It passes only when the selection succeeded and every job did what the selection asked:
+    # succeeded when the suite is affected, was skipped when it is not.
+    name: ERPNext Image Acceptance
+    needs: [impact, parity]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          test '${{ needs.impact.result }}' = success
+          case '${{ needs.impact.outputs.erpnext_image }}' in
+            true) want=success ;;
+            false) want=skipped ;;
+            *) echo '::error::no selection'; exit 1 ;;
+          esac
+          for result in '${{ needs.parity.result }}'; do
+            test "$result" = "$want" || { echo "::error::a job ended $result, expected $want"; exit 1; }
+          done

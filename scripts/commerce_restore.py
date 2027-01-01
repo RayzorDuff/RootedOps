@@ -13,6 +13,8 @@ import shlex
 import subprocess
 import time
 
+from commerce_link_origins import LINK_ORIGIN_FENCE
+
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = {'mushroomprocess', 'n8n', 'appsmith', 'erpnext'}
 
@@ -54,9 +56,28 @@ def copy_counts(path):
     return counts
 
 
+
+CARRIER_RESTORE_FENCE = """DO $$
+BEGIN
+  IF to_regclass('public.mp_shipping_carrier_config') IS NOT NULL THEN
+    UPDATE public.mp_shipping_carrier_config SET enabled=false WHERE enabled;
+    IF EXISTS (SELECT FROM pg_catalog.pg_attribute
+               WHERE attrelid='public.mp_shipping_carrier_config'::regclass AND attname='paused' AND NOT attisdropped) THEN
+      UPDATE public.mp_shipping_carrier_config SET paused=true, pause_reason='Restored environment fenced';
+    END IF;
+  END IF;
+END $$;"""
+
 def copy_count_query(table):
     identifier = table.replace('"', '""')
     return f'SELECT count(*) FROM public."{identifier}"'
+
+
+def fence_commerce_workers(backup):
+    """Restored data never meets commerce workers that this host was authorized to run, now or after a reboot."""
+    if Path('/var/lib/rootedops-commerce').exists():
+        subprocess.run(['sudo', 'python3', '-B', str(ROOT/'scripts/deploy_commerce_release_b.py'), 'fence',
+                        '--reason', 'restore of '+Path(backup).name], check=True)
 
 
 def preflight(environment, backup, components, source_site):
@@ -168,6 +189,7 @@ class Restore:
                                  capture_output=True, text=True, check=True).stdout.strip()
         if existing or volumes:
             raise ValueError('Restore requires a fresh project with no existing containers or volumes')
+        fence_commerce_workers(self.backup)
         marker = self.environment/'RESTORE_STARTED'
         with marker.open('x') as stream:
             stream.write('Do not retry automatically; inspect partial restore on failure.\n')
@@ -185,6 +207,13 @@ class Restore:
             self.sql('mushroomprocess-bridge-postgres.sql.gz', 'exec', '-T',
                      'mushroomprocess-bridge-postgres', 'psql', '-v', 'ON_ERROR_STOP=1',
                      '-U', self.env['MP_BRIDGE_DB_USER'], '-d', self.env['MP_BRIDGE_DB_NAME'])
+            self.dc('exec', '-T', 'mushroomprocess-bridge-postgres', 'psql', '-v',
+                    'ON_ERROR_STOP=1', '-U', self.env['MP_BRIDGE_DB_USER'], '-d',
+                    self.env['MP_BRIDGE_DB_NAME'], '-c', CARRIER_RESTORE_FENCE)
+            # Restored production link origins would send operators to production.
+            self.dc('exec', '-T', 'mushroomprocess-bridge-postgres', 'psql', '-v',
+                    'ON_ERROR_STOP=1', '-U', self.env['MP_BRIDGE_DB_USER'], '-d',
+                    self.env['MP_BRIDGE_DB_NAME'], '-c', LINK_ORIGIN_FENCE)
             for table, count in expected.items():
                 actual = self.dc('exec', '-T', 'mushroomprocess-bridge-postgres', 'psql', '-v',
                                  'ON_ERROR_STOP=1', '-U', self.env['MP_BRIDGE_DB_USER'], '-d',
@@ -224,6 +253,13 @@ c=json.loads(p.read_text());print(c['db_name'])
 sites=pathlib.Path('sites');old=sites/sys.argv[1];new=sites/'erp-test.danks.store'
 if old!=new: old.rename(new)
 p=new/'site_config.json';c=json.loads(p.read_text());c.update(db_host='erpnext-db',db_user=c['db_name'],db_password=sys.argv[2],host_name='https://erp-test.danks.store',maintenance_mode=1,pause_scheduler=1)
+c.pop('commerce_routine_order',None)
+c.pop('commerce_mp_postage',None)
+c.pop('commerce_notifications',None)
+c.pop('commerce_clover_capture_pilot',None)
+h=c.get('commerce_routine_order_history')
+if isinstance(h,dict):
+    c['commerce_routine_order_history']={k:(dict(v,enabled=False,restored_fenced=True) if isinstance(v,dict) else v) for k,v in h.items()}
 p.write_text(json.dumps(c));p.chmod(0o600)
 # Production default-site routing must not survive restore.
 (sites/'currentsite.txt').write_text('erp-test.danks.store\\n')

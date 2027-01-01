@@ -157,7 +157,8 @@ def stock(host, source, authorization, fetch=api):
         root = f'https://{host}/wp-json/wc/v3/products/'
         product = fetch(root + (parent + '/variations/' if parent else '') + woo_id, authorization)
         owner = fetch(root + parent, authorization) if parent else product
-        meta = [m['value'] for m in owner.get('meta_data', []) if m['key'] == '_rootedops_source_key']
+        meta = ([m['value'] for m in product.get('meta_data', []) if m['key'] == '_rootedops_source_key' and m['value']]
+                or [m['value'] for m in owner.get('meta_data', []) if m['key'] == '_rootedops_source_key'])
         qty = int(row['mp_available'])
         pool_key = row['pool_key']
         if qty > 0 and pool_key in active_pools:
