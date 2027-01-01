@@ -1,6 +1,6 @@
 # AgentWorks 0.2.0 roadmap
 
-Order of the remaining work for [#368](https://github.com/RayzorDuff/RootedOps/issues/368), as of 2027-01-01 at `29ed7317`. The issues hold the requirements and stay authoritative; the [specification](../specifications/agentworks.md) defines the subsystem.
+Order of the remaining work for [#368](https://github.com/RayzorDuff/RootedOps/issues/368), as of 2027-01-01 at `e77dbc3c`. The issues hold the requirements and stay authoritative; the [specification](../specifications/agentworks.md) defines the subsystem.
 
 "Built" means merged with synthetic tests. It does not mean deployed or accepted.
 
@@ -10,7 +10,10 @@ Order of the remaining work for [#368](https://github.com/RayzorDuff/RootedOps/i
 | --- | --- |
 | 0.1.3 | Deployed, according to [#400](https://github.com/RayzorDuff/RootedOps/pull/400), which ran supervised launches on it. Not tagged; its changelog entry still says it is not released |
 | 0.1.4 | Merged ([#430](https://github.com/RayzorDuff/RootedOps/pull/430)). No deployment recorded |
-| 0.1.5 | Draft [#444](https://github.com/RayzorDuff/RootedOps/pull/444): opt-in host admission, deferred jobs in supervised waves, reconciliation, Dell readiness states, hold and drain corrections. Its limits are unmeasured and it has not run on a live broker |
+| 0.1.5 | Merged ([#444](https://github.com/RayzorDuff/RootedOps/pull/444)); deployed, as reported by the operator. Enabling admission and measuring its limits is not recorded as accepted |
+| 0.1.6 | Draft [#445](https://github.com/RayzorDuff/RootedOps/pull/445), owned by a separate worker: admission activation, opt-in Archive revocation, reclamation and a queue that outlives one wave. Not merged or deployed; it needs a refresh against `main` |
+
+Wave report export ([#446](https://github.com/RayzorDuff/RootedOps/pull/446)) is merged; a native action is tracked in [#447](https://github.com/RayzorDuff/RootedOps/issues/447). The 0.1.5 entries under "Still open" below now mean live acceptance.
 
 | Issue | Built | Still open |
 | --- | --- | --- |
@@ -33,13 +36,15 @@ Each stage is its own reviewed increment. A later stage may be developed early, 
 | Stage | Work | Gate to pass |
 | --- | --- | --- |
 | 1. Accept what exists | Deploy 0.1.4; correct the released state of 0.1.3; live checks for #317, #379 and #380 | Operator: scoped write, denial, revocation after Delete, and expiry seen on each account |
-| 2. Safe admission (0.1.5) | Host admission, hold and drain | CI passes; the operator turns admission on separately, runs its supervised acceptance and replaces the unmeasured limits with measured ones |
-| 3. Supervised queue | A durable, finite, approved list of jobs, across waves and manual starts, runs as capacity frees | Operator-approved synthetic jobs on isolated capacity, then real ones with a person present |
+| 2. Safe admission (0.1.5, then 0.1.6) | Host admission, hold and drain | CI passes; the operator turns admission on separately, runs its supervised acceptance and replaces the unmeasured limits with measured ones |
+| 3. Supervised queue | Built in draft 0.1.6 (#445), operator-run. A durable, finite, approved list of jobs, across waves and manual starts, runs as capacity frees | Operator-approved synthetic jobs on isolated capacity, then real ones with a person present |
 | 4. Recovery and isolation | #210 capture and restore, #335 items 1 to 3, #331 full window | Restore on a test host with no production runner, schedule or token becoming active |
 | 5. Browser and mobility | #362 real browser run; move work between accounts and harnesses | Unpublished work survives every move; old access ends first |
 | 6. Release | #370 required checks, #332 retirement, sponsorship policy, notes | Operator accepts and tags 0.2.0 |
 
-Unattended starts are not in 0.2.0 unless the operator adds them. They would need stages 3 and 4 and, for confidential work, a separate machine. Omnigent 0.24.0 also has no hook before a session starts. Its documentation describes polled GitHub issue triggers from 0.22.0, which contradicts the 0.1.4 notes: inspect the deployed version before building any intake. [#444](https://github.com/RayzorDuff/RootedOps/pull/444) records this and the notes on upgrading to 0.27.0.
+Unattended starts are not in 0.2.0 unless the operator adds them. They would need stages 3 and 4 and, for confidential work, a separate machine. Omnigent 0.24.0 has no hook before a session starts. It does have an agent-run, polled GitHub trigger, which [#445](https://github.com/RayzorDuff/RootedOps/pull/445) assessed: it cannot yet drive a managed worker, and needs one server-side action per match that records an approval-gated request. [#444](https://github.com/RayzorDuff/RootedOps/pull/444) holds the notes on upgrading to 0.27.0.
+
+Integration order: #445 first, after its owner refreshes it; then #436, #440 and #441, keeping every changelog and index entry.
 
 ## What the queue must never do
 
