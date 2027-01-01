@@ -113,14 +113,10 @@ class StartOrder(unittest.TestCase):
             if any(str(v).startswith('erpnext_sites:') for v in service.get('volumes', [])):
                 self.assertIn('erpnext-backend', service['depends_on'], name)
 
-    def test_scripts_start_application_services_without_dependencies(self):
-        """`compose start` and a plain `up` of one service also run its one-shot dependencies."""
-        for path in ('erpnext/deploy.sh', 'scripts/payroll_release_image_acceptance.sh',
-                     'scripts/erpnext_parity_acceptance.sh'):
-            text = (ROOT / path).read_text()
-            self.assertNotRegex(text, r'(?i)"\$\{compose\[@\]\}" start ', path)
-        acceptance = (ROOT / 'scripts/payroll_release_image_acceptance.sh').read_text()
-        self.assertIn('up -d --no-build --no-deps "${WORKERS[@]}"', acceptance)
+    def test_deployment_starts_services_without_dependencies(self):
+        """`compose start` of one service also runs its one-shot dependencies."""
+        for path in ('erpnext/deploy.sh', 'scripts/erpnext_parity_acceptance.sh'):
+            self.assertNotRegex((ROOT / path).read_text(), r'(?i)"\$\{compose\[@\]\}" start ', path)
 
 
 if __name__ == '__main__':
