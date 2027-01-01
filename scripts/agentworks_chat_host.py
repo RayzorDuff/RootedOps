@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zoneinfo
 from pathlib import Path
 
 GATES = "usr/local/lib/rootedops/chat-enforcement"
@@ -40,8 +41,10 @@ class ActivationError(Exception):
 def load_config(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     wanted = {"account", "server", "workspace", "scope", "projects", "disclose_private_history", "checkout"}
-    if set(data) != wanted:
-        raise ActivationError(f"{path} must have exactly {', '.join(sorted(wanted))}")
+    if set(data) - {"timezone"} != wanted:
+        raise ActivationError(f"{path} must have {', '.join(sorted(wanted))}, and may have timezone")
+    if "timezone" in data and data["timezone"] not in zoneinfo.available_timezones():
+        raise ActivationError("timezone must be an IANA name such as America/Denver")
     if not re.fullmatch(r"[a-z_][a-z0-9_-]*", data["account"]) or not re.fullmatch(r"[a-z][a-z0-9-]*", data["scope"]):
         raise ActivationError("account and scope must be plain lower-case names")
     if not isinstance(data["projects"], list) or not data["projects"] \
@@ -118,7 +121,8 @@ def account_files(config, home, gates):
         home / ".config/agentworks/memory.json": json.dumps(
             {"server": config["server"], "native_stores": [], "scopes": {config["scope"]: scope}}, indent=2) + "\n",
         home / ".omnigent/config.yaml": with_provider(read(home / ".omnigent/config.yaml")),
-        home / DROPIN: f"[Service]\nEnvironment=PYTHONPATH={gates}\n",
+        home / DROPIN: f"[Service]\nEnvironment=PYTHONPATH={gates}\n"
+                       + (f"Environment=TZ={config['timezone']}\n" if config.get("timezone") else ""),
     }
 
 
