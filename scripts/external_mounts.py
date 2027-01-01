@@ -310,12 +310,22 @@ def check_other(source, protected, entries):
     return entry
 
 
+def unit_invocation(unit):
+    """systemd's id for this start of the mount unit; empty without a unit."""
+    code, out, _ = bounded(['systemctl', 'show', unit, '--property=InvocationID', '--value'])
+    return out.strip() if code == 0 else ''
+
+
 def check_binds(binds, remote=False):
-    """Validate every external source. Returns {path: mount id} to detect a later remount."""
+    """Validate every external source. Returns an identity per path to detect a later remount.
+
+    Linux reuses a freed mount id at once, so a declared mount also carries its unit's invocation.
+    """
     declared, other = plan(binds)
     identity = {}
     for spec in declared:
-        identity[spec['mountpoint']] = retried(lambda: validate(spec, remote))['id']
+        entry = retried(lambda: validate(spec, remote))
+        identity[spec['mountpoint']] = entry['id'] + ':' + unit_invocation(spec['unit'])
     for source, protected in other:
         identity[source] = retried(lambda: check_other(source, protected, mount_table()))['id']
     return identity

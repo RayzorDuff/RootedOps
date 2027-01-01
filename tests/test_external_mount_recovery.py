@@ -81,6 +81,18 @@ class IdentityTests(unittest.TestCase):
         self.assertLess(time.time() - started, 10)
 
 
+class RemountTests(unittest.TestCase):
+    def test_restart_that_reuses_the_mount_id_is_still_detected(self):
+        binds = [{'source': POINT, 'destination': '/srv/rootedpsyche-board-supplements'}]
+        with mock.patch.object(mounts, 'validate', return_value={'id': '40'}), \
+                mock.patch.object(mounts, 'unit_invocation', side_effect=['first', 'first', 'second']):
+            identity = mounts.check_binds(binds)
+            mounts.confirm_binds(binds, identity)
+            with self.assertRaises(mounts.MountError) as caught:
+                mounts.confirm_binds(binds, identity)
+        self.assertEqual(caught.exception.code, 'remounted')
+
+
 class ReconcileTests(unittest.TestCase):
     def run_reconcile(self, state, policy='unless-stopped', access=None):
         record = {'State': state, 'HostConfig': {'RestartPolicy': {'Name': policy}}}
