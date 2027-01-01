@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from deployment_component import (  # noqa: E402
+    CoreComposeComponent,
     COMPONENT_INTERFACE_VERSION,
     CliComponentAdapter,
     ComponentContractError,
@@ -1277,6 +1278,55 @@ class DeploymentOrchestratorTests(unittest.TestCase):
                 self.assertTrue(ver["ok"])
                 self.assertEqual(ver["stages"][0]["evidence"]["stored_inner_plan_sha256"], initial_inner_sha)
                 self.assertEqual(ver["stages"][0]["evidence"]["pre_migration_dump_sha256"], orig_dump_sha)
+
+
+class ExistingInstallation(unittest.TestCase):
+    """An installation that host_recovery.py did not prepare has no receipt.json."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.containers = {"db": {"Id": "a", "Image": "sha256:1", "State": {"Running": True},
+                                  "Mounts": [{"Name": "data"}], "Config": {"Env": ["SECRET=x"]}}}
+        self.calls = []
+
+        def runner(command, **_):
+            self.calls.append(command)
+            info = self.containers.get(command[-1])
+            return subprocess.CompletedProcess(command, 0 if info else 1, json.dumps([info]), "")
+
+        self.component = CoreComposeComponent(docker_cmd=["docker"], runner=runner)
+
+    def context(self, **options):
+        path = Path(self.directory.name)
+        return ExecutionContext(
+            mode="in-place-upgrade", plan_sha256="0" * 64, target={}, revisions={},
+            deployment_dir=path, state_dir=path, options=options)
+
+    def test_refused_without_the_explicit_option(self):
+        self.assertEqual(self.component.preflight(self.context()).status, "missing_receipt")
+        self.assertEqual(self.calls, [])
+
+    def test_identifies_containers_read_only_and_keeps_no_secrets(self):
+        result = self.component.preflight(self.context(existing_installation=True, sg_container="db"))
+        self.assertTrue(result.ok)
+        self.assertNotIn("SECRET", json.dumps(result.to_dict()))
+        self.assertEqual({c[1] for c in self.calls}, {"inspect"})
+        self.assertEqual(list(Path(self.directory.name).iterdir()), [])
+
+    def test_a_recreated_or_stopped_container_is_refused(self):
+        options = {"existing_installation": True, "sg_container": "db"}
+        reviewed = self.component.preflight(self.context(**options)).evidence
+        self.assertTrue(self.component.verify(self.context(reviewed_preflight=reviewed, **options)).ok)
+        self.containers["db"]["Id"] = "b"
+        self.assertEqual(self.component.verify(self.context(reviewed_preflight=reviewed, **options)).status,
+                         "installation_changed")
+        self.containers["db"]["State"]["Running"] = False
+        self.assertEqual(self.component.preflight(self.context(**options)).status, "container_not_running")
+
+    def test_needs_the_database_container_named(self):
+        self.assertEqual(self.component.preflight(self.context(existing_installation=True)).status,
+                         "missing_container")
 
 
 if __name__ == "__main__":
