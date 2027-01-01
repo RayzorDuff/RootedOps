@@ -106,6 +106,13 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual([p["pid"] for p in found["foreign"]], [21])
         self.assertEqual((found["result"], self.host.sent), ("residual", []))
 
+    def test_another_runner_that_inherited_the_marker_is_not_selected(self):
+        self.host.add(30, 1001, "/tmp", marker("conv_mine", OMNIGENT_RUNNER_PRIMARY_SESSION_ID="conv_unassigned"))
+        self.host.add(31, 1001, self.ws, marker("conv_child", OMNIGENT_RUNNER_PRIMARY_SESSION_ID="conv_mine"))
+        found = ps.end(self.host, self.target, apply=True, grace=0)
+        self.assertEqual(found["signalled"], [31])
+        self.assertEqual(self.host.alive(), [30])
+
     def test_apply_ends_what_is_owned_and_nothing_else(self):
         self.populate()
         self.host.stubborn = {12}
@@ -157,10 +164,12 @@ class OwnershipTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "pidfd_open") and os.path.isdir("/proc/self"), "Linux pidfd only")
     def test_real_processes_started_here(self):
         session = f"conv_test_{os.getpid()}_{time.time_ns()}"
+        # This test may itself run inside a worker session, whose markers must not be inherited.
+        inherited = {k: v for k, v in os.environ.items() if k not in ps.SESSION_KEYS + ("CODEX_HOME",)}
         with tempfile.TemporaryDirectory() as tmp:
             def start(value):
                 child = subprocess.Popen([sys.executable, "-c", "import time; print(1, flush=True); time.sleep(60)"],
-                                         cwd=tmp, env={**os.environ, "OMNIGENT_SESSION_ID": value},
+                                         cwd=tmp, env={**inherited, "OMNIGENT_SESSION_ID": value},
                                          stdout=subprocess.PIPE)
                 self.addCleanup(lambda: (child.kill(), child.wait(), child.stdout.close()))
                 child.stdout.readline()
@@ -402,6 +411,15 @@ class ReclaimTests(unittest.TestCase):
         with self.assertRaisesRegex(reclaim.ReclaimError, "retained"):
             self.run_apply(report)
         self.assertTrue(self.ws.is_dir())
+
+    def test_any_mount_inside_keeps_the_workspace_even_a_bind_mount_in_a_cache(self):
+        table = self.home / "mountinfo"
+        table.write_text(f"1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 8:1 /x {self.repo}/node_modules/a\\040b rw - ext4 /dev/a rw\n")
+        report = reclaim.inspect(str(self.ws), str(self.home), ENDED, lambda: set(),
+                                 lambda: reclaim.mount_points(table))
+        self.assertEqual((report["action"], report["blockers"]), ("retain", ["mount point: One/node_modules/a b"]))
+        unknown = reclaim.inspect(str(self.ws), str(self.home), ENDED, lambda: set(), lambda: None)
+        self.assertEqual(unknown["action"], "retain")
 
     def test_a_changed_workspace_voids_the_approval(self):
         approval = self.inspect()["approval"]

@@ -79,6 +79,10 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual((out["applied"], out["admission"], runner.restarts), (True, "enforced", 1))
         self.assertEqual(Path(out["backup"]).read_text(), before)
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        running = Runner(self.path)
+        running.running = {}  # started before the key was written, as after a hand edit without a restart
+        _, out = self.change("disable", runner=running)
+        self.assertEqual((out["on_disk"], out["running"]), (True, "off"))
         _, out = self.change("disable", apply=True)
         self.assertEqual(out["admission"], "off")
         self.assertEqual(json.loads(self.path.read_text()), BASE)

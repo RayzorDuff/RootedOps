@@ -4,7 +4,7 @@
 A process is a target only with positive evidence, checked again immediately before it is signalled:
 
 * it runs under the assignment's own account, and
-* it carries the session's marker and no marker of another open assignment, or
+* it carries the session's marker, no marker of another open assignment and no other session's runner, or
 * it carries no session marker at all and works inside the assignment's own managed workspace.
 
 Names, users and PIDs alone never select anything. Signals go through a pidfd opened before the evidence is
@@ -80,7 +80,8 @@ class Host:
         daemon = any(os.path.basename(w) == "omnigent" and words[i + 1:i + 2] == ["host"]
                      for i, w in enumerate(words))
         return {"pid": pid, "start": fields[19], "name": name, "cwd": cwd.removesuffix(" (deleted)"),
-                "sessions": {env[k] for k in SESSION_KEYS if env.get(k)}, "codex": codex and codex.group(1),
+                "sessions": {env[k] for k in SESSION_KEYS if env.get(k)}, "runner": env.get(SESSION_KEYS[1]) or None,
+                "codex": codex and codex.group(1),
                 "workspace": env.get(WORKSPACE_KEY) or None, "protected": daemon or name in PROTECTED}
 
     def processes(self, uid):
@@ -107,6 +108,8 @@ def classify(process, target):
     if marked:
         mine = bool(session) and (session in process["sessions"] or process["codex"] == _codex_key(session))
         shared = any(o in process["sessions"] or process["codex"] == _codex_key(o) for o in others)
+        # Another session's runner may have inherited this marker: its processes are not this session's.
+        shared = shared or process.get("runner") not in (None, session)
         if mine and not shared:
             return "owned"
         return "foreign" if here else None

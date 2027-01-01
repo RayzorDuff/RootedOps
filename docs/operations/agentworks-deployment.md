@@ -173,35 +173,120 @@ Use the procedure above; these are the additions. Nothing new is enforced by dep
 
 ## Deploying 0.1.6
 
-Use the procedure above; these are the additions. Nothing new is ended or enforced by deploying.
+Use the procedure above with these additions. The stages are separate: finish and record one before starting the next. Use only synthetic sessions and public repositories for acceptance.
 
-**Before deploying:** as for 0.1.5. Record `rootedops-github list` and `python3 scripts/agentworks_reconcile.py --token-file ...`.
+### Stage 0: before deploying
 
-**Restarts:** the broker (new unit type) and the Omnigent server (the lifecycle enforcement file changed).
-
-**Validate the configuration**
+1. Wait until no launch is in progress. Record `rootedops-github list`, `rootedops-github health` and `python3 scripts/agentworks_reconcile.py --token-file ...`.
+2. **Check for admission that is on disk but not running.** A restart applies the file, so the deployment would turn admission on. If `health` does not report `"admission": "enforced"`, check the file:
 
 ```bash
-sudo rootedops-github check-config        # {"ok": true, "problems": []}
-rootedops-github ping                     # ready, and the admission state
-rootedops-github health
+sudo python3 -c 'import json; print("admission" in json.load(open("/etc/rootedops/github-broker/config.json")))'
 ```
 
-**Accept** (each is outstanding until recorded with the commit)
+   If it prints `True`, remove the key. Do not restart; the running broker already behaves this way.
 
-- [ ] `sudo systemctl restart rootedops-github-broker && rootedops-github ping` succeeds with no delay between them.
-- [ ] A managed launch still reports READY.
-- [ ] `sudo rootedops-github admission enable`, then `--apply`, then [supervised acceptance](agentworks-capacity.md#supervised-acceptance).
-- [ ] With a synthetic session that starts a detached `sleep` in its workspace and one outside it: `rootedops-github end-execution ASSIGNMENT` lists exactly those and the runner's processes, and no host daemon or other session's.
-- [ ] [Turn lifecycle on](agentworks-session-lifecycle.md#turn-it-on), archive that session, and within two minutes `rootedops-github lifecycle` shows `access: ended` and `execution: absent`; another open session still works.
-- [ ] Unarchive it: no access returns.
-- [ ] Reclaim its workspace; check the recovery copy.
+```bash
+sudo cp -p /etc/rootedops/github-broker/config.json /etc/rootedops/github-broker/config.json.before-016
+sudo python3 -c 'import json; p="/etc/rootedops/github-broker/config.json"; c=json.load(open(p)); c.pop("admission", None); open(p,"w").write(json.dumps(c, indent=2)+chr(10))'
+```
 
-Stop and turn `lifecycle` off if anything outside the synthetic session is listed as `owned`.
+   An error from the first command means the file is not valid JSON; correct it before any restart. `agentworks_deploy.py deploy` refuses to run while the file has the key and the broker does not enforce it. The per-identity `apply` does not check this.
+3. Make sure `lifecycle` is absent from the file.
 
-**Rollback:** remove `lifecycle` and `admission` from the broker configuration (`sudo rootedops-github admission disable --apply` for the latter), then the steps below. The previous broker ignores the new records. Revoked assignments stay revoked.
+### Stage 1: deploy, readiness and configuration
 
-**Operator decisions:** whether Archive revokes; whether the broker may end leftover processes; whether to enable admission with the default estimates; which of the leftover processes found on 2027-01-01 to clear by hand first.
+**Restarts:** the broker (new unit type) and the Omnigent server (new lifecycle enforcement file). No worker host.
+
+- [ ] `sudo rootedops-github check-config` reports `{"ok": true, "problems": []}`.
+- [ ] `sudo systemctl restart rootedops-github-broker && rootedops-github ping` succeeds with no delay between them, and reports `"admission": "off"`.
+- [ ] `rootedops-github health` is `ok`, and `rootedops-github capacity` has no `telemetry_problems`.
+- [ ] `rootedops-github lifecycle` shows both settings `false`.
+
+### Stage 2: managed provisioning
+
+- [ ] Launch session **A** (the one to archive) and session **B** (the control), read-only. Both report READY in `rootedops-workspace check`.
+- [ ] Record both assignment IDs and workspaces from `rootedops-github list`.
+
+### Stage 3: process ownership, preview only
+
+In A and in B, ask the agent to run each of these detached, with its own working directory in place of `DIR`:
+
+```bash
+cd DIR && setsid -f python3 -c 'import time; time.sleep(3600)'
+cd /tmp && setsid -f python3 -c 'import time; time.sleep(3601)'
+```
+
+As negative controls, start one more as the worker account outside any session:
+
+```bash
+sudo -u ai-rooted -H bash -c 'cd /tmp && setsid -f python3 -c "import time; time.sleep(3602)"'
+```
+
+- [ ] `rootedops-github end-execution A` (no `--apply`) lists A's runner processes and both of A's sleeps as `owned`.
+- [ ] Nothing of B, no `omnigent host`, no database and not the control sleep is listed. Check each PID with `ps -o pid,user,lstart,cmd -p PID`.
+
+**Stop here if anything else is `owned`.** Do not turn on `terminate_residual`.
+
+### Stage 4: Archive revocation
+
+First preview what is already archived, because turning this on ends that access too ([effect on earlier sessions](agentworks-session-lifecycle.md#sessions-archived-before-this-was-on)). Publish or discard their work, or unarchive the ones to keep.
+
+- [ ] Every `archived_access_open` finding from `agentworks_reconcile.py` is one you accept losing access.
+- [ ] Set `"lifecycle": {"archive": true}`, run `check-config`, restart the broker.
+- [ ] Archive A. Within two minutes `rootedops-github lifecycle` shows A's `access: ended`; `list` shows it revoked with no unconfirmed revocation.
+- [ ] A's detached sleeps may still run (`execution: residual`). B still pushes with `--dry-run`.
+- [ ] Unarchive A: the conversation returns, and `rootedops-workspace check` in it does not report READY.
+
+### Stage 5: residual process termination
+
+- [ ] Add `"terminate_residual": true`, run `check-config`, restart.
+- [ ] A was examined before this was on, so end it by hand: `rootedops-github end-execution A --apply`. Its sleeps are gone; B's and the control remain.
+- [ ] Repeat with a new session **C** that starts the same two sleeps: archive it, and within two minutes `execution: absent` without any command. B's sleeps and the control remain.
+
+Stop the remaining test sleeps yourself when done, by the PIDs you recorded.
+
+### Stage 6: workspace reclamation and recovery
+
+In a new session **D** with a `develop` grant, commit to a local branch without pushing and write an untracked file, then archive it.
+
+- [ ] [Report](agentworks-session-lifecycle.md#reclaim-the-workspace) on D's workspace: `action` is `quarantine`. Apply it. The commit and file are in the quarantine directory, and `recovery/` holds a bundle that passes `git bundle verify`.
+- [ ] Report and apply on C's workspace (nothing unpublished): `delete`.
+- [ ] Reporting on B's workspace says `retain` (open assignment).
+- [ ] `lifecycle` shows C `complete: true`. A, C and D conversations are still readable.
+
+### Stage 7: admission, deferral and dispatch
+
+- [ ] Preview and apply `sudo rootedops-github admission enable`; `health` reports `enforced`.
+- [ ] Force a deferral with a temporary copy of the policy that allows one unsettled admission:
+
+```bash
+sudo python3 -c 'import json; p=json.load(open("/etc/agentworks/capacity.json")); p["ceilings"]["unsettled_admissions"]=1; json.dump(p, open("/etc/agentworks/capacity-acceptance.json","w"), indent=2)'
+sudo chmod 0644 /etc/agentworks/capacity-acceptance.json
+sudo rootedops-github admission enable --policy /etc/agentworks/capacity-acceptance.json --apply
+```
+
+- [ ] `--enqueue` a manifest of two small read-only jobs, then `--queue-run`: the preview defers the second with `unsettled_admission_ceiling`. `--queue-run --apply` launches one; `--queue` shows the other `pending` with that reason.
+- [ ] Return to the real policy: `sudo rootedops-github admission enable --apply`. Then `--queue-run --apply` launches the second, once.
+- [ ] Do the [supervised capacity acceptance](agentworks-capacity.md#supervised-acceptance) and record the measured values.
+
+### Stage 8: queue recovery after restart
+
+- [ ] `--enqueue` two jobs, the second with `after` the first. Restart the broker, and reboot the operator shell. `--queue` shows the same jobs and states.
+- [ ] Launch the first. The second is not eligible until `--queue-done WAVE/JOB`.
+- [ ] `--queue-run --apply` again launches nothing twice. `omnigent_wave_reports.py --wave QUEUE_WAVE_ID` exports the run ([which flag](agentworks-worker-launch.md#queued-work)).
+
+Interrupting a launch part way is covered by tests, not by this procedure: it leaves a grant and workspace to clean up by hand.
+
+### Stage 9: finish and rollback
+
+Archive and reclaim the test sessions. Record the commit, results and measured values in [#368](https://github.com/RayzorDuff/RootedOps/issues/368).
+
+To back out, in this order, as far as needed:
+
+1. Admission: `sudo rootedops-github admission disable --apply`.
+2. Archive and cleanup: remove `lifecycle` from the configuration and restart the broker. Revoked assignments stay revoked, ended processes stay ended.
+3. Software: confirm both keys are gone, then use [Rollback](#rollback). The previous release ignores the queue table and the retirement records. Queued jobs are not launched by it. Quarantined and recovery directories remain.
 
 ## Rollback
 

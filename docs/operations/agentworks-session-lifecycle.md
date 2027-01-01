@@ -33,11 +33,19 @@ sudo systemctl restart rootedops-github-broker   # returns only when the broker 
 
 The Omnigent server must run the 0.1.6 enforcement files, with the launch page enabled. Sessions already archived with an open assignment are revoked once this is on, so review `agentworks_reconcile.py` first. To turn it off, remove the key and restart; revoked assignments stay revoked.
 
+### Sessions archived before this was on
+
+With `archive` on, a session that is already archived and still has an **active or suspended** assignment is treated like a new archive. At its next reconciliation (started by a request to the server) the broker revokes the assignment, about 30 seconds later. Unarchiving afterwards restores nothing. With `terminate_residual` also on, its processes are ended in the same pass, with no preview.
+
+So before turning it on, list them (`agentworks_reconcile.py`, finding `archived_access_open`), and preview processes with `rootedops-github end-execution ASSIGNMENT`. To keep one, unarchive it first. Turning on `archive` alone first gives a second look: sessions examined then are not ended later without `end-execution --apply`.
+
+Archived sessions whose assignment had already expired or been revoked are not looked up. Finish them with `end-execution` and reclamation.
+
 ## Which processes count as a session's
 
 A process is ended only if it runs under the assignment's account **and**:
 
-- it carries that session's marker, and no marker of another open assignment, or
+- it carries that session's marker, no marker of another open assignment and no other session's runner, or
 - it carries no session marker and works inside the assignment's own `omnigent-workspaces/managed/` directory.
 
 Names and PIDs alone never select a process. The evidence is read again through a pidfd just before each signal, so a reused PID is not signalled. Host daemons, login services, other accounts and unrelated directories are never targets. Anything that cannot be inspected, or that works in the workspace but carries another marker, makes the result `unconfirmed`.
@@ -80,7 +88,7 @@ Fetch first, while access still exists if you can: "published" means the exact c
 | --- | --- | --- |
 | `delete` | Everything is published | Copied to recovery, verified, then deleted |
 | `quarantine` | Something is not published | Copied, then the whole workspace is moved aside for you to judge |
-| `retain` | Open or unknown assignment, a process inside, secret-looking files, a linked worktree, a nested repository, or anything that could not be read | Nothing changes |
+| `retain` | Open or unknown assignment, a process inside, secret-looking files, a linked worktree, a nested repository, a mount inside it, or anything that could not be read | Nothing changes |
 
 Recovery copies are under `~/.local/state/rootedops/recovery/` and quarantined workspaces under `~/.local/state/rootedops/quarantine/` of the worker. Both stay on the same disk, and **nothing removes them**, so quarantine frees no space until you delete it. Caches such as `node_modules` and virtual environments are not copied. Git objects reachable from no ref (for example a commit replaced by an amend) are not in the bundle. An interrupted deletion is completed with `--finish`.
 

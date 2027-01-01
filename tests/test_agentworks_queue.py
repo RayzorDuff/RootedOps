@@ -5,11 +5,13 @@ The store and the launcher are real; the broker, worker and Omnigent server are 
 
 import contextlib
 import datetime as dt
+import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import types
 import unittest
@@ -28,6 +30,8 @@ def _load(name, path):
 smoke = _load("queue_smoke", "scripts/omnigent_cli_smoke.py")
 orch = _load("queue_orchestration", "scripts/ai_worker_orchestration.py")
 queue = _load("queue_under_test", "scripts/agentworks_queue.py")
+sys.path.insert(0, str(ROOT / "scripts"))
+import omnigent_wave_reports as reports  # noqa: E402
 NOW = dt.datetime(2027, 1, 1, 12, tzinfo=dt.timezone.utc)
 SHA = "a" * 40
 
@@ -117,10 +121,11 @@ class QueueTests(unittest.TestCase):
                     "repositories": {"RayzorDuff/RootedOps": ["read"]}, "audit": []}
 
         def batch_apply(api, plan, path, home, schedule):
-            receipt = {"jobs": {n: {"stage": "planned"} for n in (j["id"] for j in plan["sessions"])}}
+            receipt = {"version": 1, "plan": plan,
+                       "jobs": {j["id"]: {"stage": "planned"} for j in plan["sessions"]}}
             for name in schedule["launch"]:
                 launched.append(name)
-                receipt["jobs"][name] = {"stage": outcome, "session": "conv_" + name.replace("/", "_")}
+                receipt["jobs"][name] = {"stage": outcome, "session": hashlib.md5(name.encode()).hexdigest()}
             smoke.save_receipt(path, receipt, initial=True)
             if outcome != "dispatched":
                 raise smoke.Stop("synthetic failure")
@@ -145,11 +150,30 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.run_queue(apply=False), [])
         self.assertEqual(self.keys(), ["one/a", "one/b"])
         launched = self.run_queue(decide=lambda name: "defer" if name == "cli-one-b" else "admit")
-        self.assertEqual(launched, ["one/a"])
+        self.assertEqual(launched, ["one-a"])
         self.assertEqual((self.state("one/a"), self.state("one/b")), ("dispatched", "pending"))
-        self.assertEqual(self.run_queue(), ["one/b"])
+        self.assertEqual(self.run_queue(), ["one-b"])
         with self.assertRaisesRegex(smoke.Stop, "Nothing queued"):
             self.run_queue()
+
+    def receipts(self):
+        return self.dir / ".local/state/rootedops/omnigent-cli"
+
+    def test_queue_receipts_export_like_wave_receipts_and_keep_public_and_private_apart(self):
+        self.add("w1-public", job("a"))
+        self.add("w2-private", job("b"))
+        self.add("w3-public", job("c"))
+        self.assertEqual(self.run_queue(), ["w1-public-a", "w3-public-c"])  # the private wave waits its turn
+        self.assertEqual(self.keys(), ["w2-private/b"])
+        found = reports.select_jobs(self.receipts(), all_public=True)
+        self.assertEqual([j["job"] for j in found], ["w1-public-a", "w3-public-c"])
+        self.assertEqual(self.run_queue(), ["w2-private-b"])
+        private = next(p.stem for p in self.receipts().glob("queue-2*.json"))
+        self.assertEqual([j["job"] for j in reports.select_jobs(self.receipts(), wave=private, private=True)],
+                         ["w2-private-b"])
+        self.assertEqual(len(reports.select_jobs(self.receipts(), all_public=True)), 2)
+        for name in ("w1-public", "w2-private", "publicity", "a-public-private"):
+            self.assertEqual(smoke.public_wave(name), reports.public_wave(name), name)
 
     def test_a_failed_launch_is_uncertain_and_not_retried(self):
         self.add("one", job("a"))

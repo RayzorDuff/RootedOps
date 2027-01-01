@@ -32,6 +32,7 @@ No upstream Symphony software is installed, vendored or version-pinned by Rooted
 | Routing and scheduling | Implemented: dry-run recommendation, and priority and dependencies within a supervised wave. Planned: automatic selection and scheduling ([#216](https://github.com/RayzorDuff/RootedOps/issues/216)) | [Worker routing](../decisions/omnigent-worker-routing.md) |
 | Shared-host capacity admission and reconciliation | Implemented: opt-in; activation not yet accepted on a host | [Host capacity](../../operations/agentworks-capacity.md), [0.1.5 evidence](../context/agentworks-0.1.5-evidence.md) |
 | Session retirement on Archive and Delete, ownership-checked process cleanup and workspace reclamation | In review; opt-in, fabricated and test-owned processes only | [Session lifecycle](../../operations/agentworks-session-lifecycle.md) |
+| Export of wave completion reports | Implemented (#446); reads only | [Export](../../operations/agentworks-worker-launch.md#export-wave-completion-reports) |
 | Queue of supervised work across waves | In review; operator-run, not a scheduler | [Queued work](../../operations/agentworks-worker-launch.md#queued-work) |
 | Task reservation, assignment and worker handoff | Implemented | [Task orchestration](../decisions/omnigent-task-orchestration.md) |
 | Issue-driven onboarding, supervised launch, completion and archival (Symphony) | In review | [#327](https://github.com/RayzorDuff/RootedOps/pull/327) |

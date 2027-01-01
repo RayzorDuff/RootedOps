@@ -102,7 +102,13 @@ def change(action, path, capacity, ping, *, policy=POLICY, apply=False, runner=s
     errors = problems(after, capacity)
     if errors:
         return {"ok": False, "applied": False, "problems": errors, "next": "nothing was changed"}
-    report = {"ok": True, "action": action, "applied": False, "changes": after != config}
+    try:
+        running = ping().get("admission")
+    except Exception:  # noqa: BLE001 - reported as unknown
+        running = None
+    # The file can differ from the running broker: any restart then applies what is on disk.
+    report = {"ok": True, "action": action, "applied": False, "changes": after != config,
+              "on_disk": "admission" in config, "running": running}
     if not apply:
         return report
     backup = path.with_name(path.name + ".previous")

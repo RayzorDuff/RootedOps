@@ -808,18 +808,41 @@ def utc_now():
 
 
 def receipt_jobs(path):
+    """Stages of a queue run's receipt, by queue key (``WAVE/JOB``)."""
     path = pathlib.Path(path)
-    return load_receipt(path)["jobs"] if path.exists() else {}
+    if not path.exists():
+        return {}
+    receipt = load_receipt(path)
+    keys = {j["id"]: j.get("queue_key", j["id"]) for j in receipt["plan"]["sessions"]}
+    return {keys[name]: state for name, state in receipt["jobs"].items()}
+
+
+def public_wave(name):
+    """The label rule of omnigent_wave_reports, which imports this module and so cannot be imported here."""
+    parts = name.lower().split("-")
+    return "public" in parts and "private" not in parts
+
+
+def queue_group(item):
+    return "public" if public_wave(item["wave"]) else item["wave"]
 
 
 def queue_manifest(queued):
-    """Eligible queued jobs as one launchable set. Each keeps the assignment ID of the wave that submitted it."""
-    sessions = []
-    for item in queued[:12]:
-        job = dict(item["job"], id=item["key"], assignment="cli-" + item["key"].replace("/", "-"))
+    """Eligible queued jobs as one launchable set. Each keeps the assignment ID of the wave that submitted it.
+
+    One receipt is one report export: the first job decides, and only public-labelled waves are ever combined.
+    """
+    sessions, names = [], set()
+    for item in queued:
+        name = item["key"].replace("/", "-")  # receipt job IDs may not contain "/"
+        if queue_group(item) != queue_group(queued[0]) or name in names or len(sessions) == 12:
+            continue  # it goes in a later run
+        names.add(name)
+        job = dict(item["job"], id=name, queue_key=item["key"], assignment="cli-" + name)
         job.pop("after", None)  # only jobs whose dependencies are confirmed done are eligible
         sessions.append(job)
-    return {"wave_id": "queue-" + utc_now().strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(2),
+    label = "public-" if queue_group(queued[0]) == "public" else ""
+    return {"wave_id": "queue-" + label + utc_now().strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(2),
             "sessions": sessions}
 
 
@@ -847,13 +870,14 @@ def queue_main(args, inventory, home, host, agent, cfg, api):
         require(input(f"Confirm exact plan, permission mode, no maintenance hold and shared-UID exposure "
                       f"({confirmation}): ") == confirmation, "Cancelled")
         path = receipt_path(info["wave_id"])
-        queue.claim(store, {j["id"]: j["assignment"] for j in plan["sessions"]}, path)
+        queue.claim(store, {j["queue_key"]: j["assignment"] for j in plan["sessions"]}, path)
         try:
             final = schedule_wave(plan["sessions"], [], mode, apply=True, blocked=blocked)
             require(set(final["launch"]) <= set(schedule["launch"]), "More jobs became eligible; preview again")
             batch_apply(api, plan, path, home, final)
         finally:
-            queue.settle(store, {j["id"]: receipt_jobs(path).get(j["id"], {}) for j in plan["sessions"]})
+            stages = receipt_jobs(path)
+            queue.settle(store, {j["queue_key"]: stages.get(j["queue_key"], {}) for j in plan["sessions"]})
 
 
 def queue_offline(args):

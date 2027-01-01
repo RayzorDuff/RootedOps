@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import sys
 
@@ -56,13 +57,19 @@ def _nested(root):
         if directory != str(root) and (".git" in names or ".git" in files):
             found.append(f"nested repository: {where}")
         names[:] = [n for n in names if n != ".git" and not retirement.CACHE.search(n)]
-        for name in names:
-            if os.path.ismount(os.path.join(directory, name)):
-                found.append(f"mount point: {os.path.join(where, name)}")
     return found
 
 
-def inspect(workspace, home, state, busy=retirement.busy_directories):
+def mount_points(table="/proc/self/mountinfo"):
+    """Every mount target, bind mounts on the same disk included; None when they cannot be listed."""
+    try:
+        lines = Path(table).read_text(errors="surrogateescape").splitlines()
+        return [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split()[4]) for line in lines]
+    except (OSError, IndexError):
+        return None
+
+
+def inspect(workspace, home, state, busy=retirement.busy_directories, mounts=mount_points):
     """``state`` is the broker's answer for this directory. Returns the report that an approval covers."""
     path = sessions.managed_workspace(workspace, home)
     require(path, "Not a managed workspace of this account, or reached through a symlink")
@@ -75,6 +82,10 @@ def inspect(workspace, home, state, busy=retirement.busy_directories):
     running = busy()
     if running is None or any(retirement.inside(cwd.removesuffix(" (deleted)"), path) for cwd in running):
         blockers.append("a process is working in it, or processes could not be listed")
+    mounted = mounts()
+    if mounted is None:
+        blockers.append("mount points could not be listed")
+    blockers += [f"mount point: {os.path.relpath(m, path)}" for m in mounted or () if retirement.inside(m, path)]
     for child in sorted(os.scandir(path), key=lambda e: e.name):
         if child.is_symlink():
             entries.append({"name": child.name, "kind": "symlink", "target": os.readlink(child.path)})
