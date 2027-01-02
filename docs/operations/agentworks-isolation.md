@@ -27,6 +27,20 @@ CI runs the [launch page](agentworks-worker-launch.md) script from preview to re
 
 In Authentik, create one user per worker account (for example `ai-dank`), bound to the Omnigent application only, with an address in `OMNIGENT_OIDC_ALLOWED_DOMAINS`. Never add them to `/data/admins` or to the approval application used by the launch page.
 
+The operator can prepare disabled internal identities from the command line using [the staging script](../../scripts/agentworks_authentik_identities.py). Run from a reviewed checkout on the Authentik host. Substitute the actual allowed login domain and worker names:
+
+```bash
+sudo docker exec -i \
+  -e AGENTWORKS_IDENTITY_DOMAIN=example.net \
+  -e AGENTWORKS_IDENTITY_USERS=ai-worker1,ai-worker2 \
+  -e AGENTWORKS_IDENTITY_ACTION=plan \
+  authentik-server ak shell -c "$(cat scripts/agentworks_authentik_identities.py)"
+```
+
+The plan reports application bindings and checks the initial operator-only Omnigent configuration. After reviewing it, repeat with `AGENTWORKS_IDENTITY_ACTION=stage` to create disabled workers with unusable passwords and a dedicated nonprivileged group, `agentworks-workers`. No application bindings or existing users are changed. Repetition is a no-op for the exact staged state; unexpected existing identities, privileges or bindings are refused. The script uses the Authentik ORM and is not a qualified live identity provisioning mechanism yet.
+
+Before enabling sign-in, separately review every application (including expression policies that grant access by email domain or source), enrollment and recovery flows, and the scope of the Omnigent and approval applications. In the initial single-group Omnigent configuration, keep the original operator binding and add the worker group as a separate positive binding with **Any** evaluation. Do not modify the approval application. Verify that worker accounts cannot access unrelated applications; configure unique credentials through a protected operator procedure. Do not enable workers or rely on isolation until these checks and the remaining steps below are complete. This staging command does not stop any workers or rotate credentials. Do not store passwords or instance-specific configuration in Git.
+
 If you use chat, give it a Linux account of its own with no repositories, worktrees or worker assignments. It signs in as you.
 
 ### 2. Name them
