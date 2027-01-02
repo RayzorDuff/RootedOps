@@ -51,6 +51,8 @@ ARTIFACTS = ("scripts/agentworks_deploy.py", "scripts/agentworks_coordinator.py"
              "config/agentworks/chat.json", "config/agentworks/dejavu.json", "docker/docker-compose.omnigent-chat.yml",
              "docker/omnigent/enforcement/rootedops_chat_lock.py",
              "docker/omnigent/enforcement/rootedops_chat_claude.py",
+             "docker/omnigent/enforcement/rootedops_isolation.py", "scripts/agentworks_isolation.py",
+             "docker/docker-compose.omnigent-isolation.yml", "config/agentworks/isolation.example.json",
              "docker/omnigent/enforcement/rootedops_admission.py",
              "docker/omnigent/enforcement/rootedops_lifecycle.py")
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")

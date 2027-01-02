@@ -1,0 +1,117 @@
+# Keep conversations away from worker accounts
+
+A worker account that signs in to Omnigent as you can read every conversation you can. This guide gives each worker its own identity and has the server hold to it. Why and what it does not cover: [decision](../engineering/decisions/agentworks-conversation-isolation.md). Every step that changes an installation needs operator approval.
+
+> Until this is active, treat every conversation as readable by every worker session. Do not import more private history.
+
+## What you get
+
+| Who | Can see | Can run |
+| --- | --- | --- |
+| Operator identity | Everything it could before, plus every worker session | Chat agents, on a chat host |
+| Worker identity | Its own sessions and what you share with it | Any agent, on its own hosts |
+| Anyone else signed in | Their own sessions | Chat agents |
+
+## What changes for you
+
+- You can no longer start or relaunch a development session as yourself. Sign in as the worker identity (a separate browser profile) to start one, or use the [wave launcher](agentworks-worker-launch.md#operator-cli-wave-manifests) with one token file per worker identity, approved while signed in as it, and one wave per identity.
+- Development sessions you created earlier keep their history but do not run again. To discuss one, fork it to a chat agent.
+- Worker sessions appear to you under **Shared with me**. You can open, search, message and delete them. You cannot start a new runner for them.
+- Finish or checkpoint active work first. Activation restarts the server and every host.
+
+Not yet tried: the browser itself, Authentik sign-in, and the [browser launch page](agentworks-worker-launch.md) and its approval step when signed in as a worker identity. Check those in step 6 before relying on them.
+
+## Set up
+
+### 1. Identities
+
+In Authentik, create one user per worker account (for example `ai-dank`), bound to the Omnigent application only, with an address in `OMNIGENT_OIDC_ALLOWED_DOMAINS`. Never add them to `/data/admins` or to the approval application used by the launch page.
+
+If you use chat, give it a Linux account of its own with no repositories, worktrees or worker assignments. It signs in as you.
+
+### 2. Name them
+
+Copy [the example](../../config/agentworks/isolation.example.json) to a private path on the server and list each identity exactly as `GET /v1/me` reports it. In the server's `.env`:
+
+```text
+AGENTWORKS_ISOLATION_POLICY=/home/OPERATOR/.config/rootedops/isolation.json
+ROOTEDOPS_ISOLATION=audit
+```
+
+The file holds no secret, but the host backup does not include it: keep a copy.
+
+### 3. Audit
+
+Add `docker/docker-compose.omnigent-isolation.yml` to `compose_override_files` and [roll out](omnigent.md#repeatable-rollout). `audit` changes nothing and logs `audit (would refuse)` for each session that `enforce` would stop:
+
+```bash
+"${DC[@]}" logs omnigent | grep rootedops.isolation
+```
+
+### 4. Sign each worker host in as itself
+
+For one account at a time, after its sessions have ended:
+
+```bash
+omni host stop
+pgrep -u "$USER" -af omnigent              # nothing of the old host or its runners may remain
+cp -p ~/.omnigent/config.yaml ~/.omnigent/config.yaml.before-isolation
+omnigent logout https://omnigent.example.net
+```
+
+Omnigent refuses a host ID registered to another owner, so remove `host.host_id` from `~/.omnigent/config.yaml` to get a new one. Then sign in as the worker identity and start the host:
+
+```bash
+omnigent login https://omnigent.example.net
+omni host enable --server https://omnigent.example.net
+```
+
+Delete search indexes built with your login, then rebuild from the worker's own sessions:
+
+```bash
+rm -rf ~/.local/state/agentworks-memory/scopes
+agentworks-memory sync
+```
+
+Update everything that names the old host ID: chat agents (`--claude-host`, `--provider-host`), launch authorizations and assignments.
+
+### 5. Enforce and end old logins
+
+Set `ROOTEDOPS_ISOLATION=enforce`. In the same rollout replace `OMNIGENT_OIDC_COOKIE_SECRET` (`openssl rand -hex 32`). This signs everyone out and ends every refresh grant, including copies of your login left on a worker account. Sign in again on your own devices, the chat host and each worker host, and authorize launcher tokens again. A device client secret kept on a worker account must be replaced too.
+
+Rotation does not affect runner binding tokens. The server refuses them for sessions that may no longer execute, but only while enforcement is on.
+
+### 6. Check
+
+On each account:
+
+```bash
+python3 scripts/agentworks_isolation.py check --server https://omnigent.example.net \
+  --role worker --policy isolation.json        # chat account: --role chat
+```
+
+It asks the server only who the login is. Then, with a synthetic conversation created as yourself, confirm that under each worker identity the sidebar, search and its direct URL show nothing; that you see a worker's new session under **Shared with me**; and that choosing a chat agent on the wrong host is refused.
+
+In **Settings → Sharing**, turn public sharing off. The server ignores public grants either way; this keeps the interface honest and holds if you roll back.
+
+## Give a worker some history
+
+Open the conversation, **Share**, add the worker identity with **Read**. That identity can read that conversation and nothing else of yours; remove the share to take it back. Every session of that account can read it while the share stands.
+
+## Roll back
+
+Set `ROOTEDOPS_ISOLATION=off` or remove the override and roll out. Conversations, shares and imports are kept. **This restores no protection to anything**: old public grants work again, and a host signed in as you has your access again. Worker hosts can stay on their own identities. To return one to your login, restore its saved `config.yaml` and sign in.
+
+## Verify a change to this code
+
+```bash
+python3 scripts/agentworks_isolation_acceptance.py --omnigent /path/to/bin/omnigent
+```
+
+It starts a throwaway server and hosts with synthetic identities, reproduces the exposure, then tries every route the server publishes under each worker identity.
+
+## Limits
+
+- One identity is one boundary. Sessions of the same worker account can read each other.
+- The server administrator, database, backups and model providers are outside this control.
+- Verified for Omnigent 0.24.0 only; the server refuses to start `audit` or `enforce` on another version. Run the acceptance test before any upgrade.

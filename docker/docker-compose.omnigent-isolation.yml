@@ -1,0 +1,13 @@
+# Optional Compose override: keep operator conversations away from worker identities (RootedOps #368).
+# AGENTWORKS_ISOLATION_POLICY is a nonsecret file naming the operator and worker identities; see
+# docs/operations/agentworks-isolation.md. Works with or without the chat, launch and enforcement overrides.
+# ROOTEDOPS_ISOLATION: off | audit | enforce.
+services:
+  omnigent:
+    environment:
+      PYTHONPATH: /opt/rootedops/enforcement
+      ROOTEDOPS_ISOLATION: ${ROOTEDOPS_ISOLATION:-audit}
+      ROOTEDOPS_ISOLATION_POLICY: /etc/rootedops-isolation/policy.json
+    volumes:
+      - ./omnigent/enforcement:/opt/rootedops/enforcement:ro
+      - ${AGENTWORKS_ISOLATION_POLICY:?set the isolation policy file}:/etc/rootedops-isolation/policy.json:ro

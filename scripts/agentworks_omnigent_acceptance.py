@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Continuation and history search against a real, throwaway Omnigent server (#344).
 
-Starts the pinned server on loopback with an empty HOME and data directory, imports synthetic history, searches
+Then runs agentworks_isolation_acceptance.py (#368). Starts the pinned server on loopback with an empty HOME and data directory, imports synthetic history, searches
 it and continues a session. No model, provider or account is used.
 
     python3 scripts/agentworks_omnigent_acceptance.py --omnigent /path/to/bin/omnigent
@@ -77,8 +77,11 @@ def main(argv=None):
         log.close()
     if not all(results.values()):
         print((base / "server.log").read_text()[-3000:], file=sys.stderr)
-    print(json.dumps({"ok": bool(results) and all(results.values()), "checks": len(results)}))
-    return 0 if results and all(results.values()) else 1
+    print(json.dumps({"ok": bool(results) and all(results.values()), "checks": len(results)}), flush=True)
+    # Conversation isolation between identities on the same pinned release, with its own server and hosts.
+    isolation = subprocess.run([sys.executable, str(Path(__file__).with_name("agentworks_isolation_acceptance.py")),
+                                "--omnigent", args.omnigent])
+    return 0 if results and all(results.values()) and isolation.returncode == 0 else 1
 
 
 if __name__ == "__main__":
