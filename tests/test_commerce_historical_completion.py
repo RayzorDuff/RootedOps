@@ -11,11 +11,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import test_commerce_paid_completion as paid  # noqa: E402
 import test_commerce_zero_balance_policy as zero  # noqa: E402
 import commerce_historical_completion as runner  # noqa: E402
+import completion_clearance  # noqa: E402
 import completion_policy  # noqa: E402
 import historical_completion as history  # noqa: E402
 import shipment_notifications as notifications  # noqa: E402
 
 MANIFEST = dict(version=1, orders=['99', '98'], suppress_email=True, reviewer='owner', reference='batch-1')
+CASH_KEY = 'd' * 64
 LATE = dict(valid_from='2024-05-01T00:00:00Z', valid_through=None)  # Both synthetic orders are older than this.
 
 
@@ -98,6 +100,62 @@ class HistoricalCompletionTests(unittest.TestCase):
         for receipt in self.loaded[0][1]['events'].values():
             receipt['status'] = 'recorded'
         self.assertEqual(self.preview()['orders'][0]['completion_email'], 'will_send')
+
+    def cash_order(self, **change):
+        """One delivered order whose cash receipt ERPNext has posted, older than the cash policy."""
+        block = dict(paid.POLICY, policy_id='cash-orders-2027', **LATE)
+        self.policies['cash'] = completion_policy.load_cash(dict(cash_completion=block))
+        digest = completion_clearance.cash_digest(paid.RECEIPT, '10.00')
+        snap = dict(paid.snapshot(), payment_mode='cash', payment_digest=digest, processor_payment_id=None,
+                    cash_receipt_id=paid.RECEIPT)
+        snap.update(change)
+        remote = dict(paid.woo(self.policies['paid']), completion_email_suppression=True,
+                      cash_completion_check=completion_policy.site_check('cash-orders-2027', CASH_KEY, 'standing-cash-v1'))
+        del remote['paid_completion_check']
+        self.loaded = [(snap, remote)]
+        self.manifest = history.read_manifest(dict(MANIFEST, orders=['99']))
+
+    def test_cash_order_is_completed_once_from_its_receipt_and_never_from_clover(self):
+        def no_clover(*args, **kwargs):
+            raise AssertionError('A cash order must not ask Clover')
+        payloads = []
+
+        def deliver(order_id, payload):
+            payloads.append(payload)
+            return dict(status='recorded', event_key=payload['event_key'], order_status='completed')
+
+        def apply(plan):
+            return history.apply(self.db, self.records, self.loaded, plan=plan, confirm=plan['confirm'],
+                                 manifest=self.manifest, policies=self.policies, origin=zero.ORIGIN,
+                                 cutoff_iso=self.cutoff, deliver=deliver, reconcile=None, authorize_paid=no_clover)
+        with patch.dict(os.environ, {'ROOTEDOPS_CASH_COMPLETION_KEY': CASH_KEY}):
+            self.cash_order()
+            plan = self.preview(authorize_paid=no_clover)
+            self.assertEqual((plan['orders'][0]['mode'], plan['orders'][0]['action']), ('cash', 'complete'), plan)
+            self.assertEqual(payloads, [])
+            self.assertEqual([row['completion'] for row in apply(plan)], ['completed'])
+            claims = json.loads(payloads[0]['clearance']['body'])
+            self.assertEqual((claims['scope'], claims['receipt_id'], claims['suppress_email']),
+                             ('standing-cash-v1', paid.RECEIPT, True))
+            self.assertNotIn('merchant', claims)
+            apply(plan)
+            self.assertEqual(len(payloads), 1)  # A repeat sends nothing.
+            self.assertEqual(self.policies['cash']['start'].month, 5)  # The standing start date did not move.
+
+    def test_cash_order_without_policy_receipt_or_delivery_is_refused(self):
+        with patch.dict(os.environ, {'ROOTEDOPS_CASH_COMPLETION_KEY': CASH_KEY}):
+            def reason(**change):
+                self.cash_order(**change)
+                return self.preview()['orders'][0]['reason']
+            self.assertEqual(reason(cash_receipt_id=None), 'payment_evidence_required')
+            self.assertEqual(reason(payment_digest=None), 'payment_evidence_required')
+            self.assertEqual(reason(payment_mode='cash_due'), 'cash_due_policy_not_installed')
+            self.assertEqual(reason(boxes=[]), 'delivery_or_package_receipts')
+            self.cash_order()
+            self.policies['cash']['exceptions'] = {'99': 'customer query'}
+            self.assertEqual(self.preview()['orders'][0]['reason'], 'policy_exception')
+            self.policies['cash'] = None
+            self.assertEqual(self.preview()['orders'][0]['reason'], 'cash_policy_not_installed')
 
     def test_manifest_and_worker_command(self):
         for change in (dict(orders=[]), dict(orders=['1', '1']), dict(orders=[261]), dict(reference='REPLACE'),

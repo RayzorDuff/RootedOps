@@ -11,6 +11,7 @@ Begin with the installation's actual revision, Compose files, project name and p
 | Documenso has no first administrator | Source disables signup. Complete a private approved first-account/role procedure for the selected version; registration is not automatic admin provisioning. |
 | n8n sample admin credentials do not log in | Complete current n8n owner setup. Legacy basic-auth variables are not user management. Preserve its encryption key. |
 | ERP site fails during initialization | Inspect MariaDB health and initializer/configurator exits, app-volume content and the complete `bash -lc` argument. Do not delete volumes or restart the full stack to hide partial state. |
+| ERPNext backend is not started because a dependency failed | The backend waits for `erpnext-apps-init` and `erpnext-configurator` to succeed. Read the configurator log. It refuses a `common_site_config.json` that is not valid JSON and leaves it unchanged; repair that file or restore it from backup. |
 | ERP source looks right but imports fail | Compare installed packages, runtime image and restored app source; source checksums alone cannot prove dependency compatibility. |
 | Backup reports inventory drift | Reconcile real mounted volumes/binds and source identity. Keep drift rejection enabled; do not fabricate missing archives. |
 | Backup writer does not drain | Check the two configured timer/service states and service results. The safeguard waits for natural completion; it does not kill in-flight work. |

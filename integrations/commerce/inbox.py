@@ -29,6 +29,11 @@ ORDER_REVIEW_CODES = TAX_REVIEW_ACTIONS.keys() | DECISION_REVIEW_CODES | {
     'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review',
     'routine_exception_review', 'owner_distribution_review', ADMISSION_LIMIT_REVIEW,
 }
+# Everything that fail() may store. Each code needs an explanation in guided_decisions.ADMIN_EXPLANATIONS.
+DELIVERY_ERROR_CODES = ORDER_REVIEW_CODES | {'target_error', 'mapping_review'} | {
+    f'{target}:{classification}' for target in ('erp_preflight', 'erp_staging')
+    for classification in ('transport', 'http_error', 'invalid_response', 'permission', 'native_pricing', 'tax_class')
+}
 FINANCIAL_MAX_ATTEMPTS = 5
 FINANCIAL_REVIEW_CODES = ('routine_financial_review', 'routine_financial_retry_exhausted')
 
@@ -240,11 +245,7 @@ class Inbox:
 
     def fail(self, claim, error_code, max_attempts=5, retry_seconds=30):
         # Never persist exception text, response bodies, tokens or customer data.
-        target, _, classification = error_code.partition(':')
-        safe_erp_error = target in {'erp_preflight', 'erp_staging'} and classification in {
-            'transport', 'http_error', 'invalid_response', 'permission', 'native_pricing', 'tax_class',
-        }
-        if error_code not in ORDER_REVIEW_CODES | {'target_error', 'mapping_review'} and not safe_erp_error:
+        if error_code not in DELIVERY_ERROR_CODES:
             raise ValueError('Use a safe error code')
         with self.connect() as db:
             db.execute('''UPDATE commerce_delivery SET state=CASE WHEN attempts>=%s THEN 'dead' ELSE 'pending' END,

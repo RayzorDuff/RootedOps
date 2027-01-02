@@ -5,6 +5,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -40,6 +41,9 @@ class FakeHost:
 
     def discover(self, apps, hints, named=None):
         return named or self.running, self.difference
+
+    def assets_served(self):
+        return not getattr(self, 'assets_missing', False)
 
     def parity(self, revision, apps):
         return [] if revision == self.running and self.image_at[self.tag] != 'base' else ['differs']
@@ -193,6 +197,9 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(self.tool.apply(confirm)['repeated'])
         self.assertEqual(before, self.host.calls)
         self.assertEqual('current', self.tool.plan()['state'])
+        self.tool.host.assets_missing = True
+        self.assertNotEqual('current', self.tool.plan()['state'], 'same code, no served assets')
+        self.tool.host.assets_missing = False
 
     def test_a_wrong_public_url_is_planned_and_never_reported_current(self):
         self.host.url = 'https://erp.test:8000'
@@ -266,6 +273,23 @@ class BackupAndContractTests(unittest.TestCase):
         fence = (ROOT / 'backup/commerce-timer-fence.sh').read_text()
         for unit in lifecycle.WRITER_UNITS:
             self.assertIn(unit, fence)
+
+    def test_assets_check_result_decides_whether_the_image_is_served(self):
+        host = lifecycle.Host('erp.test', root=ROOT)
+        host.check_assets = lambda: None
+        self.assertTrue(host.assets_served())
+        host.check_assets = lambda: (_ for _ in ()).throw(lifecycle.Stopped('ASSETS_FAILED'))
+        self.assertFalse(host.assets_served())
+
+    def test_rollback_clears_the_hooks_cached_by_the_newer_code(self):
+        calls = []
+        host = lifecycle.Host('erp.test', root=ROOT)
+        host.images.docker = lambda *a, **k: calls.append('tag')
+        host.call = lambda argv, **k: calls.append('clear-cache' if 'clear-cache' in argv else 'up' if 'up' in argv else argv)
+        host.parity = lambda *a: calls.append('parity') or []
+        with patch.object(lifecycle.parity, 'sync', lambda *a: calls.append('sync')):
+            host.restore_code('sha256:old', OLD, ['rootedops_payroll'])
+        self.assertEqual(['tag', 'sync', 'up', 'clear-cache', 'parity'], calls)
 
     def test_pinned_wheel_checksum_is_enforced(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -31,12 +31,15 @@ from channel_tax import woo_evidence  # noqa: E402
 from destination_jurisdiction import address_identity  # noqa: E402
 from draft_mapping import compile_draft  # noqa: E402
 from guided_decisions import (  # noqa: E402
+    ADMIN_EXPLANATIONS,
     actor_roles_for,
     evaluate_admission,
     sign_decision_attestation,
     verify_decision_attestation,
 )
 from inbox import (  # noqa: E402
+    DELIVERY_ERROR_CODES,
+    FINANCIAL_REVIEW_CODES,
     DecisionConflictError,
     StaleOrderRevisionError,
     deliver_one,
@@ -754,6 +757,40 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
         status, err = call_wsgi(app, 'POST', '/operator/admission/402/decision', token=TOKEN_BY_ACTOR['owner@danks.store'], actor='owner@danks.store', body=stale_payload)
         self.assertEqual(status, '409 Conflict')
         self.assertEqual(err['error'], 'stale_order_revision')
+
+    def test_every_stored_error_and_open_step_has_its_own_actionable_message(self):
+        """A new code without an explanation would reach the operator as "ask an administrator"."""
+        order = make_woo_order(510, subtotal='24.00', line_total='24.00')
+        ledger = {'sales_order': 'SO-SYN-510', 'revision': 1, 'mp_status': 'processing'}
+        receipt = {'event_id': 'synthetic', 'revision': 1, 'mushroomprocess': {'status': 'applied'},
+                   'erp': {'status': 'staged'}}
+
+        def report(ledger, **state):
+            receipts = [{**receipt, 'last_error': None, **state}]
+            return evaluate_admission(admission_status(receipts, ledger), receipts=receipts, ledger=ledger,
+                                      raw_order=order, config={}, site=SITE, order_id='510')
+
+        codes = DELIVERY_ERROR_CODES | set(FINANCIAL_REVIEW_CODES)
+        self.assertEqual(codes - ADMIN_EXPLANATIONS.keys(), set())
+        for code in sorted(codes):
+            with self.subTest(code=code):
+                blocker = report({}, state='dead', last_error=code, mushroomprocess=None, erp=None)['blocker']
+                self.assertEqual((blocker['code'], blocker['title'], blocker['next_action'], blocker['allowed_decisions']),
+                                 (code, *ADMIN_EXPLANATIONS[code], []))
+
+        steps = [
+            ('review_and_admit', report({}, state='dead', mushroomprocess=None, erp=None)),
+            ('finish_erp_target', report({}, state='dead', erp=None)),
+            ('review_order_status', report({**ledger, 'mp_status': 'cancelled'}, state='done')),
+            ('reconcile_delivery_revision', report({**ledger, 'revision': 2}, state='done')),
+            ('verify_financial_evidence_and_reservation', report(ledger, state='done')),
+            ('verify_invoice_link', report({**ledger, 'reservation_confirmed': True}, state='done')),
+        ]
+        for step, shown in steps:
+            with self.subTest(step=step):
+                self.assertFalse(shown['fulfillment_prerequisites_verified'])
+                self.assertEqual((shown['next_step'], shown['blocker']['title'], shown['blocker']['next_action']),
+                                 (step, *ADMIN_EXPLANATIONS[step]))
 
     def test_hard_stop_exceptions_cannot_be_overridden_by_any_approval_button(self):
         bad_orders = [

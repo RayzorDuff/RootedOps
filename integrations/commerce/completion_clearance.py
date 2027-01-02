@@ -97,7 +97,7 @@ def cash_digest(receipt_id, total):
     return hashlib.sha256(f'cash:{receipt_id}|USD|{total}'.encode()).hexdigest()
 
 
-def authorize_cash_policy(event, number, receipt_id, total, origin, terminal_sent, *, policy):
+def authorize_cash_policy(event, number, receipt_id, total, origin, terminal_sent, *, policy, suppress_email=False):
     """Clear one order paid in cash under the reviewed standing policy.
 
     The caller has just matched the receipt to the cash payment that MushroomProcess linked to ERPNext.
@@ -110,7 +110,8 @@ def authorize_cash_policy(event, number, receipt_id, total, origin, terminal_sen
         raise ValueError('Current single-order cash evidence required')
     return _signed(dict(scope=CASH_SCOPE, policy=policy['policy_id'], policy_sha256=policy['sha256'],
                         receipt_id=receipt_id, origin=origin, number=number, checked_at=int(time.time()),
-                        terminal_email_sent=terminal_sent, event=event), key)
+                        terminal_email_sent=terminal_sent, event=event,
+                        **(dict(suppress_email=True) if suppress_email else {})), key)
 
 
 def authorize(event, review, origin, terminal_sent):
