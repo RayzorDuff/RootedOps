@@ -33,7 +33,8 @@ The operator can prepare disabled internal identities from the command line usin
 sudo docker exec -i \
   -e AGENTWORKS_IDENTITY_EMAILS=ai-worker1@one.example,ai-worker2@two.example \
   -e AGENTWORKS_IDENTITY_ACTION=plan \
-  authentik-server ak shell -c "$(cat scripts/agentworks_authentik_identities.py)"
+  authentik-server ak shell -c 'exec(compile(__import__("sys").stdin.read(), "agentworks_authentik_identities.py", "exec"))' \
+  < scripts/agentworks_authentik_identities.py
 ```
 
 The plan reports application bindings and checks the initial operator-only Omnigent configuration. After reviewing it, repeat with `AGENTWORKS_IDENTITY_ACTION=stage` to create disabled workers with unusable passwords and a dedicated nonprivileged group, `agentworks-workers`. No application bindings or existing users are changed. Repetition is a no-op for the exact staged state; unexpected existing identities, privileges or bindings are refused. The script uses the Authentik ORM and is not a qualified live identity provisioning mechanism yet.
