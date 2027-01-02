@@ -4,19 +4,29 @@
 A path is narrowed to some suites only when a rule says one component owns it. Every other path, including all
 shared infrastructure and anything new, affects every suite. So does any event that is not a pull request, a
 release candidate, or a failure to work out what changed.
+
+A merge commit on main is selected like the pull request it merges, and not run at all by a workflow whose
+pull request run already passed on the identical tree (#463). Daily runs cover everything.
 """
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
+import json
 import os
 import subprocess
 import sys
 
 # agentworks_unit is the AgentWorks unit job, which also runs commerce recovery and deployment tests.
-SUITES = ("payroll", "commerce", "commerce_foundation", "erpnext_image", "agentworks", "agentworks_unit",
-          "host_recovery")
-ALL = frozenset(SUITES)
+# payroll_release adds the pinned version matrix and the release image stage to payroll. commerce_repeat adds the
+# second Appsmith publish runner to commerce.
+SUITES = ("payroll", "payroll_release", "commerce", "commerce_repeat", "commerce_foundation", "erpnext_image",
+          "agentworks", "agentworks_unit", "host_recovery")
+EVERYTHING = frozenset(SUITES)
+# What a pull request runs for shared or unknown paths. The repeat run looks for flakiness, not for a defect in
+# the change, so only daily, manual and release runs and changes to its harness include it.
+ALL = EVERYTHING - {"commerce_repeat"}
 NONE = frozenset()
 
 
@@ -29,14 +39,18 @@ AGENTWORKS = ("agentworks", "agentworks_unit")
 COMMERCE = ("commerce", "commerce_foundation", "host_recovery", "agentworks_unit")
 
 
+# Parts of a Frappe application that decide what the image builds, installs or migrates.
+PACKAGING = ("*hooks.py", "*/public/*", "*patches*", "*install.py", "*modules.txt", "MANIFEST.in")
+
+
 # First match wins. In a pattern "*" also crosses "/".
 RULES: tuple[tuple[frozenset, tuple[str, ...]], ...] = (
     # Release candidates and the selection itself are never narrowed.
-    (ALL, ("VERSION", "releases/v*", "releases/[0-9]*", "scripts/ci_change_impact.py",
+    (EVERYTHING, ("VERSION", "releases/v*", "releases/[0-9]*", "scripts/ci_change_impact.py",
            ".github/workflows/change-impact.yml", "tests/test_ci_change_impact.py")),
     # A workflow affects the suites it runs.
-    (only("payroll"), (".github/workflows/erpnext-payroll-acceptance.yml",)),
-    (only("commerce"), (".github/workflows/commerce-integration.yml",)),
+    (only("payroll", "payroll_release"), (".github/workflows/erpnext-payroll-acceptance.yml",)),
+    (only("commerce", "commerce_repeat"), (".github/workflows/commerce-integration.yml",)),
     (only("commerce_foundation"), (".github/workflows/commerce-foundation.yml",)),
     (only("erpnext_image"), (".github/workflows/erpnext-image.yml",)),
     (only(*AGENTWORKS), (".github/workflows/agentworks.yml",)),
@@ -58,15 +72,20 @@ RULES: tuple[tuple[frozenset, tuple[str, ...]], ...] = (
         "tests/test_*authz*", "tests/test_github_broker*", "tests/fixtures/omnigent_migration/*")),
     # Documentation is covered by the documentation and release workflows.
     (NONE, ("*.md", "docs/*")),
-    # ERPNext applications share one image, so their changes also run the image suite.
+    # ERPNext applications share one image. Only what changes how it is built, installed or served runs the image
+    # suites; the payroll and commerce suites test the application code itself.
     (ALL, ("erpnext/apps/*/pyproject.toml", "erpnext/apps/*/setup.py", "erpnext/apps/*/requirements*.txt")),
-    (only("payroll", "erpnext_image"), (
-        "erpnext/apps/rootedops_payroll/*", "erpnext/client_scripts/*payroll*", "erpnext/scripts/*payroll*")),
+    (only("payroll", "payroll_release", "erpnext_image"), tuple(
+        f"erpnext/apps/rootedops_payroll/{part}" for part in PACKAGING)),
+    (only("payroll", "payroll_release"), ("scripts/payroll_release_image_acceptance.sh",)),
+    (only(*COMMERCE, "erpnext_image"), tuple(f"erpnext/apps/rootedops_commerce/{part}" for part in PACKAGING)),
     (only("payroll"), (
+        "erpnext/apps/rootedops_payroll/*", "erpnext/client_scripts/*payroll*", "erpnext/scripts/*payroll*",
         "scripts/payroll_*", "scripts/check_fiscal_year_readiness.py", "tests/browser/payroll_*",
         "tests/test_payroll*", "tests/test_fiscal_year_readiness.py",
         "n8n/SignatureGate - Cash Deposit to ERPNext.json", "n8n/SignatureGate - ERP Bank Accounts.json")),
-    (only(*COMMERCE, "erpnext_image"), ("erpnext/apps/rootedops_commerce/*",)),
+    (only(*COMMERCE), ("erpnext/apps/rootedops_commerce/*",)),
+    (only(*COMMERCE, "commerce_repeat"), ("scripts/commerce_appsmith_publish*", "scripts/commerce_woo_webhook_ci.sh")),
     (only(*COMMERCE), ("wordpress/*", "integrations/commerce/*")),
     # Only the suites that run make.
     (only("commerce_foundation", "host_recovery"), ("Makefile",)),
@@ -79,6 +98,10 @@ RULES: tuple[tuple[frozenset, tuple[str, ...]], ...] = (
 )
 
 
+# Older evidence may predate drift in the runner or upstream images.
+EVIDENCE_AGE = timedelta(days=7)
+
+
 def affected(path: str) -> frozenset:
     for suites, patterns in RULES:
         if any(fnmatchcase(path, pattern) for pattern in patterns):
@@ -88,7 +111,7 @@ def affected(path: str) -> frozenset:
 
 def select(paths: list[str]) -> frozenset:
     if not paths:  # nothing to go on
-        return ALL
+        return EVERYTHING
     return frozenset().union(*(affected(path) for path in paths))
 
 
@@ -99,15 +122,65 @@ def changed_paths(base: str, head: str) -> list[str]:
     return [p for p in output.decode("utf-8", "surrogateescape").split("\0") if p]
 
 
-def decide(event: str, head_ref: str, base: str = "HEAD^1", head: str = "HEAD") -> tuple[frozenset, str]:
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def api(path: str) -> dict:
+    return json.loads(subprocess.run(["gh", "api", path], check=True, capture_output=True, text=True).stdout)
+
+
+def reusable_evidence(repo: str, workflow: str, tested: str, now: datetime | None = None, get=api) -> str:
+    """The URL of a pull request run of this workflow that already proves the commit ``tested``, or "".
+
+    Only the newest run of that commit counts. It must come from this repository, be recent, and have run every
+    job successfully: a skipped, canceled or failed job is not evidence.
+    """
+    found = get(f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={tested}&event=pull_request&per_page=20")
+    runs = sorted(found.get("workflow_runs", []), key=lambda run: run["created_at"], reverse=True)
+    if not runs:
+        return ""
+    run = runs[0]
+    age = (now or datetime.now(timezone.utc)) - datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+    if (run["head_sha"] != tested or run["conclusion"] != "success" or age > EVIDENCE_AGE
+            or (run.get("head_repository") or {}).get("full_name") != repo):
+        return ""
+    jobs = get(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")
+    if not jobs["jobs"] or jobs["total_count"] > len(jobs["jobs"]):
+        return ""
+    return run["html_url"] if all(job["conclusion"] == "success" for job in jobs["jobs"]) else ""
+
+
+def main_merge(before: str, head: str) -> tuple[frozenset, str]:
+    """A push to main. Anything but one merge commit onto the previous tip gets full coverage."""
+    try:
+        parents = git("rev-list", "--parents", "-n", "1", head).split()[1:]
+        if len(parents) != 2 or parents[0] != before:
+            return EVERYTHING, "not a single merge onto the previous tip: full coverage"
+        suites = select(changed_paths(parents[0], head))
+        # The merge is the tree the pull request head carried, so its pull request runs tested exactly this.
+        if git("rev-parse", f"{head}^{{tree}}") == git("rev-parse", f"{parents[1]}^{{tree}}"):
+            workflow = os.environ["GITHUB_WORKFLOW_REF"].split("@")[0].rsplit("/", 1)[-1]
+            url = reusable_evidence(os.environ["GITHUB_REPOSITORY"], workflow, parents[1])
+            if url:
+                return NONE, f"identical tree already passed in {url}"
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+        return EVERYTHING, f"the merge could not be examined ({exc}): full coverage"
+    return suites, "merge to main: the suites the merged change affects"
+
+
+def decide(event: str, head_ref: str, base: str = "HEAD^1", head: str = "HEAD", ref: str = "",
+           before: str = "") -> tuple[frozenset, str]:
+    if event == "push" and ref == "refs/heads/main":
+        return main_merge(before, head)
     if event != "pull_request":
-        return ALL, f"{event or 'unknown'} event: full coverage"
+        return EVERYTHING, f"{event or 'unknown'} event: full coverage"
     if head_ref.startswith("release/"):
-        return ALL, "release candidate branch: full coverage"
+        return EVERYTHING, "release candidate branch: full coverage"
     try:
         paths = changed_paths(base, head)
     except (OSError, subprocess.CalledProcessError) as exc:
-        return ALL, f"the change could not be read ({exc}): full coverage"
+        return EVERYTHING, f"the change could not be read ({exc}): full coverage"
     return select(paths), "\n".join(f"{p}: {', '.join(sorted(affected(p))) or 'no suite'}" for p in paths)
 
 
@@ -118,7 +191,8 @@ def main(argv=None) -> int:
     parser.add_argument("--base", default="HEAD^1", help="on a pull request's merge commit, the base branch")
     parser.add_argument("--head", default="HEAD")
     args = parser.parse_args(argv)
-    suites, reason = decide(args.event, args.head_ref, args.base, args.head)
+    suites, reason = decide(args.event, args.head_ref, args.base, args.head,
+                            os.environ.get("GITHUB_REF", ""), os.environ.get("PUSH_BEFORE", ""))
     print(reason, file=sys.stderr)
     for suite in SUITES:
         print(f"{suite}={'true' if suite in suites else 'false'}")

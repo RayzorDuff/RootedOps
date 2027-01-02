@@ -1,11 +1,14 @@
 """Selection of CI suites, and the gates that keep a selected suite from being skipped silently."""
+from datetime import datetime, timezone
 import importlib.util
 import itertools
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -14,16 +17,26 @@ SPEC = importlib.util.spec_from_file_location("ci_change_impact", ROOT / "script
 impact = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(impact)
 
-ALL = set(impact.SUITES)
+ALL = set(impact.ALL)  # what a pull request runs for a shared path
+EVERYTHING = set(impact.SUITES)
 CASES = {
     "AgentWorks only": (["scripts/agentworks_chat.py", "tests/test_agentworks_chat.py",
                          "docker/omnigent/enforcement/rootedops_authz.py", "docs/agentworks/CHANGELOG.md"],
                         {"agentworks", "agentworks_unit"}),
     "payroll only": (["erpnext/apps/rootedops_payroll/rootedops_payroll/services/payroll_engine.py",
-                      "scripts/payroll_acceptance_ci.sh"], {"payroll", "erpnext_image"}),
+                      "scripts/payroll_acceptance_ci.sh"], {"payroll"}),
+    "payroll packaging": (["erpnext/apps/rootedops_payroll/rootedops_payroll/hooks.py"],
+                          {"payroll", "payroll_release", "erpnext_image"}),
+    "payroll migration": (["erpnext/apps/rootedops_payroll/rootedops_payroll/patches/v1/backfill.py"],
+                          {"payroll", "payroll_release", "erpnext_image"}),
+    "commerce packaging": (["erpnext/apps/rootedops_commerce/rootedops_commerce/public/js/order.js"],
+                           {"commerce", "commerce_foundation", "erpnext_image", "host_recovery", "agentworks_unit"}),
     "commerce only": (["integrations/commerce/cash_orders.py",
                        "erpnext/apps/rootedops_commerce/rootedops_commerce/routine_cash.py"],
-                      {"commerce", "commerce_foundation", "erpnext_image", "host_recovery", "agentworks_unit"}),
+                      {"commerce", "commerce_foundation", "host_recovery", "agentworks_unit"}),
+    "Appsmith publish harness": (["scripts/commerce_appsmith_publish/journeys.py"],
+                                 {"commerce", "commerce_repeat", "commerce_foundation", "host_recovery",
+                                  "agentworks_unit"}),
     "SignatureGate only": (["scripts/signaturegate_deploy.py", "config/signaturegate/flows.json",
                             ".github/workflows/signaturegate-deployment.yml"], set()),
     "coordinated deployment tooling": (["scripts/deployment_orchestrator.py", "tests/signaturegate_acceptance.py"],
@@ -38,8 +51,8 @@ CASES = {
     "shared image": (["docker/erpnext-custom.Dockerfile"], ALL),
     "a path no rule knows": (["scripts/something_new.py"], ALL),
     "documentation with one shared file": (["README.md", "linode_bootstrap.sh"], ALL),
-    "the selection itself": (["scripts/ci_change_impact.py"], ALL),
-    "a release version": (["VERSION"], ALL),
+    "the selection itself": (["scripts/ci_change_impact.py"], EVERYTHING),
+    "a release version": (["VERSION"], EVERYTHING),
 }
 
 
@@ -51,10 +64,20 @@ class SelectionTests(unittest.TestCase):
 
     def test_anything_but_an_ordinary_pull_request_runs_everything(self):
         for event in ("push", "schedule", "workflow_dispatch", "merge_group", ""):
-            self.assertEqual(set(impact.decide(event, "")[0]), ALL, event)
-        self.assertEqual(set(impact.decide("pull_request", "release/agentworks-0.1.3")[0]), ALL)
-        self.assertEqual(set(impact.decide("pull_request", "topic", "no-such-revision", "HEAD")[0]), ALL)
-        self.assertEqual(set(impact.select([])), ALL)
+            self.assertEqual(set(impact.decide(event, "")[0]), EVERYTHING, event)
+        self.assertEqual(set(impact.decide("pull_request", "release/agentworks-0.1.3")[0]), EVERYTHING)
+        self.assertEqual(set(impact.decide("pull_request", "topic", "no-such-revision", "HEAD")[0]), EVERYTHING)
+        self.assertEqual(set(impact.select([])), EVERYTHING)
+        self.assertEqual(set(impact.decide("push", "", ref="refs/heads/release/1.9")[0]), EVERYTHING)
+
+    def test_host_recovery_never_runs_without_the_commerce_tests_it_relies_on(self):
+        for paths, _expected in CASES.values():
+            selected = impact.select(paths)
+            if "host_recovery" in selected:
+                self.assertIn("commerce_foundation", selected, paths)
+        for suites, patterns in impact.RULES:
+            if "host_recovery" in suites and patterns != (".github/workflows/host-recovery.yml",):
+                self.assertIn("commerce_foundation", suites, patterns)
 
     def test_every_file_a_workflow_reaches_selects_its_suite(self):
         tracked = set(subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True,
@@ -80,6 +103,77 @@ class SelectionTests(unittest.TestCase):
                                  capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(sorted(run), ["docs/shared.py", "shared.py"])
         self.assertEqual(set(impact.select(run)), ALL)
+
+
+class ReusedEvidenceTests(unittest.TestCase):
+    NOW = datetime(2027, 1, 2, 12, tzinfo=timezone.utc)
+    SHA = "a" * 40
+
+    def run_record(self, **changes):
+        return {"id": 1, "head_sha": self.SHA, "conclusion": "success", "created_at": "2027-01-02T06:00:00Z",
+                "html_url": "https://example.invalid/run/1", "head_repository": {"full_name": "o/r"}} | changes
+
+    def evidence(self, runs, jobs=("success", "success"), total=None):
+        def get(path):
+            if "/workflows/" in path:
+                return {"workflow_runs": runs}
+            return {"total_count": len(jobs) if total is None else total,
+                    "jobs": [{"conclusion": c} for c in jobs]}
+        return impact.reusable_evidence("o/r", "x.yml", self.SHA, self.NOW, get)
+
+    def test_a_complete_recent_run_of_the_same_commit_is_evidence(self):
+        self.assertEqual(self.evidence([self.run_record()]), "https://example.invalid/run/1")
+
+    def test_anything_less_is_not(self):
+        cases = {"no run": [], "failed": [self.run_record(conclusion="failure")],
+                 "canceled": [self.run_record(conclusion="cancelled")],
+                 "running": [self.run_record(conclusion=None)],
+                 "another commit": [self.run_record(head_sha="b" * 40)],
+                 "a fork": [self.run_record(head_repository={"full_name": "fork/r"})],
+                 "stale": [self.run_record(created_at="2026-12-20T00:00:00Z")],
+                 "a newer failure": [self.run_record(), self.run_record(conclusion="failure", id=2,
+                                                                        created_at="2027-01-02T07:00:00Z")]}
+        for name, runs in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.evidence(runs), "")
+        for jobs in (("success", "skipped"), ("success", "failure"), ()):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(self.evidence([self.run_record()], jobs), "")
+        self.assertEqual(self.evidence([self.run_record()], total=101), "")
+
+    def test_a_merge_to_main(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def git(*args):
+                return subprocess.run(["git", "-C", folder, "-c", "user.name=t", "-c",
+                                       "user.email=t@example.invalid", *args],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(name):
+                (Path(folder) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(folder) / name).write_text(name)
+                git("add", "-A"), git("commit", "-qm", name)
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q", "-b", "main")
+            before = commit("base")
+            git("checkout", "-qb", "topic")
+            head = commit("erpnext/client_scripts/payroll_entry.js")
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+            with mock.patch.object(impact, "git", lambda *a: git(*a)), \
+                    mock.patch.object(impact, "changed_paths",
+                                      lambda b, h: git("diff", "--name-only", b, h).splitlines()), \
+                    mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r",
+                                                 "GITHUB_WORKFLOW_REF": "o/r/.github/workflows/x.yml@refs/heads/main"}):
+                for found, expected in (("url", set()), ("", {"payroll"})):
+                    with mock.patch.object(impact, "reusable_evidence", return_value=found) as search:
+                        self.assertEqual(set(impact.main_merge(before, "HEAD")[0]), expected)
+                        search.assert_called_once_with("o/r", "x.yml", head)
+                # Evidence that cannot be read, or a push that is not that one merge, runs everything.
+                with mock.patch.object(impact, "reusable_evidence", side_effect=OSError("no gh")):
+                    self.assertEqual(set(impact.main_merge(before, "HEAD")[0]), EVERYTHING)
+                self.assertEqual(set(impact.main_merge("0" * 40, "HEAD")[0]), EVERYTHING)
+                self.assertEqual(set(impact.main_merge(before, head)[0]), EVERYTHING)
 
 
 # Each selector, its workflow and the job it starts (None: every job of the workflow).

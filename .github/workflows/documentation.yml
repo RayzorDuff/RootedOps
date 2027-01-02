@@ -4,6 +4,10 @@ on:
     paths: ['**/*.md', 'docs/**', 'doc/**', 'erpnext/CHATGPT_HANDOFF*', 'config/deployment/**', 'tests/fixtures/**', 'releases/archive/**', 'scripts/check_documentation.py', 'scripts/validate_release.py', 'scripts/prepare_release.py', 'scripts/validate_coordinated_release.py', '.github/workflows/documentation.yml']
 permissions:
   contents: read
+concurrency:
+  # A newer push to a pull request cancels its older run. Every other run has its own group and is never canceled.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   documentation:
     runs-on: ubuntu-latest

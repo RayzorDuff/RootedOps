@@ -5,30 +5,32 @@ on:
   push:
     branches: [main, 'release/**']
   schedule:
-    - cron: '17 7 * * 1'  # weekly full run
+    - cron: '17 7 * * *'  # daily full run
   workflow_dispatch:
 permissions:
+  actions: read  # change impact looks for earlier evidence on main
   contents: read
 concurrency:
-  group: erpnext-payroll-acceptance-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request cancels its older run. Every other run has its own group and is never canceled.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   impact:
     uses: ./.github/workflows/change-impact.yml
   versions:
     needs: impact
     if: needs.impact.outputs.payroll == 'true'
-    name: Payroll lifecycle (${{ matrix.name }} versions)
+    name: Payroll lifecycle (${{ matrix.versions.name }} versions)
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # What was recorded on the production installation.
-          - {name: recorded, image: 'frappe/erpnext:v16.13.0', hrms: be4178aa04054ceece66d2c9ea157552962bd663,
-             ess: e13041752c1a218d6954ce9d7a2145031e762fa6, upgrade: true}
-          # What a clean installation pins (scripts/host_recovery.py). The earlier release cannot create
-          # salary slips on this HRMS, so the upgrade proof runs on the recorded versions.
-          - {name: pinned, image: '', hrms: '', ess: '', upgrade: false}
+        # "recorded": what was recorded on the production installation. "pinned": what a clean installation pins
+        # (scripts/host_recovery.py); the earlier release cannot create salary slips on that HRMS, so the upgrade
+        # proof runs on the recorded versions. A pull request adds "pinned" only for packaging changes.
+        versions: >-
+          ${{ fromJSON(needs.impact.outputs.payroll_release == 'true'
+          && '[{"name":"recorded","image":"frappe/erpnext:v16.13.0","hrms":"be4178aa04054ceece66d2c9ea157552962bd663","ess":"e13041752c1a218d6954ce9d7a2145031e762fa6","upgrade":true},{"name":"pinned","image":"","hrms":"","ess":"","upgrade":false}]'
+          || '[{"name":"recorded","image":"frappe/erpnext:v16.13.0","hrms":"be4178aa04054ceece66d2c9ea157552962bd663","ess":"e13041752c1a218d6954ce9d7a2145031e762fa6","upgrade":true}]') }}
     # Pinned: the browser dependencies must be installable on the runner.
     runs-on: ubuntu-24.04
     # The image build includes the front-end asset build; 45 minutes left no room on a slow runner.
@@ -57,7 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           pin() { python3 -c "import sys; sys.path.insert(0,'scripts'); import host_recovery as h; print(getattr(h, sys.argv[1]))" "$1"; }
-          image='${{ matrix.image }}'; hrms='${{ matrix.hrms }}'; ess='${{ matrix.ess }}'
+          image='${{ matrix.versions.image }}'; hrms='${{ matrix.versions.hrms }}'; ess='${{ matrix.versions.ess }}'
           docker build -f docker/erpnext-custom.Dockerfile -t payroll-acceptance \
             --build-arg ERPNEXT_BASE_IMAGE="${image:-$(pin ERPNEXT_BASE_IMAGE_PIN)}" \
             --build-arg ERPNEXT_HRMS_BRANCH="${hrms:-$(pin ERPNEXT_HRMS_PIN)}" \
@@ -73,12 +75,12 @@ jobs:
           docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh prepare
           docker exec payroll bash -c 'cd /home/frappe/frappe-bench && bench version'
       - name: Earlier release - seed the incident and show the regression tests fail
-        if: matrix.upgrade
+        if: matrix.versions.upgrade
         run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh earlier-release
       - name: Clean installation - lifecycle, fault injection and notifications
         run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh clean-install
       - name: Restored and upgraded installation
-        if: matrix.upgrade
+        if: matrix.versions.upgrade
         run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh restored-upgrade
       - name: Existing payroll app tests
         run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh unit
@@ -98,15 +100,17 @@ jobs:
           mkdir -p payroll-results
           docker cp payroll:/tmp/results/. payroll-results/ || true
       - name: Release image in the production services, after container recreation
+        if: needs.impact.outputs.payroll_release == 'true'
         run: |
           docker rm -f payroll
           PAYROLL_NATIVE_CI=1 bash scripts/payroll_release_image_acceptance.sh payroll-acceptance payroll-results/release-image
       - uses: actions/upload-artifact@v4
-        if: always()
+        # Diagnosis of a failure, and the record of a daily, manual or release run.
+        if: failure() || github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')
         with:
-          name: payroll-acceptance-${{ matrix.name }}
+          name: payroll-acceptance-${{ matrix.versions.name }}
           path: payroll-results
-          retention-days: 14
+          retention-days: 7
   lifecycle:
     # One stable name. It passes only when the selection succeeded and every job did what the selection asked:
     # succeeded when the suite is affected, was skipped when it is not.

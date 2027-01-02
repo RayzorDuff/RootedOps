@@ -1,5 +1,7 @@
 name: Commerce reboot acceptance
 on:
+  schedule:
+    - cron: '13 13 * * 0'  # weekly reboot, restore and clone rehearsal
   workflow_dispatch:
 permissions:
   contents: read

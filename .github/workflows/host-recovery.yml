@@ -4,10 +4,15 @@ on:
   push:
     branches: [main, 'release/**']
   schedule:
-    - cron: '47 8 * * 1'  # weekly full run
+    - cron: '47 11 * * *'  # daily full run
   workflow_dispatch:
 permissions:
+  actions: read  # change impact looks for earlier evidence on main
   contents: read
+concurrency:
+  # A newer push to a pull request cancels its older run. Every other run has its own group and is never canceled.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   impact:
     uses: ./.github/workflows/change-impact.yml
@@ -30,7 +35,7 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_recovery_bundle.py' -v
       - run: python -m unittest discover -s tests -p 'test_test3_backup.py' -v
       - run: python -m unittest discover -s tests -p 'test_compare_test3_sql.py' -v
-      - run: make commerce-test
+      # "make commerce-test" runs in Commerce foundation, which every change that selects this job also selects.
       - run: bash -n linode_bootstrap.sh backup/*.sh
       - run: python -m py_compile scripts/host_recovery.py scripts/full_restore.py scripts/recovery_bundle.py
       - run: python scripts/host_recovery.py prepare "$RUNNER_TEMP/rootedops-recovery"

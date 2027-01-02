@@ -4,10 +4,15 @@ on:
   push:
     branches: [main, 'release/**']
   schedule:
-    - cron: '7 8 * * 1'  # weekly full run
+    - cron: '7 11 * * *'  # daily full run
   workflow_dispatch:
 permissions:
+  actions: read  # change impact looks for earlier evidence on main
   contents: read
+concurrency:
+  # A newer push to a pull request cancels its older run. Every other run has its own group and is never canceled.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   impact:
     uses: ./.github/workflows/change-impact.yml

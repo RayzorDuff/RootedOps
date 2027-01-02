@@ -4,10 +4,15 @@ on:
   push:
     branches: [main, 'release/**']
   schedule:
-    - cron: '27 8 * * 1'  # weekly full run
+    - cron: '27 9 * * *'  # daily full run
   workflow_dispatch:
 permissions:
+  actions: read  # change impact looks for earlier evidence on main
   contents: read
+concurrency:
+  # A newer push to a pull request cancels its older run. Every other run has its own group and is never canceled.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   impact:
     uses: ./.github/workflows/change-impact.yml
@@ -27,9 +32,10 @@ jobs:
           ERPNEXT_PARITY_ACCEPTANCE: '1'
           EVIDENCE_DIR: ${{ runner.temp }}/erpnext-evidence
         run: bash scripts/erpnext_parity_acceptance.sh
-      - if: always()
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
+        if: failure() || github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')
         with:
+          retention-days: 7
           name: erpnext-parity-evidence
           path: ${{ runner.temp }}/erpnext-evidence
           if-no-files-found: warn
