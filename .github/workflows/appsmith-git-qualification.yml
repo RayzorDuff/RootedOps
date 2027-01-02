@@ -1,0 +1,50 @@
+name: Appsmith Git qualification
+# Isolated qualification of in-place native Git connection (MushroomProcess #219), which the deployment
+# needs before it can treat Git Pull and Deploy as the routine publication route. Disposable runner only.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/appsmith-git-qualification.yml']
+permissions:
+  contents: read
+jobs:
+  git-qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: e2e_owner
+          POSTGRES_PASSWORD: synthetic-ci-only
+        ports: ['5432:5432']
+        options: --health-cmd="pg_isready -U e2e_owner -d postgres" --health-interval=5s --health-retries=12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: e2e_owner
+      PGPASSWORD: synthetic-ci-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: RayzorDuff/MushroomProcess
+          ref: 0b44337899c5c635cdc09a1b3ea70b33f3a3b03f
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright==1.55.0 && playwright install --with-deps chromium
+      # The committed export has objects sharing one gitSyncId, which loses a query on Pull (#219).
+      - run: python3 e2e/appsmith/unique_sync_ids.py appsmith/MushroomProcess.json appsmith/qualification-copy.json
+      - name: Connect the imported application to a disposable Git server in place
+        run: >-
+          E2E_EXPORT=appsmith/qualification-copy.json
+          E2E_DATABASES=e2e_git E2E_JOURNEYS=navigation E2E_AFTER='python3 e2e/appsmith/git_connect.py'
+          E2E_OUT="$RUNNER_TEMP/appsmith-git" e2e/appsmith/run.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appsmith-git-qualification
+          path: ${{ runner.temp }}/appsmith-git
+          if-no-files-found: warn
+          retention-days: 14
