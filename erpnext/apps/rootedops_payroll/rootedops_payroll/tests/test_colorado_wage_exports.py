@@ -169,6 +169,19 @@ class TestRefusals(ExportCase):
                 self.refused(str(self.root / folder / "wages.csv"))
         self.assertFalse((self.root / "sites/example/public/new").exists())
 
+    def test_app_folders_linked_into_assets_are_refused(self):
+        """sites/assets/<app> is a link on a bench; the file would be served although its path is elsewhere."""
+        public = self.root / "apps/frappe/frappe/public"
+        public.mkdir(parents=True)
+        elsewhere = self.root / "linked-elsewhere"
+        elsewhere.mkdir()
+        os.symlink(public, self.root / "sites/assets/frappe")
+        os.symlink(elsewhere, self.root / "sites/assets/other")
+        for folder in ("sites/assets/frappe", "apps/frappe/frappe/public/new", "linked-elsewhere"):
+            with self.subTest(folder=folder):
+                self.refused(str(self.root / folder / "wages.csv"))
+        self.assertFalse((public / "new").exists())
+
     def test_relative_paths_and_existing_files_are_refused(self):
         self.refused("wages.csv")
         (self.root / "private").mkdir()
