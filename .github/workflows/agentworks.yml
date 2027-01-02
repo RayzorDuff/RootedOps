@@ -80,6 +80,10 @@ jobs:
           OMNIGENT_SKIP_WEB_UI=true "$RUNNER_TEMP/omnigent/bin/pip" install --quiet \
             "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
       - run: python scripts/agentworks_omnigent_acceptance.py --omnigent "$RUNNER_TEMP/omnigent/bin/omnigent"
+      # What each worker identity can reach, on every route the pinned server publishes, with real host
+      # daemons and synthetic conversations (#368, #335).
+      - name: Conversation isolation between identities
+        run: python scripts/agentworks_isolation_acceptance.py --omnigent "$RUNNER_TEMP/omnigent/bin/omnigent"
       # Chat agents and scoped recall with the pinned Dejavu release and a stand-in model (#368, #208).
       - run: sudo apt-get install -y sqlite3
       - run: bash scripts/install_agentworks_memory.sh --root "$RUNNER_TEMP/memory"
