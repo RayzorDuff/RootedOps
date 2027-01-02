@@ -484,6 +484,22 @@ add_filter('posts_where', static function ($where, $query) {
     return $hidden ? $where . " AND {$GLOBALS['wpdb']->posts}.ID NOT IN (" . implode(',', $hidden) . ')' : $where;
 }, 10, 2);
 
+// Two editing paths read pages past the filter above. XML-RPC's page list queries the table directly, and the
+// classic editor's link search suppresses query filters.
+add_filter('xmlrpc_methods', static function ($methods) {
+    if (rootedops_oidc_pilot_enabled()) {
+        unset($methods['wp.getPageList']);
+    }
+    return $methods;
+});
+add_filter('wp_link_query_args', static function ($query) {
+    $hidden = rootedops_oidc_hidden_board_page_ids();
+    if ($hidden) {
+        $query['post__not_in'] = array_merge((array) ($query['post__not_in'] ?? []), $hidden);
+    }
+    return $query;
+});
+
 add_filter('get_pages', static function ($pages) {
     $hidden = rootedops_oidc_hidden_board_page_ids();
     return $hidden ? array_values(array_filter((array) $pages, static fn($page) => !in_array((int) $page->ID, $hidden, true))) : $pages;
@@ -505,6 +521,13 @@ add_filter('rest_request_before_callbacks', static function ($response, $handler
 add_filter('oembed_response_data', static function ($data, $post) {
     return rootedops_oidc_board_page_hidden($post->ID) ? false : $data;
 }, 99, 2);
+
+// A page reached by ID prints its own link (canonical, oEmbed discovery, feeds), which names it. Write the numeric
+// form for hidden pages below the board; the board's own address is not a secret.
+add_filter('page_link', static function ($link, $id, $sample = false) {
+    return !$sample && rootedops_oidc_board_page_hidden($id) && get_post((int) $id)?->post_parent
+        ? home_url('/?page_id=' . (int) $id) : $link;
+}, 10, 3);
 
 // ?page_id= and guessed slugs must not answer with the real address.
 add_filter('redirect_canonical', static function ($url) {

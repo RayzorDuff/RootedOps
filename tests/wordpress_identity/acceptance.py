@@ -17,6 +17,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import xmlrpc.client
 
 BASE = "http://127.0.0.1:8088"
 WORK = pathlib.Path(os.environ["IDENTITY_TEST_DIR"])
@@ -218,6 +219,81 @@ class BoardBoundary(Case):
         for login in ("admin", "legacy"):
             with self.subTest(login=login):
                 self.assertAllowed(Browser().password(login))
+
+
+@unittest.skipIf(OTHER_SITE, "Board site only")
+class EditorBoundary(Case):
+    """The Editor role edits the site and gets nothing of the board, by viewing or by editing (#150)."""
+
+    def editor(self):
+        browser = Browser().password("staff")
+        self.assertTrue(browser.signed_in())
+        return browser
+
+    def xmlrpc(self, method, *params):
+        body = xmlrpc.client.dumps((1, "staff", "synthetic-password", *params), method).encode()
+        request = urllib.request.Request(BASE + "/xmlrpc.php", data=body, headers={"Content-Type": "text/xml"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read().decode("utf-8", "replace")
+
+    def assertNoSecrets(self, text):
+        for secret in SECRETS:
+            self.assertNotIn(secret, text)
+
+    def test_editor_sees_no_board_page_document_or_listing(self):
+        self.assertDenied(self.editor())
+
+    def test_editor_cannot_open_change_or_delete_a_board_page(self):
+        browser = self.editor()
+        before = {name: json.loads(tool("content", str(self.ids[name]))) for name in ("board", "child")}
+        for name in before:
+            page = self.ids[name]
+            with self.subTest(page=name):
+                for path in (f"/wp-admin/post.php?post={page}&action=edit", f"/wp-admin/revision.php?revision={page}",
+                             f"/?page_id={page}&preview=true"):
+                    reply = browser.get(path)
+                    self.assertNoSecrets(reply.body + reply.location)
+                nonce = browser.get("/wp-admin/admin-ajax.php?action=rest-nonce").body
+                headers = {"X-WP-Nonce": nonce}
+                for method, path, data in (("GET", f"/wp-json/wp/v2/pages/{page}?context=edit", None),
+                                           ("GET", f"/wp-json/wp/v2/pages/{page}/revisions", None),
+                                           ("POST", f"/wp-json/wp/v2/pages/{page}", {"title": "changed"}),
+                                           ("DELETE", f"/wp-json/wp/v2/pages/{page}?force=true", None)):
+                    reply = browser.get(path, data, headers, method)
+                    self.assertIn(reply.status, (401, 403, 404), f"{method} {path}")
+                    self.assertNoSecrets(reply.body)
+        after = {name: json.loads(tool("content", str(self.ids[name]))) for name in before}
+        self.assertEqual(after, before)
+
+    def test_editor_dashboard_and_link_search_name_no_board_page(self):
+        browser = self.editor()
+        listing = browser.get("/wp-admin/edit.php?post_type=page")
+        self.assertEqual(listing.status, 200)
+        self.assertIn("Public page", listing.body)
+        self.assertNoSecrets(listing.body)
+        editing = browser.get(f"/wp-admin/post.php?post={self.ids['public']}&action=edit&classic-editor")
+        self.assertEqual(editing.status, 200)
+        self.assertNoSecrets(editing.body)
+        # The classic editor's link search. Its nonce is printed only where that editor loads.
+        self.assertIsNotNone(nonce := re.search(r'id="_ajax_linking_nonce"[^>]*value="([0-9a-f]+)"', editing.body),
+                             "the editing screen prints no link-search nonce")
+        reply = browser.get("/wp-admin/admin-ajax.php", {"action": "wp-link-ajax", "_ajax_linking_nonce": nonce.group(1)})
+        self.assertIn("Public page", reply.body)
+        self.assertNoSecrets(reply.body)
+
+    def test_editor_gets_no_board_page_through_xml_rpc(self):
+        self.assertIn("faultCode", self.xmlrpc("wp.getPageList"))
+        for method, params in (("wp.getPages", ()), ("wp.getPageList", ()), ("wp.getPosts", ({"post_type": "page"},)),
+                               ("wp.getPost", (self.ids["child"],)), ("wp.getPage", ()),
+                               ("wp.getRevisions", (self.ids["child"],))):
+            with self.subTest(method=method):
+                self.assertNoSecrets(self.xmlrpc(method, *params))
+
+    def test_an_editor_who_is_also_a_director_reads_the_board(self):
+        tool("appoint", "staff")
+        browser = self.editor()
+        self.assertAllowed(browser)
+        self.assertEqual(browser.get(f"/wp-admin/post.php?post={self.ids['child']}&action=edit").status, 200)
 
 
 @unittest.skipIf(OTHER_SITE, "Board site only")

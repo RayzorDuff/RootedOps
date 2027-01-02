@@ -6,6 +6,8 @@ on:
       - "wordpress/plugins/rootedpsyche-board-library/**"
       - "scripts/wordpress_auth_*.php"
       - "tests/test_wordpress_authentik_pilot.php"
+      - "tests/test_rootedpsyche_board_*.php"
+      - "tests/wordpress_identity/**"
       - ".github/workflows/wordpress-auth-pilot.yml"
   push:
     branches: [main]
@@ -14,6 +16,8 @@ on:
       - "wordpress/plugins/rootedpsyche-board-library/**"
       - "scripts/wordpress_auth_*.php"
       - "tests/test_wordpress_authentik_pilot.php"
+      - "tests/test_rootedpsyche_board_*.php"
+      - "tests/wordpress_identity/**"
       - ".github/workflows/wordpress-auth-pilot.yml"
 jobs:
   lint-and-test:
@@ -36,3 +40,57 @@ jobs:
           php -l tests/test_wordpress_authentik_pilot.php
       - name: Pilot group, access and expiry tests
         run: php tests/test_wordpress_authentik_pilot.php
+      - name: Board document resolver tests
+        run: for test in tests/test_rootedpsyche_board_*.php; do php "$test" || exit 1; done
+  native:
+    # The real OpenID Connect and Members plugins on a disposable WordPress; the identity provider is synthetic.
+    name: Native access denial and renewal (WordPress ${{ matrix.wordpress }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The version docker/docker-compose.wordpress.yml installs, and the current release.
+          - {wordpress: 6.8.3, sha256: a163fe8d0d3d89ce00139ca0e0618e109bb7441fae2f733cff6c72fc4d170fb9}
+          - {wordpress: '7.2', sha256: 1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7}
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-ci-only
+          MARIADB_ROOT_HOST: '%'
+          MARIADB_DATABASE: wordpress
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=20
+    env:
+      IDENTITY_TEST_DIR: /tmp/identity-test
+      PHP_CLI_SERVER_WORKERS: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: mysqli, openssl
+          coverage: none
+      - name: Build the disposable site
+        run: bash tests/wordpress_identity/setup.sh "$IDENTITY_TEST_DIR" '${{ matrix.wordpress }}' '${{ matrix.sha256 }}'
+      - name: Board site
+        run: |
+          php -S 127.0.0.1:8088 -t "$IDENTITY_TEST_DIR/site" "$IDENTITY_TEST_DIR/router.php" >"$IDENTITY_TEST_DIR/state/server.log" 2>&1 &
+          server=$!
+          timeout 30 bash -c 'until curl -fsS -o /dev/null http://127.0.0.1:8088/public/; do sleep 1; done'
+          python3 tests/wordpress_identity/acceptance.py
+          kill "$server"
+      - name: The same files on another site
+        env:
+          IDENTITY_TEST_SITE: dankmushrooms
+        run: |
+          php -S 127.0.0.1:8088 -t "$IDENTITY_TEST_DIR/site" "$IDENTITY_TEST_DIR/router.php" >"$IDENTITY_TEST_DIR/state/store.log" 2>&1 &
+          timeout 30 bash -c 'until curl -fsS -o /dev/null http://127.0.0.1:8088/public/; do sleep 1; done'
+          python3 tests/wordpress_identity/acceptance.py
+      - name: Synthetic logs
+        if: failure()
+        run: tail -n 60 "$IDENTITY_TEST_DIR"/state/*.log

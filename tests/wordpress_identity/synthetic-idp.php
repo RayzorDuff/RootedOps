@@ -88,3 +88,6 @@ add_filter('pre_http_request', static function ($result, $args, $url) {
     sleep($delay);
     return $answer;
 }, 10, 3);
+
+// Lets the acceptance run open the classic editor, whose link search reads pages differently from REST.
+add_filter('use_block_editor_for_post', static fn($use) => isset($_GET['classic-editor']) ? false : $use);

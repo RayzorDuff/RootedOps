@@ -44,14 +44,24 @@ def _get_ssn(employee):
     frappe.throw(f"Missing valid SSN for Employee {employee}. Correct the protected Employee record; no file exported.")
 
 
+def published_folders():
+    """Where the web server reads files from. sites/assets holds links into each app's public folder."""
+    sites = Path(frappe.local.sites_path).resolve()
+    assets = sites / "assets"
+    folders = [Path(frappe.get_site_path("public")), assets, *sites.parent.glob("apps/*/*/public")]
+    if assets.is_dir():
+        folders.extend(assets.iterdir())
+    return [folder.resolve() for folder in folders]
+
+
 def private_output(output_path):
     """A new file outside everything the web server publishes; its folder is private when created here."""
     output = Path(output_path)
     if not output.is_absolute():
         frappe.throw("output_path must be an absolute path inside the trusted ERPNext server")
     output = output.parent.resolve() / output.name
-    for published in (frappe.get_site_path("public"), os.path.join(frappe.local.sites_path, "assets")):
-        if output.is_relative_to(Path(published).resolve()):
+    for published in published_folders():
+        if output.is_relative_to(published):
             frappe.throw("output_path is published by the web server. Use a private folder; no file created.")
     if os.path.lexists(output):
         frappe.throw("Output already exists; use a new private path")
