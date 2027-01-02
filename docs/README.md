@@ -33,6 +33,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Host capacity, admission and reconciliation](operations/agentworks-capacity.md)
 - [Session Stop, Archive, Delete and workspace reclamation](operations/agentworks-session-lifecycle.md)
 - [Chat, history search and ChatGPT import](operations/agentworks-chat.md)
+- [Keep conversations away from worker accounts](operations/agentworks-isolation.md)
 - [Isolated AgentWorks worker containers](operations/agentworks-workers.md) (release candidate)
 - [Retiring legacy workspaces and Mac-AI](operations/agentworks-workspace-retirement.md)
 - [Moving work to another worker, and finding earlier work](operations/agentworks-reassignment.md)

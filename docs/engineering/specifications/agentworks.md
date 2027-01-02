@@ -102,6 +102,10 @@ Omnigent 0.24.0 offers no hook before session creation and no deletion event, an
 - Web search is a separate conversation agent with that one tool and no memory scope. A harness gets it only after it is shown to add nothing else.
 - A conversation deleted or moved out of a scope is removed before that scope is searched again, or the search fails. Deleted imports are not imported again.
 
+## Identities and conversation access
+
+Omnigent authorizes by signed-in identity, and a runner acts as its host's owner. Each worker Linux account therefore uses its own non-administrator identity, and the operator's login is not placed on an account that runs tools. From 0.1.7 the server can enforce this and refuse the rest ([decision](../decisions/agentworks-conversation-isolation.md), [operating guide](../../operations/agentworks-isolation.md)). A project, a Dejavu scope and a prompt are not access boundaries. Any new AgentWorks or automation identity that runs tools is a worker identity; one that reads conversations is named explicitly and reviewed.
+
 ## Maintenance responsibility
 
 AgentWorks is responsible for taking worker infrastructure out of service and returning it safely: holding new assignments, draining active workers, preserving unpublished work, stopping sessions programmatically, finding orphaned or stale processes, reporting resource use, restarting in dependency order, verifying readiness before releasing the hold, and rolling back or recovering from a partial window. Parts exist (launch hold, [session cleanup](../../operations/agentworks-session-lifecycle.md)); no tool does the whole window. [#331](https://github.com/RayzorDuff/RootedOps/issues/331) tracks it. Until then an operator does it by hand and confirms that no session is active before restarting a host service.

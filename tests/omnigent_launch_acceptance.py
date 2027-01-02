@@ -8,7 +8,11 @@ deletion revoking access, and an automation request through approval. GitHub's A
 and the identity provider are stand-ins, and the browser DOM is minimal, so this
 does not qualify a real browser, a native harness or live GitHub access.
 
-Usage: ``omnigent_launch_acceptance.py --omnigent /path/to/venv/bin/omnigent``
+With ``--isolated`` the server enforces conversation isolation and the browser and host are signed in as a
+non-administrator worker identity, which is how a development launch has to be made once it is activated (#368).
+The approver at the identity provider stays a different subject.
+
+Usage: ``omnigent_launch_acceptance.py --omnigent /path/to/venv/bin/omnigent [--isolated]``
 """
 
 import argparse
@@ -47,6 +51,7 @@ br, run, ONE = fx.br, fx.run, fx.ONE
 GitHandler = fx.fx.GitHandler
 HOST_ID = f"{1:032x}"
 APPROVER, PASSWORD = "operator", "synthetic-password-1234"
+WORKER = "ai-synthetic"
 TASK = "Synthetic zebrafinch task: report the README."
 
 
@@ -59,7 +64,9 @@ def free_port():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--omnigent", required=True)
-    omnigent = Path(parser.parse_args(argv).omnigent)
+    parser.add_argument("--isolated", action="store_true")
+    options = parser.parse_args(argv)
+    omnigent = Path(options.omnigent)
     base = Path(tempfile.mkdtemp(prefix="agentworks-launch-")).resolve()
     home, served, libexec = base / "home", base / "served", base / "libexec"
     for path in (home, base / "data", base / "config", served, libexec / "shims", base / "bin"):
@@ -177,6 +184,12 @@ def main(argv=None):
                       OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME=APPROVER,
                       OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD=PASSWORD)
 
+    if options.isolated:
+        policy = base / "isolation.json"
+        policy.write_text(json.dumps({"kind": "rootedops.isolation_policy", "schema_version": 1,
+                                      "operators": [APPROVER], "workers": [WORKER]}))
+        server_env.update(ROOTEDOPS_ISOLATION="enforce", ROOTEDOPS_ISOLATION_POLICY=str(policy))
+
     def spawn(name, args, env):
         with open(base / f"{name}.log", "w") as out:
             processes.append(subprocess.Popen(args, env=env, stdout=out, stderr=subprocess.STDOUT, cwd="/",
@@ -204,11 +217,22 @@ def main(argv=None):
         login = fake.wait(lambda: request("POST", "/auth/login",
                                           {"username": APPROVER, "password": PASSWORD})[0] == 200)
         expect("a real server with authentication and the launch route starts", login)
+        user = APPROVER
+        if options.isolated:  # the administrator creates the worker, then the browser signs in as it
+            user = WORKER
+            invite = request("POST", "/auth/invite", {})[1]["token"]
+            request("POST", "/auth/register", {"invite": invite, "username": user, "password": PASSWORD},
+                    authenticated=False)
+            jar.clear()
+            signed = request("POST", "/auth/login", {"username": user, "password": PASSWORD})
+            expect("the browser is signed in as a worker identity that is not an administrator",
+                   signed[0] == 200 and request("GET", "/v1/me")[1].get("user_id") == user
+                   and not request("GET", "/v1/me")[1].get("is_admin"), request("GET", "/v1/me"))
         cookie = "; ".join(f"{c.name}={c.value}" for c in jar)
         token = next(c.value for c in jar if "session" in c.name)
         # The host connects as the signed-in test user.
         tokens = base / "data/auth_tokens.json"
-        tokens.write_text(json.dumps({url: {"token": token, "user_id": APPROVER, "expires_at": time.time() + 3600}}))
+        tokens.write_text(json.dumps({url: {"token": token, "user_id": user, "expires_at": time.time() + 3600}}))
         tokens.chmod(0o600)
         host_env = dict(common, **fake.model_environment(model_port), OMNIGENT_HOST_ID=HOST_ID,
                         OMNIGENT_HOST_NAME="accept-host", GIT_SSL_CAINFO=str(cert),
@@ -350,6 +374,9 @@ def main(argv=None):
         expect("the request reports its worker, and cannot be approved twice",
                request("POST", "/v1/agentworks/request-status", {"request": first[1]["id"]})[1]["status"] == "active"
                and launch({"host_id": HOST_ID, "agent": agents[fake.AGENT], "request": first[1]["id"]})[0] == 409)
+        if options.isolated:
+            log_text = (base / "server.log").read_text()
+            expect("isolation was enforcing throughout", "isolation active: mode=enforce" in log_text, log_text[:2000])
     except Exception as exc:  # noqa: BLE001 - report with the logs below
         expect("the run completes", False, repr(exc))
     finally:

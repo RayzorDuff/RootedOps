@@ -12,6 +12,20 @@ Every entry that needs an operator action says so.
 
 ## [Unreleased]
 
+## [0.1.7] - not yet released
+
+Conversation isolation between operator and worker identities (#368, #335, #208). Not tagged or deployed. See [release notes](releases/0.1.7.md).
+
+**Operator action:** installations where worker accounts sign in as the operator expose every conversation to every worker. Deploying alone does not change that; follow [the isolation guide](../operations/agentworks-isolation.md).
+
+Changes that apply on deployment without opting in:
+
+- With chat deployed, a chat agent on a host not prepared for it is refused before the session is created.
+
+Added: server isolation gate (`ROOTEDOPS_ISOLATION`), `agentworks_isolation.py check`, `agentworks_chat.py render --provider-host`.
+
+Opt-in: `docker-compose.omnigent-isolation.yml` with `off`, `audit` or `enforce`.
+
 ## [0.1.6] - not yet released
 
 Reliable admission activation, session retirement, workspace reclamation and queued work (#368, #212, #216, #331). Not tagged or deployed. See [release notes](releases/0.1.6.md).

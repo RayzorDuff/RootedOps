@@ -151,7 +151,8 @@ def server_env(specs: list[dict], existing: str) -> str:
 
 
 def manifest(specs: list[dict], texts: dict[str, str], catalog: dict, workspaces: list[str],
-             approved: frozenset[str], claude_hosts: list[str], web_workspaces: list[str] = ()) -> dict:
+             approved: frozenset[str], claude_hosts: list[str], web_workspaces: list[str] = (),
+             provider_hosts: dict[str, list[str]] | None = None) -> dict:
     """What the server admits as a conversation; see rootedops_chat_lock."""
     if set(workspaces) & set(web_workspaces):
         raise ChatError("a web search folder must not also be a chat folder")
@@ -165,10 +166,16 @@ def manifest(specs: list[dict], texts: dict[str, str], catalog: dict, workspaces
         agents[item["name"]] = {
             "config_sha256": hashlib.sha256(texts[item["name"]].encode()).hexdigest(), "harness": provider["harness"],
             "models": provider["models"], "tools": [TOOL] if "tools" in item else []}
+        bound_hosts = (provider_hosts or {}).get(provider["id"], [])
         if provider["harness"] == "claude-sdk":
+            # Only a host with the restriction installed may run it, whatever else was said about the provider.
             if not claude_hosts:
                 raise ChatError("name each host that has the Claude chat restriction with --claude-host HOST_ID")
-            agents[item["name"]]["host_ids"] = sorted(set(claude_hosts))
+            if set(bound_hosts) - set(claude_hosts):
+                raise ChatError(f"{provider['id']} is bound to a host without the Claude restriction")
+            agents[item["name"]]["host_ids"] = sorted(set(bound_hosts or claude_hosts))
+        elif bound_hosts:
+            agents[item["name"]]["host_ids"] = sorted(set(bound_hosts))
         if item["name"] == f"chat-{provider['id']}-web":
             if not web_workspaces:
                 raise ChatError("name the web search folder with --web-workspace")
@@ -179,7 +186,7 @@ def manifest(specs: list[dict], texts: dict[str, str], catalog: dict, workspaces
 
 def render(out: Path, specs: list[dict], catalog: dict, workspaces: list[str], existing_env: str = "",
            approved: frozenset[str] = frozenset(), claude_hosts: list[str] | None = None,
-           web_workspaces: list[str] | None = None) -> None:
+           web_workspaces: list[str] | None = None, provider_hosts: dict[str, list[str]] | None = None) -> None:
     """Write the bundles into a directory this program owns entirely."""
     marker = out / ENV_FILE
     if out.exists() and any(out.iterdir()) and not marker.is_file():
@@ -187,7 +194,8 @@ def render(out: Path, specs: list[dict], catalog: dict, workspaces: list[str], e
     if specs and not workspaces:
         raise ChatError("name at least one chat folder with --workspace")
     texts = {s["name"]: json.dumps(s, indent=2) + "\n" for s in specs}
-    admitted = manifest(specs, texts, catalog, workspaces, approved, claude_hosts or [], web_workspaces or [])
+    admitted = manifest(specs, texts, catalog, workspaces, approved, claude_hosts or [], web_workspaces or [],
+                        provider_hosts)
     out.mkdir(parents=True, exist_ok=True)
     wanted = {s["name"] for s in specs}
     for child in out.iterdir():
@@ -204,6 +212,17 @@ def render(out: Path, specs: list[dict], catalog: dict, workspaces: list[str], e
     out.chmod(0o755)
     for written in (marker, out / MANIFEST):
         written.chmod(0o644)
+
+
+def parse_provider_hosts(values: list[str], providers: list[str]) -> dict[str, list[str]]:
+    """``PROVIDER=HOST_ID`` pairs: the chat hosts on which each provider is configured."""
+    bound: dict[str, list[str]] = {}
+    for value in values:
+        name, _, host = value.partition("=")
+        if name not in providers or not re.fullmatch(r"[A-Za-z0-9_-]{4,128}", host):
+            raise ChatError(f"a provider host is PROVIDER=HOST_ID for a rendered provider, not {value!r}")
+        bound.setdefault(name, []).append(host)
+    return bound
 
 
 def omnigent_provider(name: str) -> tuple[str, str] | None:
@@ -286,6 +305,8 @@ def main(argv=None):
     r.add_argument("--web-workspace", action="append", default=[], help="its folder on a chat host")
     r.add_argument("--claude-host", action="append", default=[], metavar="HOST_ID",
                    help="a chat host with the Claude restriction installed")
+    r.add_argument("--provider-host", action="append", default=[], metavar="PROVIDER=HOST_ID",
+                   help="a chat host on which this provider is configured; the provider's agents run only there")
     r.add_argument("--approve-context", action="append", default=[], metavar="PROVIDER:SCOPE",
                    help="allow a hosted provider to receive this private scope's history")
     r.add_argument("--server-env", type=Path, help="the active server.env of pinned agents, to keep them")
@@ -301,7 +322,9 @@ def main(argv=None):
         approved = frozenset(args.approve_context)
         specs, refused = plan(catalog, args.provider, parse_scopes(args.scope), approved, tuple(args.web_search))
         existing = args.server_env.read_text(encoding="utf-8") if args.server_env else ""
-        render(args.out, specs, catalog, args.workspace, existing, approved, args.claude_host, args.web_workspace)
+        bound = parse_provider_hosts(args.provider_host, [*args.provider, *args.web_search])
+        render(args.out, specs, catalog, args.workspace, existing, approved, args.claude_host, args.web_workspace,
+               bound)
     except (ChatError, OSError, ValueError, KeyError) as exc:
         print(f"agentworks-chat: {exc}", file=sys.stderr)
         return 1
