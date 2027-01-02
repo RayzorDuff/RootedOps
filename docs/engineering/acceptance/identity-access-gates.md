@@ -15,7 +15,9 @@ What isolated tests establish for WordPress and Appsmith access, and what still 
 | Customers, members, staff and anonymous visitors: documents refused; board pages absent from search, feeds, sitemaps, page lists, REST, embeds and redirects, and their titles masked | Established with stand-ins |
 | The Editor role alone: no listing, title, REST read, or edit, delete, publish, meta and revision capability on board pages, in the site or the dashboard; other pages unchanged; an editor who is also a director has access | Established with stand-ins |
 | The bridge changes nothing on another site, such as the store | Established with stand-ins |
-| The installed OpenID Connect and Members plugins, a real database, parallel requests and cache headers | Not established |
+| The installed OpenID Connect and Members plugins, a real database, parallel requests and cache headers | Established natively; see below |
+
+`tests/wordpress_identity/` repeats these on a real, disposable WordPress (6.8.3, the installed version in Compose, and 7.2) with MariaDB, the published OpenID Connect 3.13.0 and Members 3.3.8 plugins and a synthetic provider. It includes the Editor role through the dashboard, REST, XML-RPC and the classic link search. [Run at `3c9e1e42`](https://github.com/RayzorDuff/RootedOps/actions/runs/53243676969): 23 tests on the board site and 1 on another site pass on both versions. The first run found that a hidden page opened by number printed its address in canonical and embed links; that is fixed. It does not cover a real authentik, a proxy or page cache, or Google Drive sharing.
 
 Known behavior: the board role belongs to the account, not the browser. When one browser's renewal is refused, the director's other browsers lose access until their own next renewal, at most five minutes later.
 

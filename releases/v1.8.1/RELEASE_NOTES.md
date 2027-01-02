@@ -26,7 +26,7 @@ Each step needs its own authorization.
 
 ## Outstanding acceptance
 
-- The native WordPress access suite is not run by any workflow, and no real authentik, proxy cache or Drive sharing check has been made.
+- Board access passes native tests on a disposable WordPress; no real authentik, proxy cache or Drive sharing check has been made.
 - HRMS assets are reported missing after ERPNext containers are recreated. Do not recreate production ERPNext containers on the strength of this release.
 - Supervised production backup and retrieval with the new preflight.
 - Operator and accountant review of the payroll results and the W-2 report.
