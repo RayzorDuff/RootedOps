@@ -30,9 +30,13 @@ PY
   for front in frontend roster islands; do
     [ ! -f "apps/hrms/$front/package.json" ] || (cd "apps/hrms/$front" && yarn install --frozen-lockfile)
   done
-  for file in assets.json assets-rtl.json; do
-    [ ! -f "sites/assets/$file" ] || cp "sites/assets/$file" "/tmp/$file.before"
-  done
+  # Newer base images keep their assets in assets/ and link sites/assets to it only when a
+  # container starts. Without the link the build would write a manifest without the platform.
+  if [ -d "$baked" ] && [ "$(readlink sites/assets || true)" != "$baked" ]; then
+    rm -rf sites/assets && ln -s "$baked" sites/assets
+  fi
+  cp sites/assets/assets.json /tmp/assets.json.before
+  [ ! -f sites/assets/assets-rtl.json ] || cp sites/assets/assets-rtl.json /tmp/assets-rtl.json.before
   bench build --production --apps "$(IFS=,; echo "${built[*]}")"
   # The manifests are keyed by file name, so an app's bundle can take a platform bundle's place:
   # Employee Self Service ships a print.bundle that would restyle every print view. The platform
