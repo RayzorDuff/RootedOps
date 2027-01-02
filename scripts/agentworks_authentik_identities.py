@@ -34,6 +34,9 @@ def binding_report(app):
                 "order": b.order,
                 "enabled": b.enabled,
                 "negated": b.negate,
+                "expiring": b.expiring,
+                "dry_run": b.dry_run,
+                "failure_result": b.failure_result,
                 "group": b.group.name if b.group_id else None,
                 "user": b.user.username if b.user_id else None,
                 "policy": b.policy.name if b.policy_id else None,
@@ -85,7 +88,8 @@ def parse_worker_emails(raw, legacy_domain="", legacy_users=""):
 
 
 def positive_group(binding, group_name):
-    return (binding.enabled and not binding.negate and binding.group_id
+    return (binding.enabled and not binding.negate and not binding.expiring
+            and not binding.dry_run and not binding.failure_result and binding.group_id
             and binding.group.name == group_name and not binding.user_id
             and not binding.policy_id)
 
@@ -103,6 +107,22 @@ def binding_state(app, rows, operator_group):
     raise RuntimeError("Omnigent bindings differ from the reviewed configuration")
 
 
+def new_worker_binding(app, rows, group):
+    binding = PolicyBinding(target_id=app.pk, group=group,
+                            order=rows[0].order + 10, enabled=True, negate=False,
+                            expiring=False, dry_run=False, failure_result=False)
+    # Authentik's non-expiring policy bindings may have a nullable expires
+    # field that Django full_clean nevertheless treats as required. Only omit
+    # that unused field from validation when the installed model allows NULL.
+    if binding.expires is None:
+        require(not binding.expiring and PolicyBinding._meta.get_field("expires").null,
+                "Unknown Authentik non-expiring binding schema")
+        binding.full_clean(exclude=["expires"])
+    else:
+        binding.full_clean()
+    return binding
+
+
 def configure_binding(action, app, rows, group, worker_binding, operator_group):
     if action in ("bind-plan", "bind"):
         if worker_binding:
@@ -111,12 +131,10 @@ def configure_binding(action, app, rows, group, worker_binding, operator_group):
         print(json.dumps({"application": app.slug, "mode": "all -> any",
                           "preserve_group": operator_group, "add_group": GROUP,
                           "workers_active": False}))
+        binding = new_worker_binding(app, rows, group)
         if action == "bind-plan":
-            print("BIND PLAN: no changes")
+            print("BIND PLAN: no changes; candidate model validation passed")
             return
-        binding = PolicyBinding(target_id=app.pk, group=group,
-                                order=rows[0].order + 10, enabled=True, negate=False)
-        binding.full_clean()
         binding.save()
         app.policy_engine_mode = "any"
         app.save(update_fields=["policy_engine_mode"])
