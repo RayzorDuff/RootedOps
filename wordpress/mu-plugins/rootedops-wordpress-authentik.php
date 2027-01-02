@@ -484,6 +484,22 @@ add_filter('posts_where', static function ($where, $query) {
     return $hidden ? $where . " AND {$GLOBALS['wpdb']->posts}.ID NOT IN (" . implode(',', $hidden) . ')' : $where;
 }, 10, 2);
 
+// Two editing paths read pages past the filter above. XML-RPC's page list queries the table directly, and the
+// classic editor's link search suppresses query filters.
+add_filter('xmlrpc_methods', static function ($methods) {
+    if (rootedops_oidc_pilot_enabled()) {
+        unset($methods['wp.getPageList']);
+    }
+    return $methods;
+});
+add_filter('wp_link_query_args', static function ($query) {
+    $hidden = rootedops_oidc_hidden_board_page_ids();
+    if ($hidden) {
+        $query['post__not_in'] = array_merge((array) ($query['post__not_in'] ?? []), $hidden);
+    }
+    return $query;
+});
+
 add_filter('get_pages', static function ($pages) {
     $hidden = rootedops_oidc_hidden_board_page_ids();
     return $hidden ? array_values(array_filter((array) $pages, static fn($page) => !in_array((int) $page->ID, $hidden, true))) : $pages;
