@@ -4,7 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
-- AgentWorks: add operator-only command-line planning and disabled Authentik worker identity staging, with application grants and identity activation kept separate (#368, #335). Not yet qualified against a live identity provider.
+- AgentWorks 0.1.7: operator command-line provisioning of identity-only Authentik worker accounts (staging, Omnigent-only binding, verified-email mapping, password setup, gated activation, deactivation), accepted against a disposable Authentik 2026.8.7, and an ordered activation procedure for conversation isolation (#368, #335). Not applied to production beyond disabled staging.
 
 ## [1.8.1] - 2027-01-01
 

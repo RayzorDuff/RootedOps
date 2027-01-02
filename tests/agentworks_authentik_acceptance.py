@@ -78,7 +78,9 @@ def script(action, worker=None, uuid=None, stdin="", **env):
         env["AGENTWORKS_IDENTITY_UUID"] = uuid
     flags = [part for key, value in env.items() for part in ("-e", f"{key}={value}")]
     done = docker("exec", "-i", *flags, SERVER, "ak", "shell", "-c", SCRIPT, check=False, input=stdin, timeout=180)
-    return done.returncode == 0, done.stdout + done.stderr
+    # Reports come first, so that a failure's tail still ends with the traceback and they are repeated after it.
+    reports = "".join(f"\n{line}" for line in done.stdout.splitlines() if line.startswith('{"application": "omnigent"'))
+    return done.returncode == 0, done.stdout + done.stderr + (reports if done.returncode else "")
 
 
 def lasting():
@@ -201,7 +203,9 @@ def build_fixtures(operator_password, redirect):
             "invalidation_flow": flow("default-provider-invalidation-flow"), "signing_key": key,
             "grant_types": ["authorization_code", "refresh_token"], "property_mappings": wanted,
             "redirect_uris": [{"matching_mode": "strict", "url": redirect}]})
-        app = api("POST", "core/applications/", {"name": slug, "slug": slug, "provider": provider["pk"]})
+        # "All" is what the installed Omnigent application uses; the API's default is "any".
+        app = api("POST", "core/applications/", {"name": slug, "slug": slug, "provider": provider["pk"],
+                                                 "policy_engine_mode": "all"})
         api("POST", "policies/bindings/", {"target": app["pk"], "group": operators, "order": 0, "enabled": True})
         made[slug] = provider["pk"]
     unrestricted = api("POST", "core/applications/", {"name": "unrestricted", "slug": "unrestricted"})
