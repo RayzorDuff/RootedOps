@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Operator-only preparation of separate AgentWorks Authentik identities.
 
-Run inside the Authentik Django shell using the isolation guide. No login,
-password, application binding, existing identity or service is changed.
+Run inside the Authentik Django shell using the isolation guide. Staging
+creates disabled users; binding only changes the Omnigent application.
+No login, password, existing user or service is changed.
 """
 import json
 import os
@@ -42,12 +43,13 @@ def binding_report(app):
     }
 
 
-def check_group(group):
+def check_group(group, allowed_binding=None):
     require(not group.is_superuser, "Worker group is privileged")
-    require(not PolicyBinding.objects.filter(group=group).exists(),
-            "Worker group already has policy bindings; use a separate reviewed procedure")
+    actual = set(PolicyBinding.objects.filter(group=group).values_list("pk", flat=True))
+    expected = {allowed_binding.pk} if allowed_binding is not None else set()
+    require(actual == expected, "Worker group has unexpected policy bindings")
     # Inherited group privileges and Authentik RBAC roles must be absent.
-    for relation in ("parents", "roles"):
+    for relation in ("parents", "children", "roles"):
         require(hasattr(group, relation), f"Unknown group schema: {relation}")
         require(not getattr(group, relation).exists(), f"Worker group has {relation}")
 
@@ -82,9 +84,63 @@ def parse_worker_emails(raw, legacy_domain="", legacy_users=""):
     return emails
 
 
+def positive_group(binding, group_name):
+    return (binding.enabled and not binding.negate and binding.group_id
+            and binding.group.name == group_name and not binding.user_id
+            and not binding.policy_id)
+
+
+def binding_state(app, rows, operator_group):
+    require(operator_group != GROUP, "Operator and worker groups must differ")
+    require(bool(rows) and positive_group(rows[0], operator_group),
+            "Omnigent operator binding differs from expected")
+    if app.policy_engine_mode == "all" and len(rows) == 1:
+        return None
+    if (app.policy_engine_mode == "any" and len(rows) == 2
+            and positive_group(rows[1], GROUP)
+            and rows[1].order == rows[0].order + 10):
+        return rows[1]
+    raise RuntimeError("Omnigent bindings differ from the reviewed configuration")
+
+
+def configure_binding(action, app, rows, group, worker_binding, operator_group):
+    if action in ("bind-plan", "bind"):
+        if worker_binding:
+            print("BOUND: exact Omnigent worker binding already present; no changes")
+            return
+        print(json.dumps({"application": app.slug, "mode": "all -> any",
+                          "preserve_group": operator_group, "add_group": GROUP,
+                          "workers_active": False}))
+        if action == "bind-plan":
+            print("BIND PLAN: no changes")
+            return
+        binding = PolicyBinding(target_id=app.pk, group=group,
+                                order=rows[0].order + 10, enabled=True, negate=False)
+        binding.full_clean()
+        binding.save()
+        app.policy_engine_mode = "any"
+        app.save(update_fields=["policy_engine_mode"])
+        require(binding_state(app, list(bindings(app)), operator_group).pk == binding.pk,
+                "Unexpected binding after apply")
+        check_group(group, binding)
+    elif action == "unbind":
+        if not worker_binding:
+            print("UNBOUND: operator-only configuration already present; no changes")
+            return
+        # Restore the original semantics before removing the added positive binding.
+        app.policy_engine_mode = "all"
+        app.save(update_fields=["policy_engine_mode"])
+        worker_binding.delete()
+        require(binding_state(app, list(bindings(app)), operator_group) is None,
+                "Unexpected binding after rollback")
+        check_group(group)
+    print("BINDING CHANGED: transaction will commit; workers remain disabled")
+
+
 def run():
     action = os.environ.get("AGENTWORKS_IDENTITY_ACTION", "plan")
-    require(action in ("plan", "stage"), "Use plan or stage")
+    require(action in ("plan", "stage", "bind-plan", "bind", "unbind"),
+            "Use plan, stage, bind-plan, bind or unbind")
     emails = parse_worker_emails(os.environ.get("AGENTWORKS_IDENTITY_EMAILS", ""),
                                  os.environ.get("AGENTWORKS_IDENTITY_DOMAIN", ""),
                                  os.environ.get("AGENTWORKS_IDENTITY_USERS", ""))
@@ -95,14 +151,9 @@ def run():
         apps = list(Application.objects.all().order_by("slug"))
         for app in apps:
             print(json.dumps(binding_report(app)))
-        app = Application.objects.get(slug="omnigent")
-        rows = list(bindings(app))
-        require(app.policy_engine_mode == "all" and len(rows) == 1,
-                "Omnigent bindings differ from the initial operator-only setup")
-        b = rows[0]
-        require(b.enabled and not b.negate and b.group_id
-                and b.group.name == operator_group and not b.user_id and not b.policy_id,
-                "Omnigent operator binding differs from expected")
+        app = Application.objects.select_for_update().get(slug="omnigent")
+        rows = list(bindings(app).select_for_update())
+        worker_binding = binding_state(app, rows, operator_group)
         require(Application.objects.filter(slug="agentworks-approval").exists(),
                 "AgentWorks approval application not found")
 
@@ -114,21 +165,26 @@ def run():
         require("internal" in dict(User._meta.get_field("type").flatchoices),
                 "Unknown Authentik user type schema")
 
-        group = Group.objects.filter(name=GROUP).first()
-        existing = list(User.objects.filter(username__in=names))
+        group = Group.objects.select_for_update().filter(name=GROUP).first()
+        existing = list(User.objects.select_for_update().filter(username__in=names))
         for name, email in emails.items():
             require(not User.objects.filter(email__iexact=email)
                     .exclude(username=name).exists(), "Worker address already in use")
         if group:
-            check_group(group)
+            check_group(group, worker_binding)
             require(set(u.username for u in existing) == set(names),
                     "Partial staging or pre-existing group: inspect manually")
             require(set(User.objects.filter(**{membership: group}).values_list("username", flat=True))
                     == set(names), "Worker group has unexpected members")
             for user in existing:
                 check_user(user, group, emails[user.username], membership)
+            if action in ("bind-plan", "bind", "unbind"):
+                configure_binding(action, app, rows, group, worker_binding, operator_group)
+                return
             print("STAGED: all requested identities already match; no changes")
             return
+        require(action in ("plan", "stage") and worker_binding is None,
+                "Stage disabled worker identities before configuring bindings")
         require(not existing, "Existing worker identities: refusing to adopt or change them")
         print(json.dumps({"action": action, "group": GROUP, "users": emails,
                           "active": False, "application_grants": []}))
