@@ -62,6 +62,31 @@ Release notes are the human-readable GitHub Release body: overview, meaningful h
 
 After approval, tag the exact reviewed release commit and publish its versioned notes. Preserve existing tags/assets and coordinated compatibility receipts; final merged identity can be recorded in an external immutable receipt to avoid a circular self-SHA. Source/version metadata alone does not authorize migrations or container recreation. Follow [UPGRADING](UPGRADING.md) for operational adoption and [the release-directory index](../releases/README.md) for historical records.
 
+### Publishing a prepared release
+
+| Step | Command | Writes |
+| --- | --- | --- |
+| Development checks | `make validate` | nothing |
+| Prepare version and notes | `make prepare-release VERSION=x.y.z` | working tree |
+| Check metadata | `make release-check` | nothing |
+| Preview publication | `make release STATUS=<file>` | nothing |
+| Publish the approved preview | `make release STATUS=<file> APPLY=1 PLAN=<sha256>` | annotated tag, GitHub Release, receipt |
+| Deploy | the component's own procedure, authorized separately | the host |
+
+The same tool releases MushroomProcess, SignatureGate and SignatureGate-Appsmith from their checkouts: add `REPO_DIR=../MushroomProcess`. BookWorks keeps its own `make release`. None of these repositories needs a separate build step; attach existing files with `ASSETS=`.
+
+Run it at the reviewed merge commit (`COMMIT=`, default `HEAD`), with your own `gh` login. It refuses unless:
+
+- the commit is the merge of a pull request into the default branch, and `VERSION`, the dated changelog heading and `releases/vX.Y.Z/RELEASE_NOTES.md` in that commit agree;
+- the notes do not read as a candidate (`(candidate)`, `not tagged`, `not published`, `proposed;`, `TODO`). Correct them by pull request before publishing;
+- the status file has `- Deployment: ...` and `- Outstanding acceptance: ...` lines. They are appended as **Publication status**; state only what has happened;
+- each workflow listed in `config/release-publication.json` has a successful run on that commit, or on the merged pull request head with the identical tree, at most 14 days old. In RootedOps only full runs count (`release/*` pull request, daily, or **Run workflow**);
+- the releases named in an optional `releases/vX.Y.Z/publication.json` (`{"requires": {"owner/repository": "vX.Y.Z"}}`) are published.
+
+It runs no test and builds nothing. The plan SHA-256 covers the commit, tree, title, body, asset hashes, dependencies and the qualifying runs; if any changes, preview and approve again. After an interruption run the same command: it adds only what is missing. It never moves a tag, or replaces a release or asset, and an identical publication is a no-op. The receipt is written to `~/.local/state/rootedops-release/` and holds no credential.
+
+AgentWorks has its own version (`config/agentworks/VERSION`) and no approved tag namespace, so this tool does not publish it. Upstream Omnigent versions are pins, not releases of these repositories.
+
 ### Coordinated publication and receipts
 
 Prepare a new coordination manifest outside `releases/archive/` (preferably `releases/vX.Y.Z/coordination.json`). Record reviewed component versions, accepted/candidate revisions, artifact hashes, migration scope, any required rollback metadata and intended annotated tags. Do not copy an earlier compatibility baseline as a requirement on changed artifacts. Validate the explicit candidate with `python3 scripts/validate_coordinated_release.py --manifest /path/to/new/manifest.json --workspace ..`; this mode reads current candidate files and versions. Keep the pinned runtime source separate from the documentation merge base: a version bump does not repin export provenance. Compact runtime inventories can verify unchanged bytes independently of version metadata. Record external component candidate SHAs directly; resolve RootedOps’ own candidate through its reviewed PR and final tagged commit to avoid a self-referential SHA. Commit the reviewed manifest at a deliberate repository-relative path before tagging when a compatibility receipt will refer to it.

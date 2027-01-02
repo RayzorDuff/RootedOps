@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Releases: `make release` previews publication of a prepared version and, with the approved plan's SHA-256, creates the annotated tag and GitHub Release from the reviewed commit and existing CI evidence. Nothing is published by this change. See [publishing a prepared release](docs/DEVELOPMENT.md#publishing-a-prepared-release) (#463).
+
 ## [1.8.1] - 2027-01-01
 
 - ERPNext images now contain the built assets of HRMS, Employee Self Service and both RootedOps apps, so recreating containers no longer loses them; a missing asset fails acceptance (#369). Building the image needs network access. Not deployed.
