@@ -211,7 +211,7 @@ Undo only as far as the step that failed.
 | Problem | Do | Effect |
 | --- | --- | --- |
 | A worker identity misbehaves | `identity deactivate -e AGENTWORKS_IDENTITY_USER=NAME` | Disables it and ends its Authentik sessions and tokens. Sessions Omnigent already issued last up to their lifetime; rotate the cookie secret to end them now |
-| The binding is wrong | Deactivate every worker, then `identity unbind` | Omnigent admits your operator group only. Identities stay, disabled |
+| The binding is wrong | Deactivate every worker, then `identity unbind` | Omnigent admits your operator group only. Identities stay, disabled. If an identity or binding no longer matches what the script made, it refuses: remove the worker group's binding in Authentik and set the application back to **All** |
 | A worker host does not connect | Restore `config.yaml.before-isolation`, sign in again | That account runs under your login again, with your access |
 | Enforcement breaks work | `ROOTEDOPS_ISOLATION=off` or remove the override, and roll out | **Restores no protection to anything**: old public grants work again, and a host signed in as you has your access |
 | A password is lost | Deactivate, then `set-password` and `activate` | No mailbox recovery exists or is needed |

@@ -382,10 +382,13 @@ def run():
     if action == "deactivate":
         with transaction.atomic():
             name = os.environ.get("AGENTWORKS_IDENTITY_USER", "")
-            user = User.objects.select_for_update().filter(username=name, email=emails.get(name)).first()
+            user = User.objects.select_for_update().filter(username=name).first()
+            # Not by address, which may be what went wrong: a listed name that is still in the worker group,
+            # or that the operator pins by UUID.
             require(name in emails and user is not None
-                    and user.username in User.objects.filter(**{f"{membership_field()}__name": GROUP})
-                    .values_list("username", flat=True), "That is not one of the listed workers")
+                    and (os.environ.get("AGENTWORKS_IDENTITY_UUID", "") == str(user.uuid)
+                         or User.objects.filter(pk=user.pk, **{f"{membership_field()}__name": GROUP}).exists()),
+                    "That is not one of the listed workers")
             deactivate(user)
         return
 
