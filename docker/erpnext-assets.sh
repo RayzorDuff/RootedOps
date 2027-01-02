@@ -29,8 +29,25 @@ PY
   for front in frontend roster; do
     [ ! -f "apps/hrms/$front/package.json" ] || (cd "apps/hrms/$front" && yarn install --frozen-lockfile)
   done
-  cp sites/assets/assets.json /tmp/assets-before.json
+  for file in assets.json assets-rtl.json; do
+    [ ! -f "sites/assets/$file" ] || cp "sites/assets/$file" "/tmp/$file.before"
+  done
   bench build --production --apps "$(IFS=,; echo "${built[*]}")"
+  # The manifests are keyed by file name, so an app's bundle can take a platform bundle's place:
+  # Employee Self Service ships a print.bundle that would restyle every print view. The platform
+  # keeps exactly the entries it had.
+  ./env/bin/python - <<'PY'
+import json, pathlib
+for name in ('assets.json', 'assets-rtl.json'):
+    before, path = pathlib.Path('/tmp', name + '.before'), pathlib.Path('sites/assets', name)
+    if before.is_file() and path.is_file():
+        manifest = json.loads(path.read_text())
+        for key, url in json.loads(before.read_text()).items():
+            if url.startswith(('/assets/frappe/', '/assets/erpnext/')) and manifest.get(key) != url:
+                print(f'{name}: {key} stays the platform file, not {manifest.get(key)}')
+                manifest[key] = url
+        path.write_text(json.dumps(manifest, indent=4) + '\n')
+PY
 
   rm -rf "$staged" && mkdir -p "$staged/www"
   for app in "${built[@]}"; do
@@ -53,7 +70,7 @@ bench = pathlib.Path('/home/frappe/frappe-bench')
 staged = bench / 'image-assets'
 apps = sys.argv[1:]
 manifest = json.loads((staged / 'assets.json').read_text())
-before = json.loads(pathlib.Path('/tmp/assets-before.json').read_text())
+before = json.loads(pathlib.Path('/tmp/assets.json.before').read_text())
 
 # The platform is not rebuilt: its entries must be exactly what the base image had.
 changed = [k for k, v in before.items() if v.startswith(('/assets/frappe/', '/assets/erpnext/')) and manifest.get(k) != v]
