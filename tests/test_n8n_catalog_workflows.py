@@ -113,6 +113,65 @@ console.log(JSON.stringify(cases));
         self.assertIn("unreachable", cases["unreachable"]["error"])
 
 
+class CatalogLookupWorkflowTests(unittest.TestCase):
+    PATH = ROOT / "n8n/RootedOps - Catalog Lookup.json"
+
+    def setUp(self):
+        self.workflow = json.loads(self.PATH.read_text())
+
+    def test_webhook_needs_a_credential_and_stores_no_execution_data(self):
+        self.assertEqual([], inst.validate(self.PATH)[1])
+        [hook] = by_type(self.workflow, "webhook")
+        self.assertEqual(("headerAuth", "POST", "responseNode"), tuple(
+            hook["parameters"][k] for k in ("authentication", "httpMethod", "responseMode")))
+        settings = self.workflow["settings"]
+        self.assertEqual(("none", "none", False, False), tuple(settings[k] for k in (
+            "saveDataSuccessExecution", "saveDataErrorExecution", "saveManualExecutions", "saveExecutionProgress")))
+        # The default installation does not include it: it needs a credential chosen by an administrator.
+        self.assertNotIn("n8n/RootedOps - Catalog Lookup.json", inst.CATALOG_WORKFLOWS)
+
+    def test_calls_are_fixed_and_take_nothing_from_the_caller(self):
+        calls = by_type(self.workflow, "httpRequest")
+        self.assertEqual(["={{ `${$env.COMMERCE_CATALOG_METADATA_URL}/v1/run` }}",
+                          "={{ `${$env.COMMERCE_CATALOG_REQUESTS_URL}/v1/categories` }}"],
+                         [c["parameters"]["url"] for c in calls])
+        for call in calls:
+            text = json.dumps(call)
+            for source in ("$json", "$input", "$(", "$node"):
+                self.assertNotIn(source, text)
+            self.assertFalse(call["retryOnFail"])
+        self.assertLess(sum(c["parameters"]["options"]["timeout"] for c in calls), 60000)
+
+    def test_every_answer_becomes_one_state_per_list(self):
+        [code] = by_type(self.workflow, "code")
+        harness = """
+const code = %s;
+const run = (groups, categories) => new Function('$', '$execution', code)(
+  name => ({first: () => ({json: name.includes('ERPNext') ? groups : categories})}), {id: '42'})[0].json;
+const ok = {statusCode: 200, body: {status: 'ok', refreshed: true}};
+console.log(JSON.stringify([
+  run(ok, {statusCode: 200, body: {status: 'idle', refreshed: false}}),
+  run({statusCode: 200, body: {status: 'ok', refreshed: true, warning: 'Tax classifications were not refreshed: HTTP 403'}}, ok),
+  run({statusCode: 200, body: {status: 'backoff'}}, {statusCode: 503, body: {status: 'disabled'}}),
+  run({statusCode: 409, body: {status: 'busy'}}, {error: {message: 'connect ECONNREFUSED 10.0.0.1'}}),
+  run({statusCode: 502, body: {status: 'error', error: 'HTTP 500'}}, {statusCode: 401, body: {}}),
+]));
+""" % json.dumps(code["parameters"]["jsCode"])
+        try:
+            out = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True, timeout=30)
+        except FileNotFoundError:
+            self.skipTest("node is not installed")
+        results = json.loads(out.stdout)
+        states = [tuple(r["lists"][k]["state"] for k in ("item_groups", "tax_classifications", "categories"))
+                  for r in results]
+        self.assertEqual([("refreshed", "refreshed", "current"), ("refreshed", "failed", "refreshed"),
+                          ("retry_later", "retry_later", "disabled"), ("running", "running", "failed"),
+                          ("failed", "failed", "failed")], states)
+        self.assertEqual(["ok", "partial", "partial", "partial", "partial"], [r["status"] for r in results])
+        self.assertNotIn("10.0.0.1", out.stdout)
+        self.assertEqual("n8n-42", results[0]["correlation_id"])
+
+
 class FakeN8n:
     def __init__(self, installed=None, version="3.6.8"):
         self.installed = dict(installed or {})

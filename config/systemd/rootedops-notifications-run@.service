@@ -1,0 +1,35 @@
+[Unit]
+Description=RootedOps customer notifications run (one n8n connection)
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+User=dankmushrooms
+Group=dankmushrooms
+# The same projection, policy, authorization and ledger as rootedops-commerce-notifications.service.
+LoadCredential=settings.env:/run/rootedops/commerce-notifications.env
+LoadCredential=commerce-notifications.json:/etc/rootedops/commerce-notifications.json
+LoadCredential=authorized:/run/rootedops/commerce-notifications-authorized
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+StateDirectory=rootedops-commerce-notifications
+StateDirectoryMode=0700
+WorkingDirectory=/home/dankmushrooms/RootedOps/integrations/commerce
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/scripts/commerce_worker_endpoint.py --service notifications
+RuntimeMaxSec=150
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/scripts
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

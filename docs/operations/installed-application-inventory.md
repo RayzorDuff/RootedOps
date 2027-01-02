@@ -11,9 +11,19 @@ umask 077
 python3 scripts/inventory_installed_applications.py --sudo-docker --output PRIVATE_DIR/inventory.json
 ```
 
-For each of n8n, Appsmith and the SignatureGate database it records the configured image reference, image ID, repository digests and version. For n8n it adds the database type, each workflow's ID, name and published version, and unfinished execution counts. For PostgreSQL it adds database size, table count, role names with their superuser and login flags, and session counts by role. It reads no environment variables, credentials, workflow contents or application rows. Keep the report private: names of workflows and roles describe the installation.
+For each of n8n, Appsmith and the SignatureGate database it records the configured image reference, image ID, repository digests and version. For n8n it adds the database type, each workflow's ID, name and published version, the authentication setting of its inbound nodes, and unfinished execution counts. It also lists every container's name, image, state and published ports. For PostgreSQL it adds database size, table count, role names with their superuser and login flags, and session counts by role. The report contains no environment variables, credentials, webhook paths, other workflow content or application rows. Keep the report private: names of workflows and roles describe the installation.
 
 `version_qualified` compares the version with the one CI exercises; `image_is_the_qualified_one` compares the digest. A `false` is a decision to make before deploying, not an error. A `problem` entry and exit code 1 mean that application could not be read.
+
+### Review inbound authentication
+
+The command prints a `REVIEW` line for each published webhook, form, chat or MCP trigger that has no authentication or no selected credential. The report lists them under `inbound_to_review`. Check each one in the n8n editor:
+
+- A provider signature may be checked in a later node. Confirm that an unsigned request stops there before any data is read or written.
+- A public page, such as the QR code resolver, may be open on purpose.
+- Otherwise, unpublish the workflow or add authentication in an approved change.
+
+Do not test by sending requests to a production webhook, and do not copy `REVIEW` lines into a public issue.
 
 ## Record by hand
 

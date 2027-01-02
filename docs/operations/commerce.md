@@ -582,10 +582,26 @@ direct edit of the Item description.
 product metadata `_rootedops_seo_title` and `_rootedops_seo_description`. The
 **RootedOps Commerce SEO** WordPress plugin
 (`wordpress/rootedops-commerce/rootedops-commerce.php`) outputs them as the product
-page's document title and meta description. When Yoast SEO is active, the plugin
-supplies them to Yoast's title and description instead of printing its own tag.
+page's document title and meta description. When Yoast SEO or Rank Math is active, the plugin
+supplies them to that plugin's title and description instead of printing its own tag.
 WooCommerce's product editor does not show these fields; view them with the page
 source or the SEO plugin's preview. No other SEO plugin is required.
+
+**Hidden products and search engines.** A published product whose catalog visibility is *Hidden* stays
+reachable and purchasable by its link. Neither WooCommerce nor Rank Math marks it `noindex`, so search engines may
+list it. The plugin can do that. It is off by default; a WordPress administrator turns it on for the site:
+
+```bash
+wp option update rootedops_noindex_hidden_products yes   # wp option delete ... turns it off again
+```
+
+While it is on, each *Hidden* product page has `noindex` and is left out of the WordPress and Rank Math sitemaps.
+*Catalog only* and *Search only* products are unaffected. Nothing is saved on the product: making it visible removes
+the `noindex` at once, and a `noindex` that someone chose for the product in Rank Math stays. An explicit *Index*
+choice in Rank Math does not override it. Clear any page cache after changing the option. Search engines drop a page
+only when they visit it again, so do not also block it in `robots.txt`. This is not access control: do not rely on it
+to keep a product private. To check a product, view its page source for `<meta name="robots"` and look for its link in
+`/product-sitemap.xml` (Rank Math) or `/wp-sitemap.xml`.
 
 **Publication requests.** The same automatic run processes MushroomProcess publication
 and editorial-check requests after creation and link requests:
@@ -804,6 +820,29 @@ python3 scripts/install_n8n_workflows.py --sudo-docker publish --workflow-id RoC
    Outcomes**. A running n8n schedules a workflow published from the command
    line within a few minutes; the first scheduled execution appears in the n8n
    execution list without a manual run.
+
+**Optional: refresh lists on demand.** Without this step, **Refresh Lists** in
+Inventory & Commerce Mapping waits for the next scheduled run. **RootedOps - Catalog
+Lookup** runs the queued refresh within seconds. It accepts no parameters, executes no
+catalog request and uses the two endpoints enabled above.
+
+1. Import it. It is not part of the default installation because it needs a credential:
+
+```bash
+python3 scripts/install_n8n_workflows.py --sudo-docker --workflow "n8n/RootedOps - Catalog Lookup.json" install
+```
+
+2. In n8n, create a **Header Auth** credential used only for this webhook, with a new
+   random value, and select it in *Webhook - Catalog Lookup*. Without one, n8n refuses
+   every call.
+3. Publish it: `install_n8n_workflows.py --sudo-docker publish --workflow-id RoCatLookup00001`.
+4. Enter the same credential in the Appsmith datasource `mushroomprocess-catalog-lookup`
+   (MushroomProcess `appsmith/datasources.json`).
+
+Importing a newer export of this workflow removes the selected credential and unpublishes
+it; repeat steps 2 and 3. To stop on-demand refreshes, unpublish it: the page then uses the
+scheduled run. It saves no execution data, because the incoming request holds the
+credential. ERPNext refreshes are recorded in MushroomProcess, where the page shows failures.
 
 **Reading the n8n execution list.** Successful, failed and manual executions are
 kept (pruned by `EXECUTIONS_DATA_MAX_AGE` and `EXECUTIONS_DATA_PRUNE_MAX_COUNT`).

@@ -1,4 +1,4 @@
-"""Read a Clover sandbox capture and converge ERP and MP using durable identities."""
+"""Read a verified card capture and converge ERP and MP using durable identities."""
 from datetime import date
 import hmac
 import json
@@ -26,7 +26,20 @@ def post_and_verify(erp, module, write_method, read_method, packet, *, routine):
     return result
 
 
-def reconcile_capture(inbox, inventory, erp, clover, key, posting_date, secret, *, production=False, routine_policy_id=None):
+def require_matchable(inventory, packet):
+    """Ask the order ledger for its answer and undo it. ERPNext posts first, so a later refusal would be half a record."""
+    with inventory.connect() as db:
+        try:
+            db.execute('SELECT public.mp_commerce_match_payment(%s::jsonb)', (json.dumps(packet),))
+        except Exception as error:
+            if getattr(error, 'sqlstate', None) == 'P0001':  # RAISE EXCEPTION: a decision, not an outage
+                raise ValueError('The order ledger refuses this payment; nothing was posted') from None
+            raise
+        finally:
+            db.rollback()
+
+
+def reconcile_capture(inbox, inventory, erp, processor, key, posting_date, secret, *, production=False, routine_policy_id=None):
     provider, site, order_id = key
     order_pair(erp.base, 'https://' + site, production=production, destination=getattr(erp, 'destination', None))
     if provider != 'woocommerce' or not isinstance(secret, str) or len(secret) < 32:
@@ -35,16 +48,18 @@ def reconcile_capture(inbox, inventory, erp, clover, key, posting_date, secret, 
     if event.get('payment_processor') == 'no_payment_required':
         raise ValueError('Zero-balance orders require separate ERP evidence')
     if event.get('refunds'):
-        clover.evidence(event, reviewed_order={'id': order_id, 'number': number})
+        processor.evidence(event, reviewed_order={'id': order_id, 'number': number})
         return {'status': 'refund_review'}
     if event['status'] not in ('processing', 'completed'):
         return {'status': 'awaiting_paid_woo_snapshot'}
-    evidence = clover.evidence(event, reviewed_order={'id': order_id, 'number': number})
+    evidence = processor.evidence(event, reviewed_order={'id': order_id, 'number': number})
     packet = dict(evidence, provider=provider, posting_date=date.fromisoformat(posting_date).isoformat())
     if routine_policy_id is not None:
         checkout = event['channel_tax_evidence']
         packet.update(routine_policy_id=routine_policy_id, source_revision=event['revision'],
                       channel_quote_id=checkout['quote_id'])
+    if event.get('payment_processor', 'clover') != 'clover':
+        require_matchable(inventory, packet)
     signature = hmac.digest(secret.encode(), json.dumps(packet, sort_keys=True,
                             separators=(',', ':')).encode(), 'sha256').hex()
     result = post_and_verify(erp, 'clover_payment', 'reconcile_capture', 'read_routine_capture',

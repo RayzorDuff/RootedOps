@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render the canonical RootedOps catalog n8n workflows (MushroomProcess 099 automation).
 
-The three exports in ``n8n/`` are generated from this file; edit this file, then run
+The exports in ``n8n/`` are generated from this file; edit this file, then run
 
   python3 scripts/render_catalog_n8n_workflows.py            # rewrite n8n/RootedOps - Catalog *.json
   python3 scripts/render_catalog_n8n_workflows.py --check    # CI: fail if an export is stale
@@ -21,6 +21,13 @@ Successful, failed and manual executions are all retained (pruned by n8n's
 EXECUTIONS_DATA_* settings), so an operator can see in n8n that automation runs.
 Execution data holds the endpoint's sanitized response only: the bearer token is
 an environment expression that is never resolved into stored data.
+
+``RootedOps - Catalog Lookup`` is different: Inventory & Commerce Mapping calls its
+webhook to have a refresh it just queued done now instead of at the next scheduled run.
+The request carries no parameters, and MushroomProcess decides what is due, so a call
+without a queued refresh reads nothing. The incoming request includes the webhook
+credential, so this workflow saves no execution data. An administrator selects the
+Header Auth credential in n8n before publishing; until then every call is refused.
 """
 import argparse
 import json
@@ -122,6 +129,28 @@ if (unsettled.length) {
 return $input.all();
 """
 
+LOOKUP_RESULT = r"""// One short state for each list. The page reads the lists themselves from MushroomProcess.
+const read = name => $(name).first().json;
+const state = response => {
+  if (response.error) return { state: 'failed', detail: 'The catalog endpoint is unreachable or too slow.' };
+  const code = Number(response.statusCode);
+  const body = response.body && typeof response.body === 'object' ? response.body : {};
+  if (code === 200 && body.refreshed) return { state: 'refreshed' };
+  if (code === 200 && body.status === 'backoff') return { state: 'retry_later' };
+  if (code === 200) return { state: 'current' };
+  if (code === 409) return { state: 'running' };
+  if (code === 503) return { state: 'disabled' };
+  return { state: 'failed', detail: String(body.error || `HTTP ${code}`).slice(0, 200) };
+};
+const groups = read('HTTP - Refresh ERPNext Lists');
+const lists = { item_groups: state(groups), categories: state(read('HTTP - Refresh WooCommerce Categories')) };
+// The ERPNext run reports classifications it could not read without failing the Item Groups.
+const warning = groups.body && groups.body.warning;
+lists.tax_classifications = warning ? { state: 'failed', detail: String(warning).slice(0, 200) } : lists.item_groups;
+const bad = Object.values(lists).filter(l => ['failed', 'disabled', 'retry_later'].includes(l.state)).length;
+return [{ json: { status: bad ? 'partial' : 'ok', lists, correlation_id: `n8n-${$execution.id}` } }];
+"""
+
 SETTINGS = {
     'executionOrder': 'v1',
     'saveDataSuccessExecution': 'all',
@@ -194,6 +223,44 @@ def dispatcher(wid, name, component, env_prefix, minutes, body, prefix, *,
                                            'rootedops_generator': 'scripts/render_catalog_n8n_workflows.py'})
 
 
+def lookup():
+    def call(node_id, name, env_prefix, path, body, x):
+        return _node(node_id, name, 'httpRequest', 4.2, [x, 0], {
+            'method': 'POST',
+            'url': f'={{{{ `${{$env.{env_prefix}_URL}}{path}` }}}}',
+            'sendHeaders': True,
+            'headerParameters': {'parameters': [
+                {'name': 'Authorization', 'value': f'={{{{ `Bearer ${{$env.{env_prefix}_TOKEN}}` }}}}'},
+                {'name': 'X-Correlation-Id', 'value': '={{ `n8n-${$execution.id}` }}'},
+            ]},
+            'sendBody': True, 'specifyBody': 'json', 'jsonBody': json.dumps(body),
+            # Both calls and the answer fit into the page's 60 second limit.
+            'options': {'timeout': 25000, 'response': {'response': {
+                'fullResponse': True, 'neverError': True, 'responseFormat': 'json'}}}},
+            onError='continueRegularOutput', retryOnFail=False)
+    nodes = [
+        _node('rcl-webhook', 'Webhook - Catalog Lookup', 'webhook', 2.1, [0, 0], {
+            'httpMethod': 'POST', 'path': 'rootedops/catalog/lookup', 'authentication': 'headerAuth',
+            'responseMode': 'responseNode', 'options': {}}, webhookId='5b0c8f1e-2d7a-4c36-9e41-217000000001'),
+        call('rcl-groups', 'HTTP - Refresh ERPNext Lists', 'COMMERCE_CATALOG_METADATA', '/v1/run',
+             {'interval_seconds': 300, 'max_age_hours': 12}, 260),
+        call('rcl-categories', 'HTTP - Refresh WooCommerce Categories', 'COMMERCE_CATALOG_REQUESTS', '/v1/categories',
+             {}, 520),
+        _node('rcl-result', 'Code - Summarize Lists', 'code', 2, [780, 0], {'jsCode': LOOKUP_RESULT}),
+        _node('rcl-respond', 'Respond - Lookup Result', 'respondToWebhook', 1.4, [1040, 0], {
+            'respondWith': 'json', 'responseBody': '={{ $json }}', 'options': {}}),
+    ]
+    return dict(
+        id='RoCatLookup00001', name='RootedOps - Catalog Lookup', active=False, nodes=nodes,
+        connections={a['name']: {'main': [[{'node': b['name'], 'type': 'main', 'index': 0}]]}
+                     for a, b in zip(nodes, nodes[1:])},
+        settings=dict(SETTINGS, executionTimeout=60, saveDataSuccessExecution='none', saveDataErrorExecution='none',
+                      saveManualExecutions=False),
+        pinData={}, tags=[],
+        meta={'rootedops_owner': 'RootedOps', 'rootedops_contract': CONTRACT,
+              'rootedops_generator': 'scripts/render_catalog_n8n_workflows.py'})
+
+
 def outcomes():
     trigger, listing, attention = ('When Called by a Catalog Dispatcher', 'Code - List Settled Requests',
                                    'Code - Flag Requests Needing Attention')
@@ -232,6 +299,7 @@ def workflows():
             contract='docs/engineering/decisions/commerce-tax-determination.md',
         ),
         'RootedOps - Catalog Run Outcomes.json': outcomes(),
+        'RootedOps - Catalog Lookup.json': lookup(),
     }
 
 

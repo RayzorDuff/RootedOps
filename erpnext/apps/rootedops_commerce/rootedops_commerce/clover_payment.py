@@ -1,4 +1,7 @@
-"""Post one sandbox capture into ERP clearing in one Frappe transaction."""
+"""Post one verified card capture into ERP clearing in one Frappe transaction.
+
+The module keeps its name because installed workers call it. capture_processors.py decides which processors it accepts.
+"""
 import hmac
 import json
 
@@ -6,6 +9,7 @@ import frappe
 
 from rootedops_commerce.diagnostics import commerce_rpc
 
+from rootedops_commerce.capture_processors import LEGACY, additional, receipt_identity
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce import live_order
 from rootedops_commerce.external_receipt import canonical, finish, lock_receipt
@@ -24,22 +28,30 @@ def verified_config(data, signature):
         live = frappe.local.site == live_order.ERP_SITE
     else:
         live = live_order.authorize(data, capture=True)
-    config = frappe.conf.get('commerce_clover_capture_pilot') or {}
+    processor = data.get('processor')
+    if processor == LEGACY:
+        config = frappe.conf.get('commerce_clover_capture_pilot') or {}
+        environment, reference = 'production' if live else 'sandbox', 'clover_ecommerce_charge'
+    else:
+        config = additional(frappe.conf).get(processor) or {}
+        environment, reference = config.get('environment'), config.get('reference_type')
+        if not routine or environment != ('production' if live else 'sandbox'):
+            raise ValueError('Another processor posts only reviewed routine captures of this environment')
     secret = config.get('evidence_hmac') or ''
     if (config.get('enabled') is not True or len(secret) < 32
             or not (live or routine) and STAGING.get(frappe.local.site) != data.get('site_key')
             or config.get('merchant_id') != data.get('merchant_id')
             or not config.get('merchant_id')):
-        raise ValueError('Clover capture posting requires the matched sandbox pilot')
+        raise ValueError('Capture posting requires the matched processor settings')
     proof = hmac.digest(secret.encode(), canonical(data), 'sha256').hex()
     if not isinstance(signature, str) or not hmac.compare_digest(proof, signature):
         raise ValueError('Payment evidence is not authenticated')
-    if (data.get('processor') != 'clover' or data.get('provider_environment') != ('production' if live else 'sandbox')
+    if (data.get('provider_environment') != environment
             or data.get('verification') != 'verified_adapter' or data.get('state') != 'captured'
-            or data.get('processor_reference_type') != 'clover_ecommerce_charge'
+            or data.get('processor_reference_type') != reference
             or data.get('provider') != 'woocommerce' or not data.get('payment_id')
             or _money(data.get('refunded_amount'))):
-        raise ValueError('Only verified unrefunded sandbox captures may post')
+        raise ValueError('Only verified unrefunded captures may post')
     return config
 
 
@@ -67,13 +79,12 @@ def reconcile_capture(payload, signature):
     if (clearing.company != order.company or clearing.account_currency != order.currency
             or clearing.is_group or clearing.disabled or clearing.root_type != 'Asset'
             or clearing.account_type not in ('Bank', 'Cash')):
-        raise ValueError('Enabled company/currency Clover clearing account required')
+        raise ValueError('Enabled company/currency clearing account required')
     if routine:
         from rootedops_commerce.routine_order import verify_capture
         verify_capture(data, state, order, config)
     basis = {k: v for k, v in data.items() if k not in ('source_revision', 'channel_quote_id')} if routine else data
-    receipt = lock_receipt('clover_capture', [data['provider_environment'], data['merchant_id'],
-                           data['payment_id']], basis)
+    receipt = lock_receipt(*receipt_identity(data), basis)
     if receipt.result:
         prior = json.loads(receipt.result)
         if [prior['sales_invoice'], prior['payment_entry']] != [state.sales_invoice, state.payment_entry]:
@@ -144,8 +155,7 @@ def read_routine_capture(payload, signature, allow_missing=False):
     if not data.get('routine_policy_id'):
         raise ValueError('Routine capture evidence required')
     config = verified_config(data, signature)
-    identity = [data['provider_environment'], data['merchant_id'], data['payment_id']]
-    key = hashlib.sha256(canonical(['clover_capture', identity])).hexdigest()
+    key = hashlib.sha256(canonical(list(receipt_identity(data)))).hexdigest()
     state = frappe.get_doc('Commerce Order State', mapping_key(data['provider'], data['site_key'], data['external_order_id']))
     state.check_permission('read')
     order = frappe.get_doc('Sales Order', state.sales_order)

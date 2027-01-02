@@ -148,6 +148,9 @@ class TestRoutineOrder(IntegrationTestCase):
                         company=company.name, account_type='Cash', account_currency='USD')
         clearing = make('Account', account_name='Synthetic Routine Clearing', parent_account=parent,
                         company=company.name, account_type='Bank', account_currency='USD')
+        # A second, simulated processor clears into its own account and signs with its own key.
+        second_clearing = make('Account', account_name='Synthetic Second Clearing', parent_account=parent,
+                               company=company.name, account_type='Bank', account_currency='USD')
         liabilities = frappe.db.get_value('Account', {'company': company.name, 'root_type': 'Liability', 'is_group': 1})
         # As in production: the company has a default bank account. ERPNext's get_payment_entry puts it on every payment,
         # also on cash, and reads it with the caller's rights. The order worker has none for bank details.
@@ -167,6 +170,7 @@ class TestRoutineOrder(IntegrationTestCase):
                       selling_price_list=price.name, guest_customer=customer.name, max_order_total='20.00',
                       merchant_id='SYNTHETIC-ROUTINE', clearing_account=clearing.name, tax_policy_id='tax-fixture-v1',
                       posting_date_basis='same_utc_checkout_and_paid_day',
+                      processors={'simulated': dict(merchant_id='SECOND-MERCHANT', clearing_account=second_clearing.name)},
                       zero_promotion=dict(enabled=True, review_reference='SYNTHETIC-PROMO-REVIEW',
                                           items=[item.name], coupon_codes=['approved-free'], max_discount='10.00'))
         tax = dict(**dates, enabled=True, version=2, policy_id='tax-fixture-v1', shipping_item=freight.name,
@@ -185,16 +189,21 @@ class TestRoutineOrder(IntegrationTestCase):
             classes={'grocery_food': {'rate_ids': ['8']}, 'shipping': {'rate_ids': ['8']}})
         secret = 'synthetic-routine-secret-for-tests-only'
         checkout_secret = 'synthetic-prepayment-secret-for-native-test'
+        second_secret = 'synthetic-second-processor-evidence-key'
         cfg = dict(commerce_order_integration_enabled=True, commerce_routine_order=policy,
                    commerce_order_shipping_item=freight.name,
                    commerce_channel_tax_policy=tax, commerce_tax_item_class_map={item.name: 'grocery_food', freight.name: 'shipping'},
                    commerce_channel_tax_evidence_key=secret, commerce_checkout_tax_evidence_key=checkout_secret,
                    commerce_cash_accounting=dict(enabled=False, evidence_hmac=secret),
                    commerce_clover_capture_pilot=dict(enabled=True, evidence_hmac=secret,
-                       merchant_id=policy['merchant_id'], company=company.name, clearing_account=clearing.name))
+                       merchant_id=policy['merchant_id'], company=company.name, clearing_account=clearing.name),
+                   commerce_capture_processors={'simulated': dict(
+                       enabled=True, merchant_id='SECOND-MERCHANT', environment='sandbox', reference_type='simulated_payment',
+                       evidence_hmac=second_secret, company=company.name, clearing_account=second_clearing.name)})
 
         def sign(data):
-            return hmac.digest(secret.encode(), canonical(data), 'sha256').hex()
+            key = second_secret if data.get('processor') == 'simulated' else secret
+            return hmac.digest(key.encode(), canonical(data), 'sha256').hex()
 
         with patch.dict(frappe.conf, cfg):
             for number, net, shipping, coupon in (
@@ -230,7 +239,7 @@ class TestRoutineOrder(IntegrationTestCase):
                 payment = None if zero or cash else 'synthetic-charge-' + run_id + '-' + number
                 event = dict(provider='woocommerce', site_key=site_key, external_order_id=number, revision=1,
                              event_id=hashlib.sha256(number.encode()).hexdigest(),
-                             order_intake_mode='reviewed_mapping', payment_processor='no_payment_required' if zero else 'cash' if cash else 'clover',
+                             order_intake_mode='reviewed_mapping', payment_processor='no_payment_required' if zero else 'cash' if cash else 'simulated' if number == '9801' else 'clover',
                              currency='USD', total=total, external_customer_id=None, refunds=[], status='processing',
                              processor_payment_id=payment, source_created_gmt=day + 'T10:00:00',
                              commercial=dict(line_totals={'1': net}, line_subtotals={'1': '10.00'}, shipping=shipping,
@@ -482,6 +491,14 @@ class TestRoutineOrder(IntegrationTestCase):
                                  provider_environment='sandbox', verification='verified_adapter', state='captured',
                                  processor_reference_type='clover_ecommerce_charge', refunded_amount='0.00',
                                  captured_amount=total, currency='USD')
+                    if number == '9801':
+                        proof.update(processor='simulated', merchant_id='SECOND-MERCHANT',
+                                     processor_reference_type='simulated_payment')
+                        for change in (dict(processor='unknown'), dict(merchant_id=policy['merchant_id']),
+                                       dict(processor_reference_type='clover_ecommerce_charge'),
+                                       dict(provider_environment='production')):
+                            with self.assertRaises(ValueError):
+                                reconcile_capture(json.dumps(proof | change), sign(proof | change))
                     self.assertEqual(read_routine_capture(json.dumps(proof), sign(proof), allow_missing=True),
                                      {'status': 'not_posted'})
                     first = reconcile_capture(json.dumps(proof), sign(proof))
@@ -491,7 +508,7 @@ class TestRoutineOrder(IntegrationTestCase):
                     self.assertEqual(float(invoice.grand_total), float(total))
                     captured = frappe.get_doc('Payment Entry', first['payment_entry'])
                     self.assertEqual((captured.paid_to, float(captured.received_amount), float(invoice.outstanding_amount)),
-                                     (clearing.name, float(total), 0.0))
+                                     (second_clearing.name if number == '9801' else clearing.name, float(total), 0.0))
                     self.assertFalse(captured.bank_account or captured.bank or captured.bank_account_no)
                     if taxed or freight_taxed:
                         self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes],

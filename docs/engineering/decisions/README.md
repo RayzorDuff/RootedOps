@@ -9,6 +9,7 @@ Durable decisions describe context, alternatives, the choice and consequences. T
 - [Commerce standing authorization](commerce-standing-authorization.md) lets an ordinary reboot resume what an operator authorized on one installation, and keeps rebuilt, restored and copied hosts off.
 - [Commerce tax determination](commerce-tax-determination.md) compares provider options and identifies checkout verification and rollout gates.
 - [Documentation authority and preservation](documentation-authority.md) defines the maintained documentation surface and indexed historical context.
+- [Integration placement outside n8n](integration-placement.md) records which cross-application paths stay outside n8n, why, and what triggers a review.
 - [Omnigent worker routing](omnigent-worker-routing.md) defines dry-run worker recommendation: attested observation provenance, shared quota pools, keyed quota-domain migration, hard authorization boundaries, deferred sponsorship routing and bounded probes for unknown allowance.
 - [Omnigent task orchestration](omnigent-task-orchestration.md) defines durable task identity and lifecycle, shared-quota reservations, task (not conversation) handoff with verified checkpoint preservation, duplicate-dispatch prevention and the #212 workspace and checkpoint receipt contract.
 - [Omnigent session workspaces](omnigent-session-workspaces.md) defines infrastructure-provisioned per-session workspaces (independent clones from pristine bare caches), verified launch, lifecycle, external recovery and archival, and the limits of workspace isolation.
