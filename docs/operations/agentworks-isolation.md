@@ -19,7 +19,7 @@ A worker account that signs in to Omnigent as you can read every conversation yo
 - Worker sessions appear to you under **Shared with me**. You can open, search, message and delete them. You cannot start a new runner for them.
 - Finish or checkpoint active work first. Activation restarts the server and every host.
 
-Not yet tried: the browser itself, Authentik sign-in, and the [browser launch page](agentworks-worker-launch.md) and its approval step when signed in as a worker identity. Check those in step 6 before relying on them.
+CI runs the [launch page](agentworks-worker-launch.md) script from preview to revocation signed in as a non-administrator worker identity with isolation enforced, with a stand-in browser and identity provider. Not yet tried: a real browser and Authentik. There, the approval redirect must be signed in as an approver even though that browser profile is signed in to Omnigent as the worker; confirm this in step 6 before relying on it.
 
 ## Set up
 
