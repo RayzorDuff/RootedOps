@@ -54,6 +54,8 @@ Reports and screenshots are uploaded when a job fails or for a daily, manual or 
 
 A failed daily or weekly run is a failed run on `main` in the Actions tab; GitHub notifies the account that last edited the schedule. Check it before merging more work into the same component.
 
+Baseline measurements and the decisions behind these tiers: [CI and release audit](engineering/context/ci-performance-2027-01.md).
+
 ## Documentation maintenance
 
 Update an existing authoritative guide rather than creating a new issue/date-named instruction file by default. Human-facing pages must work without prior conversations. Keep task procedures, configuration reference, specifications, decisions and acceptance distinct. Use descriptive topic names and link to deeper context only where useful.
