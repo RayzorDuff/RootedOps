@@ -15,8 +15,15 @@ cd "$bench_dir"
 case "${1:?build or install}" in
 build)
   printf '%s\n' frappe erpnext "${built[@]}" > sites/apps.txt
-  # The HRMS front ends import the socket.io port from this file.
-  [ -f sites/common_site_config.json ] || echo '{"socketio_port": 9000}' > sites/common_site_config.json
+  # The HRMS front ends compile in the socket.io port from this file. This stage is discarded; the
+  # port is the one Compose sets on a running installation.
+  ./env/bin/python - <<'PY'
+import json, pathlib
+path = pathlib.Path('sites/common_site_config.json')
+config = json.loads(path.read_text()) if path.exists() else {}
+config.setdefault('socketio_port', 9000)
+path.write_text(json.dumps(config))
+PY
   [ -d apps/frappe/node_modules ] || (cd apps/frappe && yarn install --frozen-lockfile)
   (cd apps/hrms && yarn install --frozen-lockfile --ignore-scripts)
   for front in frontend roster; do
