@@ -69,7 +69,7 @@ jobs:
     if: needs.impact.outputs.agentworks == 'true'
     # The pinned Omnigent server with synthetic history and no model or provider (#344).
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -84,6 +84,9 @@ jobs:
       # daemons and synthetic conversations (#368, #335).
       - name: Conversation isolation between identities
         run: python scripts/agentworks_isolation_acceptance.py --omnigent "$RUNNER_TEMP/omnigent/bin/omnigent"
+      # Worker identities in a disposable Authentik of the deployed version, signing in to Omnigent (#368).
+      - name: Worker identity provisioning with Authentik
+        run: python tests/agentworks_authentik_acceptance.py --omnigent "$RUNNER_TEMP/omnigent/bin/omnigent"
       # Chat agents and scoped recall with the pinned Dejavu release and a stand-in model (#368, #208).
       - run: sudo apt-get install -y sqlite3
       - run: bash scripts/install_agentworks_memory.sh --root "$RUNNER_TEMP/memory"
