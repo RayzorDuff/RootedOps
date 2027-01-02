@@ -280,6 +280,38 @@ class AttachGate:
         await self.app(scope, receive, send)
 
 
+class PlacementGate:
+    """ASGI middleware: refuse a chat agent on a host not prepared for it before a session exists. The launch
+    boundary refuses it anyway; this answers at the point where another host can still be chosen."""
+
+    def __init__(self, app, gate_ref):
+        self.app, self.gate_ref = app, gate_ref
+
+    def reason(self, body):
+        gate = self.gate_ref["gate"]
+        agent_id, host_id = body.get("agent_id"), body.get("host_id")
+        if not isinstance(agent_id, str) or not isinstance(host_id, str):
+            return None
+        agent = gate.agents.get(agent_id)
+        if agent is None or not chat.is_chat(agent.name):
+            return None
+        return chat.placement_refusal(gate.chat, agent.name, host_id)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("method") == "POST" and scope.get("path") == "/v1/sessions":
+            body, receive = await chat.buffered_json(scope, receive)
+            reason = None if body is None else await asyncio.to_thread(self.reason, body)
+            if reason:
+                message = authz.Refused("chat_policy", reason).message
+                payload = json.dumps({"error": {"code": "conflict", "message": message}}).encode()
+                await send({"type": "http.response.start", "status": 409,
+                            "headers": [(b"content-type", b"application/json"),
+                                        (b"content-length", str(len(payload)).encode())]})
+                await send({"type": "http.response.body", "body": payload})
+                return
+        await self.app(scope, receive, send)
+
+
 def armed(mode, env=None):
     return mode != "off" or bool((os.environ if env is None else env).get("ROOTEDOPS_CHAT_MANIFEST"))
 
@@ -315,6 +347,8 @@ def _apply(module, env=None):
         gate_ref["gate"] = Gate(mode, bound["conversation_store"], bound["agent_store"], bound["agent_cache"], env)
         app = create_app(*args, **kwargs)
         app.add_middleware(AttachGate, gate_ref=gate_ref)
+        if gate_ref["gate"].chat is not None:
+            app.add_middleware(PlacementGate, gate_ref=gate_ref)
         LOG.warning("RootedOps enforcement active: mode=%s registry=%s", mode, gate_ref["gate"].registry)
         return app
 

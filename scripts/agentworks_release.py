@@ -32,7 +32,9 @@ ARTIFACTS = ("scripts/agentworks_deploy.py", "scripts/agentworks_coordinator.py"
              "docker/agentworks-workers/Dockerfile", "docker/agentworks-workers/docker-compose.yml",
              "scripts/omnigent_github_host.py", "scripts/omnigent_gh_access.py",
              "scripts/omnigent_github_launch.py", "docker/docker-compose.omnigent-launch.yml",
-             "scripts/agentworks_capacity.py", "config/agentworks/capacity.json", "scripts/agentworks_reconcile.py",
+             "scripts/agentworks_capacity.py", "config/agentworks/capacity.json",
+             "scripts/agentworks_admission.py", "scripts/agentworks_sessions.py", "scripts/agentworks_reclaim.py",
+             "scripts/agentworks_queue.py", "scripts/agentworks_reconcile.py",
              "docker/omnigent/enforcement/rootedops_launch.py",
              "docker/omnigent/enforcement/launch_ui/launch.html", "docker/omnigent/enforcement/launch_ui/launch.js",
     "docker/omnigent/enforcement/launch_ui/nav.js",
@@ -49,6 +51,8 @@ ARTIFACTS = ("scripts/agentworks_deploy.py", "scripts/agentworks_coordinator.py"
              "config/agentworks/chat.json", "config/agentworks/dejavu.json", "docker/docker-compose.omnigent-chat.yml",
              "docker/omnigent/enforcement/rootedops_chat_lock.py",
              "docker/omnigent/enforcement/rootedops_chat_claude.py",
+             "docker/omnigent/enforcement/rootedops_isolation.py", "scripts/agentworks_isolation.py",
+             "docker/docker-compose.omnigent-isolation.yml", "config/agentworks/isolation.example.json",
              "docker/omnigent/enforcement/rootedops_admission.py",
              "docker/omnigent/enforcement/rootedops_lifecycle.py")
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")

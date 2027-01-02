@@ -57,7 +57,8 @@ case "${1:-install}" in
       "$DESTDIR$BIN" "$DESTDIR$(dirname "$UNIT")"
     install -d -m 0700 "${OWNER[@]}" "$DESTDIR$CONFIG_DIR"
     for file in omnigent_github_broker.py omnigent_github_client.py omnigent_github_host.py omnigent_gh_access.py \
-      omnigent_github_launch.py agentworks_capacity.py; do
+      omnigent_github_launch.py agentworks_capacity.py agentworks_admission.py agentworks_sessions.py \
+      agentworks_reclaim.py agentworks_retirement.py; do
       install -m 0755 "${OWNER[@]}" "$SOURCE/$file" "$DESTDIR$LIBEXEC/$file"
     done
     install -m 0644 "${OWNER[@]}" "$SOURCE/../config/agentworks/capacity.json" "$DESTDIR$LIBEXEC/capacity.json"

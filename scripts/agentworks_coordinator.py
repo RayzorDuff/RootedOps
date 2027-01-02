@@ -249,6 +249,8 @@ class Coordinator:
             problems.append(f"{free // 1048576} MiB free under {self.state}; {needed // 1048576} required")
         if not (self.root / "etc/rootedops/github-broker/config.json").is_file():
             problems.append("the credential broker has no config.json; see the GitHub App guide")
+        else:
+            problems += self.unactivated_admission()
         compatibility = json.loads((release_dir / release.COMPATIBILITY).read_text(encoding="utf-8"))
         db = self.operator_db()
         if db.exists():
@@ -262,6 +264,20 @@ class Coordinator:
         if problems:
             raise CoordinationError("; ".join(problems))
         return {"omnigent": compatibility["omnigent"]["version"], "free_mb": free // 1048576}
+
+    def unactivated_admission(self):
+        """A restart applies what is on disk, so deploying must not be what turns admission on (#216)."""
+        config = read_json(self.root / "etc/rootedops/github-broker/config.json")
+        if not isinstance(config, dict) or config.get("admission") is None:
+            return []
+        try:
+            running = json.loads(self.system("/usr/local/bin/rootedops-github", "health").stdout).get("admission")
+        except (OSError, ValueError, AttributeError):
+            running = None
+        if running == "enforced":
+            return []
+        return ['the broker configuration has "admission" but the running broker does not enforce it: remove the key '
+                "before deploying and enable it after acceptance (see Deploying 0.1.6)"]
 
     def launch_override_listed(self):
         """Whether the operator's rollout configuration adds the launch page to the server."""

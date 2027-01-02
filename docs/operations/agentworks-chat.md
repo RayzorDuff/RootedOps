@@ -126,6 +126,16 @@ python3 scripts/agentworks_chat.py render --out ~/agentworks-chat-agents \
   --server-env "$OMNIGENT_AGENT_SPEC_DIR/server.env"   # omit if no pinned agents are active
 ```
 
+### Which host runs which provider
+
+A provider is configured on a host, not on the server. Bind each one to the chat hosts that have it, repeating the option:
+
+```bash
+python3 scripts/agentworks_chat.py render … --provider-host claude=HOST_ID --provider-host ollama-dell=OTHER_HOST_ID
+```
+
+Choosing such an agent with another host is refused before the session is created. Claude agents are already bound to `--claude-host`; `--provider-host` can only narrow that. Omnigent still lists every agent for every host. A provider is offered only once it is rendered, and rendering does not show that it answers: check it and send one prompt first. There is no fallback between providers. To continue a conversation on another provider, fork it; the whole conversation is sent to the new one.
+
 ### 4. Deploy
 
 1. Set `AGENTWORKS_CHAT_AGENT_DIR=/home/OPERATOR/agentworks-chat-agents` in the server's `.env`.
@@ -218,6 +228,7 @@ To search them, name their project in a scope. To continue one, open it, choose 
 
 - Each scope has its own index holding only its records. That is the boundary between projects.
 - Each Linux account has its own configuration and indexes, readable only by it.
+- The scopes limit what is indexed, not what a login can fetch. [Give worker accounts their own identities](agentworks-isolation.md).
 - Any session of an account can read that account's files. A worker account whose Omnigent login can read all your conversations can read them through the API whatever its scopes say. Configure memory only on accounts you would trust with them.
 
 ## Recovery
