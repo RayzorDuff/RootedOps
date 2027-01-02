@@ -79,13 +79,52 @@ def check_session(manifest, *, agent, loaded, conv, harness, model, workspace, h
         refuse(f"model {model} is not offered for this chat agent")
     if conv.terminal_launch_args:
         refuse("launch arguments are not allowed")
-    bare = lambda value: str(value or "").removeprefix("host_")  # Omnigent reports both forms
-    if entry.get("host_ids") is not None and bare(host_id) not in {bare(h) for h in entry["host_ids"]}:
+    if not eligible_host(entry, host_id):
         refuse("this agent runs only on a host prepared for it")
     folders = entry.get("workspaces") or manifest["workspaces"]  # a web search agent has folders of its own
     if workspace not in folders:
         refuse("choose the chat folder as the working directory: " + ", ".join(folders))
     return f"chat:{agent.name}"
+
+
+def _bare(host_id):
+    return str(host_id or "").removeprefix("host_")  # Omnigent reports both forms
+
+
+def eligible_host(entry, host_id):
+    return entry.get("host_ids") is None or _bare(host_id) in {_bare(h) for h in entry["host_ids"]}
+
+
+def placement_refusal(manifest, name, host_id):
+    """Why a new session of this chat agent could never start on that host, or None."""
+    entry = manifest["agents"].get(name)
+    if entry is None:
+        return f"{name} is not a deployed chat agent"
+    if eligible_host(entry, host_id):
+        return None
+    return f"{name} runs only on a chat host prepared for its provider; choose that host"
+
+
+async def buffered_json(scope, receive, limit=1024 * 1024):
+    """A request's JSON object (None when it is not one) and a ``receive`` that replays the body unchanged."""
+    if dict(scope.get("headers") or []).get(b"content-type", b"").startswith(b"multipart/"):
+        return None, receive
+    messages, size = [], 0
+    while True:
+        message = await receive()
+        messages.append(message)
+        size += len(message.get("body", b""))
+        if message["type"] != "http.request" or not message.get("more_body") or size > limit:
+            break
+
+    async def replay():
+        return messages.pop(0) if messages else await receive()
+
+    try:
+        body = json.loads(b"".join(m.get("body", b"") for m in messages))
+    except ValueError:
+        body = None
+    return (body if isinstance(body, dict) else None), replay
 
 
 def request_refusal(manifest, name, method, subpath, body):

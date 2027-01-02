@@ -5,8 +5,10 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 ## [Unreleased]
 
 - CI: run the payroll app's tests in the ERPNext image acceptance, and stop the tax metadata concurrency test from leaving its writer running (#420).
-- AgentWorks: export bounded assistant reports from operator wave receipts for release and handoff review, with explicit public/private selection, private output, and separate session/collection status. Idle status is not completion acceptance.
+- AgentWorks 0.1.7 (development increment toward 0.2.0): opt-in server enforcement that keeps operator conversations away from worker identities, a per-account login check, and chat providers bound to the hosts that have them (#368, #335, #208). Worker accounts signed in as the operator stay exposed until the [isolation procedure](docs/operations/agentworks-isolation.md) is carried out. Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 
+- AgentWorks 0.1.6 (development increment toward 0.2.0): checked and reversible admission activation, opt-in cleanup when an Omnigent session is archived or deleted, workspace reclamation that preserves unpublished work, and a queue for supervised work across waves (#368, #212, #216, #331). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
+- AgentWorks: export bounded assistant reports from operator wave receipts for release and handoff review, with explicit public/private selection, private output, and separate session/collection status. Idle status is not completion acceptance.
 - AgentWorks 0.1.5 (development increment toward 0.2.0): shared-host capacity observation and opt-in admission for browser launches and supervised waves, reconciliation of sessions, processes and assignments, maintenance-hold fixes, and Dell readiness states (#216, #286, #368).
 - AgentWorks 0.1.4 (development increment toward 0.2.0): refuse hosts that cannot run the chosen agent before granting access, revoke a session's assignment when it is deleted, recover abandoned launches and failed revocations, accept approval-gated automation requests, renew the history-search sign-in, add a web-search-only Claude chat agent, and review and remove ChatGPT imports (#368, #208, #318, #216). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 

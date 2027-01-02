@@ -94,7 +94,7 @@ def reconcile(assignments, leases, capacity_report, sessions, drain=None):
                         "the bound session is deleted, or not visible to this token",
                         f"confirm in Omnigent, then rootedops-github end-session {item.get('session_id')}"))
         if is_open and session == "archived":
-            add(finding("archived_access_open", "notice", "archiving a session does not revoke its access",
+            add(finding("archived_access_open", "notice", "an archived session still holds access; it ends on Archive only with lifecycle.archive on",
                         f"after its work is published: rootedops-github revoke {item['id']}"))
         if item["state"] == "active" and session == "none" and execution == "not_observed":
             add(finding("unbound", "notice", "no session is bound and nothing runs",

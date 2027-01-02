@@ -46,6 +46,8 @@ def _load(name, filename):
 app = _load("omnigent_gh_access", "omnigent_gh_access.py")  # JWT, API, scope and key checks
 launching = _load("omnigent_github_launch", "omnigent_github_launch.py")  # operator-approved UI launches
 capacity = _load("agentworks_capacity", "agentworks_capacity.py")  # shared-host admission
+admitting = _load("agentworks_admission", "agentworks_admission.py")  # configuration checks and activation
+sessions = _load("agentworks_sessions", "agentworks_sessions.py")  # ownership of worker processes
 Refused = app.Refused
 
 CONFIG = Path("/etc/rootedops/github-broker/config.json")
@@ -67,8 +69,8 @@ ADMIN_OPS = ("authorize-repo", "withdraw-repo", "deauthorize-repo", "assign", "g
              "revoke", "list",
              "leases", "health", "export-policy", "import-policy", "audit", "hold-launches", "resume-launches", "capacity", "admit",
              "release-admission",
-             "check-approval", "end-session", "requests", "clear-request")
-WORKER_OPS = ("credential", "erase", "context")
+             "check-approval", "end-session", "requests", "clear-request", "ping", "lifecycle", "end-execution")
+WORKER_OPS = ("credential", "erase", "context", "workspace-state")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS repositories (name TEXT PRIMARY KEY, record TEXT NOT NULL);
@@ -151,12 +153,14 @@ def matches_session(evidence, session_id):
 
 class Broker:
     def __init__(self, config, *, api=None, sign=None, clock=time.time, accounts=None, home_of=None,
-                 process=read_process, machine=None, sample=None):
+                 process=read_process, machine=None, sample=None, host=None):
         self.config = config
         self.api = api or app.api
         self.clock = clock
         self.process = process
         self.sample = sample            # stand-in host telemetry for tests
+        self.host = host or sessions.Host()
+        self.retiring = threading.Lock()  # one pass over pending retirements at a time
         self.admission = config.get("admission")  # absent: capacity is reported, nothing is enforced
         self.launch_sample = None
         self.sign = sign or (lambda: app.jwt(config["app_id"], app.trusted_key(Path(config["private_key"]))))
@@ -227,7 +231,14 @@ class Broker:
 
     # ------------------------------------------------------ host capacity (#216)
 
+    def admission_state(self):
+        if self.admission is None:
+            return "off"
+        return "invalid" if admitting.problems({"admission": self.admission}, capacity) else "enforced"
+
     def capacity_policy(self):
+        require(self.admission is None or isinstance(self.admission, dict),
+                'The "admission" setting is invalid; run: rootedops-github check-config')
         try:
             return capacity.load_policy((self.admission or {}).get("policy"))
         except capacity.CapacityError as exc:  # a bad policy refuses launches, never credentials
@@ -333,6 +344,109 @@ class Broker:
         if row:
             self.settle(row, "released", str(reason)[:300])
         return {"id": id, "released": bool(row)}
+
+    # ------------------------------------------- session retirement (#212, #331)
+
+    def lifecycle_settings(self):
+        found = self.config.get("lifecycle")
+        return {k: isinstance(found, dict) and found.get(k) is True for k in admitting.LIFECYCLE}
+
+    def retirement(self, assignment_id):
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (f"retirement:{assignment_id}",)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_retirement(self, record):
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)",
+                        (f"retirement:{record['assignment']}", json.dumps(record, sort_keys=True)))
+
+    def retire(self, item, trigger):
+        """Remember that this session is finished, until its processes and workspace are accounted for."""
+        found = self.retirement(item["id"])
+        # An archive or deletion after expiry asks for more than expiry did, so it is looked at again.
+        if found is None or (found["trigger"] == "expired" and trigger != "expired"):
+            self.save_retirement({"assignment": item["id"], "session_id": item["session_id"], "trigger": trigger,
+                                  "at": iso(self.clock()), "execution": "pending"})
+
+    def execution_target(self, item):
+        """What identifies this assignment's processes now, leaving out anything another open one may own."""
+        account = item["account"]
+        others = [i for i in self.assignments() if i["id"] != item["id"] and i["account"] == account
+                  and i["state"] in ("active", "suspended")]
+        workspace = sessions.managed_workspace(item["workspace"], self.home_of(account))
+        if any(within(o["workspace"], item["workspace"]) or within(item["workspace"], o["workspace"])
+               for o in others):
+            workspace = None
+        session = item["session_id"]
+        if any(o["session_id"] == session for o in others):
+            session = None
+        uid = next(u for u, name in self.workers.items() if name == account)
+        return {"uid": uid, "session": session, "workspace": workspace,
+                "other_sessions": sorted(o["session_id"] for o in others if o["session_id"]),
+                "other_workspaces": [o["workspace"] for o in others]}
+
+    def end_execution(self, id, apply=False, grace=10):
+        """Preview or end one assignment's processes. Signals are sent without holding the broker lock."""
+        require(type(apply) is bool, "Invalid apply flag")
+        require(isinstance(grace, (int, float)) and 0 <= grace <= 60, "Grace must be 0-60 seconds")
+        with self.lock:
+            target = self.execution_target(self.assignment(id))
+
+        def unchanged():
+            with self.lock:
+                return self.execution_target(self.assignment(id)) == target
+
+        found = sessions.end(self.host, target, apply=apply, grace=grace, allowed=unchanged)
+        with self.lock:
+            if apply:
+                self.audit("execution_ended", assignment=id, result=found["result"],
+                           signalled=len(found["signalled"]))
+            record = self.retirement(id)
+            if record:
+                self.save_retirement(dict(record, execution=found["result"], scanned_at=iso(self.clock())))
+        return dict(found, assignment=id, managed_workspace=bool(target["workspace"]))
+
+    def process_retirements(self):
+        """Scan, and where configured end, what finished sessions left. Pending records survive a restart."""
+        if not self.retiring.acquire(blocking=False):
+            return
+        try:
+            with self.lock:
+                rows = self.db.execute("SELECT value FROM meta WHERE key LIKE 'retirement:%'").fetchall()
+            for record in [json.loads(v) for v, in rows]:
+                if record["execution"] != "pending":
+                    continue
+                apply = record["trigger"] != "expired" and self.lifecycle_settings()["terminate_residual"]
+                try:
+                    self.end_execution(record["assignment"], apply=apply)
+                except Exception as exc:  # noqa: BLE001 - the sweep that expires access must survive this
+                    print(f"retirement of {record['assignment']} is unresolved: {type(exc).__name__}",
+                          file=sys.stderr, flush=True)
+        finally:
+            self.retiring.release()
+
+    def lifecycle(self, **_):
+        """Each finished session: access, processes and workspace, observed now where that is cheap."""
+        out = []
+        for (value,) in self.db.execute("SELECT value FROM meta WHERE key LIKE 'retirement:%' ORDER BY key"):
+            record = json.loads(value)
+            item = self.assignment(record["assignment"])
+            if item["state"] in ("active", "suspended"):
+                access = "open"
+            else:
+                access = "revocation_unconfirmed" if self.unconfirmed(item["id"]) else "ended"
+            workspace = "retained" if os.path.lexists(item["workspace"]) else "absent"
+            out.append(dict(record, account=item["account"], workspace_path=item["workspace"], access=access,
+                            workspace=workspace, complete=access == "ended" and workspace == "absent"
+                            and record["execution"] == "absent"))
+        return {"settings": self.lifecycle_settings(), "sessions": out}
+
+    def workspace_state(self, account, path):
+        """For reclamation: which assignments cover a directory of the calling account. No other detail."""
+        require(isinstance(path, str) and os.path.normpath(path) == path
+                and within(path, self.home_of(account)), "The directory must be inside the caller's home")
+        return {"assignments": [{"id": i["id"], "state": i["state"]} for i in self.assignments()
+                                if i["account"] == account
+                                and (within(i["workspace"], path) or within(path, i["workspace"]))]}
 
     # ---------------------------------------------------------- GitHub side
 
@@ -490,6 +604,7 @@ class Broker:
                 self.save(item, "expired")
                 self.forget(item["id"])
                 self.audit("assignment_expired", assignment=item["id"])
+                self.retire(item, "expired")
             elif item["session_id"] is None and (item.get("launch") or {}).get("bind_by", float("inf")) <= self.clock():
                 self.end(item, "revoked", "no session was bound to the launch in time")
         self.retry_revocations()
@@ -703,6 +818,10 @@ class Broker:
         if op == "list":
             return {"repositories": self.repositories(), "eligible_unassigned": self.eligible_unassigned(),
                     "assignments": [self.describe(i) for i in self.assignments()]}
+        if op == "ping":  # readiness: no GitHub call, nothing read from disk
+            return {"ready": True, "admission": self.admission_state()}
+        if op == "lifecycle":
+            return self.lifecycle()
         if op == "leases":
             return {"leases": [{"assignment": a, "repository": r, "expires_at": iso(e)}
                                for (a, r), (_, e) in sorted(self.tokens.items())]}
@@ -723,7 +842,7 @@ class Broker:
                                                                          install.get("permissions") or {}),
                     "active_assignments": len(self.assignments(state="active")), "live_tokens": len(self.tokens),
                     "unconfirmed_revocations": len([1 for _, e in self.unrevoked if e > self.clock()]),
-                    "admission": "off" if self.admission is None else "enforced"}
+                    "admission": self.admission_state()}
         if op == "capacity":
             return self.capacity_report(**args)
         if op == "hold-launches":
@@ -798,6 +917,8 @@ class Broker:
         return item
 
     def worker(self, account, pid, op, args):
+        if op == "workspace-state":  # asked after access has ended, so no open assignment is needed
+            return self.workspace_state(account, args.get("path"))
         item = self.resolve(account, pid)
         if op == "context":
             return self.describe(item)
@@ -824,6 +945,9 @@ class Broker:
         if op in ("capacity", "admit") and uid in self.operators:
             args = {k: v for k, v in args.items() if k != "observation"}  # never the caller's own telemetry
             observation = self.observe()
+        if op == "end-execution":  # waits for processes, so it manages the lock itself
+            require(uid in self.operators, "Only an operator account may run " + op)
+            return self.end_execution(**args)
         with self.lock:
             self.expire()
             if op in ADMIN_OPS:
@@ -900,6 +1024,13 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.write(json.dumps(reply).encode() + b"\n")
 
 
+def notify_ready(environ=os.environ):
+    address = environ.get("NOTIFY_SOCKET")
+    if address:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as conn:
+            conn.sendto(b"READY=1", "\0" + address[1:] if address.startswith("@") else address)
+
+
 def load_config(path=CONFIG):
     info = os.lstat(path)
     require(info.st_uid == 0 and not info.st_mode & 0o022, "The configuration must be root-owned and not writable")
@@ -927,6 +1058,18 @@ def build_parser():
     sub = p.add_subparsers(dest="command", required=True)
     s = sub.add_parser("serve", help="run the broker (root, via systemd)")
     s.add_argument("--config", default=str(CONFIG))
+    c = sub.add_parser("check-config", help="validate the configuration without contacting the broker")
+    c.add_argument("--config", default=str(CONFIG))
+    m = sub.add_parser("admission", help="turn capacity admission on or off, with validation and rollback")
+    m.add_argument("action", choices=("status", "enable", "disable"))
+    m.add_argument("--config", default=str(CONFIG))
+    m.add_argument("--policy", default=admitting.POLICY)
+    m.add_argument("--apply", action="store_true", help="write and restart; default validates and reports")
+    sub.add_parser("ping", help="is the broker answering")
+    sub.add_parser("lifecycle", help="finished sessions: access, processes and workspace")
+    x = sub.add_parser("end-execution", help="show, or with --apply end, the processes of one assignment")
+    x.add_argument("id")
+    x.add_argument("--apply", action="store_true")
     a = sub.add_parser("authorize-repo", help="add accounts and profiles to a repository; its ID is discovered")
     a.add_argument("repository")
     a.add_argument("--account", action="append", required=True)
@@ -991,6 +1134,23 @@ def build_parser():
     return p
 
 
+def failure(exc):
+    """What to tell the caller; exception text is repeated only for refusals."""
+    if isinstance(exc, Refused):
+        return str(exc)
+    hint = f"; check: systemctl status {admitting.SERVICE}, journalctl -u {admitting.SERVICE}, " \
+           "rootedops-github check-config"
+    if isinstance(exc, FileNotFoundError):
+        return "The broker socket does not exist: it is not running, or still starting" + hint
+    if isinstance(exc, ConnectionError):
+        return "The broker socket refuses connections: it stopped, or is restarting" + hint
+    if isinstance(exc, TimeoutError):
+        return "The broker did not answer in time" + hint
+    if isinstance(exc, PermissionError):
+        return "This account may not open what was asked for" + hint
+    return f"Failed: {type(exc).__name__}"
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
@@ -1002,6 +1162,8 @@ def main(argv=None):
                 key = os.lstat(config["launch"].get("public_key") or "")
                 require(stat.S_ISREG(key.st_mode) and key.st_uid == 0 and not key.st_mode & 0o022,
                         "The approval public key must be root-owned and not group or world writable")
+            for problem in admitting.problems(config, capacity):  # served anyway: credentials stay enforced
+                print("configuration: " + problem, file=sys.stderr, flush=True)
             broker = Broker(config)
             server = Server(Path(config["run_dir"]) / "broker.sock", broker)
 
@@ -1024,8 +1186,10 @@ def main(argv=None):
                     time.sleep(30)
                     with broker.lock:
                         broker.expire()
+                    broker.process_retirements()
 
             threading.Thread(target=sweep, daemon=True).start()
+            notify_ready()  # both sockets exist: "systemctl restart" returns only now
             try:
                 server.serve_forever()
             finally:
@@ -1035,6 +1199,22 @@ def main(argv=None):
                     launcher.shutdown()
                     launcher.server_close()
             return 0
+        if args.command == "check-config":
+            found = admitting.check(args.config, capacity)
+            print(json.dumps({"ok": not found, "problems": found}, indent=2))
+            return 1 if found else 0
+        if args.command == "admission":
+            ping = lambda: call("ping", path=args.socket)  # noqa: E731
+            if args.action == "status":
+                found = admitting.check(args.config, capacity)
+                state = admitting.wait_ready(ping, timeout=5)
+                result = {"ok": not found and state is not None, "problems": found, "broker": state}
+            else:
+                require(not args.apply or os.geteuid() == 0, "Applying a change needs root")
+                result = admitting.change(args.action, args.config, capacity, ping, policy=args.policy,
+                                          apply=args.apply)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0 if result["ok"] else 1
         values = {k: v for k, v in vars(args).items() if k not in ("command", "socket")}
         if args.command == "authorize-repo":
             values = {"repository": args.repository, "accounts": args.account, "profiles": args.profile,
@@ -1058,9 +1238,7 @@ def main(argv=None):
         print(json.dumps(call(args.command, values, path=args.socket), indent=2, sort_keys=True))
         return 0
     except (Refused, OSError, ValueError, KeyError) as exc:
-        print(str(exc) if isinstance(exc, Refused) else
-              "The broker is not running or its socket is unreachable" if isinstance(exc, (FileNotFoundError, ConnectionError))
-              else f"Failed: {type(exc).__name__}", file=sys.stderr)
+        print(failure(exc), file=sys.stderr)
         return 1
 
 

@@ -2,6 +2,8 @@
 
 Durable decisions describe context, alternatives, the choice and consequences. They do not duplicate operator instructions or become a chronological task log.
 
+- [AgentWorks session retirement](agentworks-session-retirement.md) ends execution and access on Archive, ends residual processes only on verified ownership, and restores nothing on unarchive.
+- [AgentWorks conversation isolation](agentworks-conversation-isolation.md) (proposed) gives each worker account its own non-administrator Omnigent identity and keeps the operator's login off accounts that run tools.
 - [Administrator orders and cash](cash-orders.md) keeps tax with ERPNext and accepts only an operator's receipt as evidence of a cash payment.
 - [Catalog request execution](catalog-request-execution.md) runs operator-authorized catalog requests from n8n through socket-activated, token- and marker-gated host endpoints instead of terminal commands, daemons or shell access.
 - [Commerce standing authorization](commerce-standing-authorization.md) lets an ordinary reboot resume what an operator authorized on one installation, and keeps rebuilt, restored and copied hosts off.
