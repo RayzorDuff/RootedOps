@@ -1,0 +1,19 @@
+diff --git a/.github/workflows/commerce-postgres.yml b/.github/workflows/commerce-postgres.yml
+index a48c066..2760cf9 100644
+--- a/.github/workflows/commerce-postgres.yml
++++ b/.github/workflows/commerce-postgres.yml
+@@ -140,6 +140,14 @@ jobs:
+       - run: python3 schema/pgsql/tests/108_application_settings_concurrency.py
+       - run: python3 schema/pgsql/tests/110_lifecycle_state_reconciliation_concurrency.py
+       - run: python3 schema/pgsql/tests/116_lc_package_to_order_concurrency.py
++      - name: Later concurrency regressions and the read-only listing review
++        run: |
++          set -euo pipefail
++          shopt -s nullglob
++          for file in schema/pgsql/tests/11[89]_*_concurrency.py schema/pgsql/tests/1[2-9][0-9]_*_concurrency.py \
++              schema/pgsql/tests/catalog_revie[w].py; do
++            python3 "$file"
++          done
+       - name: Upgrade a populated database, interrupt it, restore it and check rollback limits
+         run: |
+           # The runner's default client is newer than the server; its dumps do not load into PostgreSQL 16.

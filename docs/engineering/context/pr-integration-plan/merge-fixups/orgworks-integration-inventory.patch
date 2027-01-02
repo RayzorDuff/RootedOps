@@ -1,0 +1,81 @@
+From 2c702bafc47e9ba63c4f16b6fa3a42d56eaf2afe Mon Sep 17 00:00:00 2001
+From: ai-rooted <ai-rooted@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 22:55:18 +0000
+Subject: [PATCH] Integration inventory: record the OrgWorks synthetic
+ workflows
+
+Needed once the inventory check (#411) and the OrgWorks workflows (#181, #432) are on one branch.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ .../context/integration-inventory.json        | 41 +++++++++++++++++++
+ .../specifications/integration-inventory.md   |  1 +
+ 2 files changed, 42 insertions(+)
+
+diff --git a/docs/engineering/context/integration-inventory.json b/docs/engineering/context/integration-inventory.json
+index fb1ff108..9512f4ab 100644
+--- a/docs/engineering/context/integration-inventory.json
++++ b/docs/engineering/context/integration-inventory.json
+@@ -1571,6 +1571,47 @@
+       "phase": 3,
+       "issue": "#409",
+       "drift": "Exports are still marked active."
++    },
++    {
++      "id": "orgworks-synthetic-fixtures",
++      "name": "OrgWorks synthetic provisioning and workforce workflows",
++      "owner": "RootedOps",
++      "kind": "business",
++      "placement": "n8n",
++      "sources": [
++        {
++          "repository": "RootedOps",
++          "path": "n8n/orgworks-ledger-synthetic-mailbox.json"
++        },
++        {
++          "repository": "RootedOps",
++          "path": "n8n/orgworks-ledger-synthetic-worker.json"
++        },
++        {
++          "repository": "RootedOps",
++          "path": "n8n/orgworks-synthetic-mailbox.json"
++        },
++        {
++          "repository": "RootedOps",
++          "path": "n8n/orgworks-synthetic-provisioning.json"
++        },
++        {
++          "repository": "RootedOps",
++          "path": "n8n/orgworks-workforce-synthetic-worker.json"
++        }
++      ],
++      "trigger": "manual or called by another of these workflows; exported inactive",
++      "systems": [
++        "n8n",
++        "OrgWorks PostgreSQL",
++        "synthetic providers"
++      ],
++      "authority": "OrgWorks approved provisioning steps",
++      "durable_state": "OrgWorks PostgreSQL step claims and receipts",
++      "idempotency": "step claim and recorded receipt",
++      "diagnostics": "n8n executions and sanitized receipts",
++      "disposition": "retain",
++      "target": "Replace synthetic providers only after separate acceptance"
+     }
+   ]
+ }
+diff --git a/docs/engineering/specifications/integration-inventory.md b/docs/engineering/specifications/integration-inventory.md
+index c19481c0..c10b5d5b 100644
+--- a/docs/engineering/specifications/integration-inventory.md
++++ b/docs/engineering/specifications/integration-inventory.md
+@@ -111,6 +111,7 @@ The migration moves the schedules of **Host timers and services** to n8n and kee
+ | OrgWorks account provisioning | business | n8n | n8n worker over a PostgreSQL ledger (draft PR #181) | retain | Keeps the n8n design of #178. Not on main and not audited further here; its exports must be added to this inventory when it merges. ([#178](https://github.com/RayzorDuff/RootedOps/issues/178)) |
+ | BookWorks and board publication scripts | infrastructure | manual | Operator command | retain | Reviewed deployment tooling, not business orchestration. |
+ | Backup, mounts, credential broker and AgentWorks services | infrastructure | systemd-service | Host scheduler and boot | retain | Infrastructure. Must work without n8n. Excluded from this assignment. |
++| OrgWorks synthetic provisioning and workforce workflows | business | n8n | manual or called by another of these workflows; exported inactive | retain | Replace synthetic providers only after separate acceptance |
+ 
+ ### MushroomProcess
+ 
+-- 
+2.43.0
+

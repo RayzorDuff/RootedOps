@@ -1,0 +1,31 @@
+diff --git a/.github/workflows/canonical-sql-regressions.yml b/.github/workflows/canonical-sql-regressions.yml
+index 616323f..0defd05 100644
+--- a/.github/workflows/canonical-sql-regressions.yml
++++ b/.github/workflows/canonical-sql-regressions.yml
+@@ -9,6 +9,9 @@ on:
+       - '.github/workflows/canonical-sql-regressions.yml'
+       - 'scripts/upgrade_database.py'
+       - 'scripts/test_upgrade_database.py'
++      - 'scripts/test_appointment_event_workflow.mjs'
++      - 'n8n/code/appointment_event_*.js'
++      - 'n8n/workflows/SignatureGate - Tymeslot - Appointment Events.json'
+       - 'scripts/prepare_release.py'
+       - 'VERSION'
+   workflow_dispatch:
+@@ -53,6 +56,16 @@ jobs:
+             python3 scripts/upgrade_database.py --check
+           fi
+           python3 scripts/test_upgrade_database.py
++      - name: Appointment event workflow against a throwaway database
++        env:
++          PGHOST: 127.0.0.1
++          PGUSER: signaturegate_ci_owner
++          PGPASSWORD: synthetic-ci-only
++          PGDATABASE: signaturegate_regression
++        run: |
++          export PATH="/usr/lib/postgresql/16/bin:$PATH"
++          node scripts/test_appointment_event_workflow.mjs
++
+       - name: Bootstrap fresh canonical schema and public terminology
+         shell: bash
+         env:

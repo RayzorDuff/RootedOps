@@ -1,0 +1,411 @@
+# Per-PR detail: RootedOps
+
+Summarised from each PR's description and comments as captured 2027-01-01T12:47:10Z; claims were not independently re-run. "Not stated" means the sources did not say. See the [plan](README.md) and [inventory](inventory.md).
+
+
+- #180 | MailFlow images/release/recovery (head dfb4fd34, draft, bm19, 34 ok)
+ - issues: #180 title cites #144 (and #180); MailFlow PRs #1-#4
+ - purpose: build, release, restore tooling and evidence for custom MailFlow image pair
+ - development: partial (workflow lines for test_mailflow_release.py dropped; promotion steps open)
+ - acceptance gaps: no .2 image build/scan/release-test (recorded IDs and scans are .1); base/npm/Caddy findings undispositioned; no registry publish, fresh-host recovery, live provider; native frontend gate left open in 2026-12-03 comments (later comments report 5,121 passed). Green checks do NOT include test_mailflow_release.py (no workflow runs it; 7 tests passed only locally, before final docs commit)
+ - depends on: RayzorDuff/mailflow#4 (release 4.5.3-rootedops.2, 627631f0); should merge before #181
+ - contracts/migrations: docker-compose, .env.example, backup/restore-stack.sh, full_restore.py; restore clears sessions/kv_store; MailFlow migration 0082 exercised in test
+ - deploy: none done; later image publication + matched deploy via mailflow-deploy.sh; rollback = matched previous pair (synthetic proven for earlier images)
+ - operator: restore 2 lines in .github/workflows/host-recovery.yml; approve publication/recovery/live tests; do not promote .1
+ - flags: conflicts with #181 in CHANGELOG, docs/README, acceptance/README; unPR'd branch recovery/178-144-test3-reproduction (b0888ca2, 5 commits) must be kept
+
+- #181 | OrgWorks provisioning foundation (d0ef84b9, draft, bm19, 37 ok)
+ - issues: #178, #151, #139
+ - purpose: email/identity provisioning (gateway, ledger, broker, n8n, Appsmith)
+ - development: partial (native-action session binding noted open in 12-04 comments; later 12-09 reports native acceptance passed; manual admin checkpoints remain)
+ - acceptance gaps: new end-to-end at this head excludes Appsmith, Authentik, n8n, MailFlow frontend, first-login attach, mail transport; browser acceptance predates head and used MailFlow .1 (operator-evaluation.sh pinned .1 until .2 images exist); no fresh-host recovery, publication, live pilot
+ - depends on: #180 (merge first; .2 images); mailflow#4 (and MailFlow #1-#3 features)
+ - contracts/migrations: orgworks/migrations 001-014; gateway API; MailFlow machine API v1; broker (on-demand command); n8n exports x4; backup-stack.sh, recovery_bundle.py
+ - deploy: new dedicated stack, DB migrations, scoped credentials; restores leave writers/grants detached
+ - operator: approve broker-outside-n8n exception; issue MailFlow machine credential and grants; PurelyMail/Essentials manual steps
+ - flags: #432 stacked on it; if #411 merged, n8n exports must be listed in its inventory
+
+- #385 | SignatureGate coordinated deploy (cc8f37f1, ready, bm19, 36 ok)
+ - issues: #384; SignatureGate#64, SignatureGate#65
+ - purpose: apply SignatureGate forward migrations through deploy-plan
+ - development: complete for scope (limits addressed by #387-#390)
+ - acceptance gaps: never run on production host/DB; project selection only for plan, not rehearsed with full component set
+ - depends on: SignatureGate#65 (merged, pinned 4e71927e); SignatureGate#64 related (state not stated)
+ - contracts/migrations: runs SignatureGate planner/runner; deploy-plan --only-component, --sg-from/--sg-writers-fenced/--sg-container; recovery-orchestration + new signaturegate-deployment workflows; change-impact rules
+ - deploy: pg_dump then migrate then verify; Appsmith Git Pull/Deploy instead of JSON import
+ - operator: behaviour change: full plan now stops on SignatureGate drift/unfenced pending migrations (even MushroomProcess-only release); run read-only plan against restored copy first
+ - flags: base of stack 385>387>388>389>390
+
+- #387 | deployment planning (d5910e6d, ready, stacked on #385, 46 ok/15 skip)
+ - issues: #384
+ - purpose: blocked full plan writes discovery-report.json and suggested --only-component args
+ - development: complete (appsmith-artifacts not split per project)
+ - acceptance gaps: not stated beyond #385's
+ - depends on: #385
+ - contracts/migrations: discovery-report.json; orchestrator behaviour
+ - deploy: tooling only
+ - operator: none stated
+ - flags: review last commit only
+
+- #388 | SignatureGate n8n deploy (dd3d4a8f, ready, stacked on 385,387, 52 ok/15 skip)
+ - issues: #303
+ - purpose: managed n8n workflow updates; opt-in component signaturegate-n8n
+ - development: complete
+ - acceptance gaps: installed workflow contents unknown; synthetic only (n8n 2.16.1 and 3.7.9 passed)
+ - depends on: #387, #385
+ - contracts/migrations: install_n8n_workflows.py --project-workflows; --sg-n8n-container; keeps IDs/credential bindings/webhook IDs
+ - deploy: imports/publishes workflows; writes rollback exports
+ - operator: run plan read-only against live n8n before first use (editor-only changes would be replaced)
+ - flags: none
+
+- #389 | SignatureGate writer fence (91ec6f8b, ready, stacked 385,387,388, 52 ok/15 skip)
+ - issues: #384
+ - purpose: automatic writer fencing and resume
+ - development: complete
+ - acceptance gaps: provider redelivery (Givebutter/Documenso) unverified; synthetic only
+ - depends on: #388, #387, #385
+ - contracts/migrations: pg_hba.conf marked rule; unpublish/republish n8n; --sg-writers-fenced replaced by --sg-maintenance-window; --sg-resume hold; signaturegate_fence.py release
+ - deploy: maintenance window; shared n8n instance restarts twice on 2.16.1; failure leaves writers fenced
+ - operator: accept Appsmith errors + rejected webhooks during window; in-container psql only waited for; app login is DB superuser
+ - flags: changes a flag introduced in #385 (merge stack together)
+
+- #390 | SignatureGate rehearsal (c24c20c9, ready, stacked 385,387,388,389, 27 ok/8 skip)
+ - issues: #384
+ - purpose: rehearse upgrade on isolated copy of a dump; first-deploy runbook
+ - development: complete
+ - acceptance gaps: only synthetic v1.2.0 dump; roles/passwords/load/n8n/Appsmith not reproduced; jobs passed at 43bb8056, head adds runbook-only commit
+ - depends on: #389 and below
+ - contracts/migrations: deploy-plan --existing-installation; signaturegate_rehearsal.py; pinned PostgreSQL 16.13
+ - deploy: tooling only; runbook nine steps (--sg-container needed, else production DB not found)
+ - operator: rehearse on a real protected copy
+ - flags: exit-125 cause inferred, not proven
+
+- #391 | CI / Appsmith Git qualification (d390b78e, ready, bm44, 7 ok/3 FAIL)
+ - issues: MushroomProcess#219
+ - purpose: workflow running isolated Appsmith Git qualification on throwaway Git server
+ - development: complete as a workflow (result of qualification not stated)
+ - acceptance gaps: failures: ERPNext Payroll Lifecycle Acceptance and both lifecycle jobs; PR text does not mention them (stale base likely cause: inference)
+ - depends on: MushroomProcess#219 (the thing qualified)
+ - contracts/migrations: .github/workflows/appsmith-git-qualification.yml only
+ - deploy: none
+ - operator: decide whether it belongs here or in MushroomProcess (broker cannot add workflows there)
+ - flags: blocked by red checks; far behind main
+
+- #397 | backups + Board mount (455cba50, draft, bm16, 39 ok)
+ - issues: #394, #148, #398 (merged), #210
+ - purpose: backup preflight/verification and dedicated read-only Board rclone mount
+ - development: complete (nit: .env.example BACKUP_HTTP_PROBES separator comment)
+ - acceptance gaps: no host reboot, independent/bare-metal restore; supervised non-pruning production backup + Board Portal retrieval pending. PR text says head CI "must pass"/gate job queued at 7a98178f; current checks all 39 success
+ - depends on: none; #417/#418 installation depends on it
+ - contracts/migrations: backup-stack.sh, commerce-timer-fence.sh; new rootedops-board-consumer.service (oneshot); rclone-rootedpsyche-board.service; external_mounts.py; BACKUP_PREFLIGHT_ONLY, BACKUP_EXPECTED_DOWN_SERVICES, BACKUP_HTTP_PROBES, BACKUP_ALERT_COMMAND, SKIP_BACKUP_PRUNE; linode_bootstrap.sh; Makefile
+ - deploy: new backup code live on checkout update (finish before next scheduled run); install unit (restart in window), migrate-env, WordPress-only deploy; rollback command documented
+ - operator: merging = approval of new worker unit; already-broken service blocks whole backup; run host procedure
+ - flags: after merge, fence must also stop/drain notification and customer-sync sockets (#417/#418 comment); whether backup caused WordPress outage unconfirmed
+
+- #410 | commerce payment contract (0d5f0c43, draft, bm16, 28 ok/5 skip)
+ - issues: #375, #374, #330, #373, MushroomProcess#85, MushroomProcess#175
+ - purpose: processor-neutral adapter/attempt contract + audit/plan; Stripe read-only candidate
+ - development: partial (rules not wired to worker; attempt storage later in MushroomProcess)
+ - acceptance gaps: no provider called; plugin/app versions, tap, payouts, disputes, licensing untested
+ - depends on: none; base of 410>413>415
+ - contracts/migrations: payment_processors.py adapter contract, orders.match_capture; no new DB/worker
+ - deploy: none (nothing activated)
+ - operator: warning: card in Woo app for COD order is unsafe today (order held, MushroomProcess still shows cash due)
+ - flags: closes no issue
+
+- #411 | integration inventory/drift check (a217e4ff, draft, bm16, 35 ok)
+ - issues: #293, #403-#409, #181, #397
+ - purpose: 43-integration inventory, plan, check in make validate + docs CI; Bank CSV header auth
+ - development: complete
+ - acceptance gaps: bank CSV export never imported to real n8n; authentication findings not included; dispositions are unaccepted recommendations
+ - depends on: none; base of 411>417>418. Merge-order coupling: later-merging n8n/unit PRs must add inventory entries
+ - contracts/migrations: integration-inventory.json; check fails on unlisted unit/n8n workflow/scheduler event/outbound WP call, unauth webhook; Bank CSV workflow now requires Header Auth; Makefile
+ - deploy: re-importing Bank CSV workflow requires Header Auth credential + uploader header, else uploads stop; rollback = revert
+ - operator: accept dispositions; decisions recorded in #404; set credential before next import
+ - flags: may turn #181, #427, #426 follow-up (and #432, inference) red if merged first
+
+- #412 | payroll evaluation (56b0e032, draft, bm16, 18 ok/14 skip)
+ - issues: #386; Bizmap issue 14
+ - purpose: evaluate Bizmap US Payroll; propose shared MIT tax/NACHA component; test vectors
+ - development: complete (phase 1 only)
+ - acceptance gaps: Bizmap not installed on real site; frappe_us_payroll not run; lifecycle jobs passed at 9eaadc87, not evidently at head (14 skipped)
+ - depends on: none (independent of #414)
+ - contracts/migrations: none; payroll behaviour unchanged
+ - deploy: none
+ - operator: approve direction/relicensing and fallback library repo; Bizmap response window to 2027-01-08
+ - flags: decision blocks any extraction
+
+- #413 | ERPNext second-processor capture (0a9639e8, draft, stacked on #410, 34 ok)
+ - issues: #375
+ - purpose: ERPNext can post captures from a configured second processor
+ - development: partial (worker, WP clearance, mp_commerce_match_payment, settlement still Clover-only)
+ - acceptance gaps: simulated processor only, CI only; no live
+ - depends on: #410
+ - contracts/migrations: site_config commerce_capture_processors, routine policy processors; endpoint clover_payment kept; full_restore.py and commerce_restore.py strip setting
+ - deploy: ERPNext app release; off by default
+ - operator: none before merge; two reviewed settings to enable
+ - flags: full_restore.py also edited by #180
+
+- #414 | payroll W-2 report (114501ab, draft, bm16, 18 ok/14 skip)
+ - issues: #386
+ - purpose: read-only W2 Preparation Report
+ - development: complete for scope (no SSA/CO files, W-3, W-2c, 940, Sched H)
+ - acceptance gaps: native tests passed at 07135d6f, head adds merge; not run on real payroll data; all wages assumed Colorado
+ - depends on: none
+ - contracts/migrations: new report; bench migrate; no field/data change
+ - deploy: payroll app release + bench migrate
+ - operator: accountant review before filing (2026 forms due 2027-02-01)
+ - flags: time-sensitive
+
+- #415 | order worker second processor (b744b304, draft, stacked 410,413, 54 ok/9 skip)
+ - issues: #375, #373
+ - purpose: worker handles second card processor, off by default
+ - development: partial (no operator review/decisions/completion/WP clearance; no qualified adapter; Stripe config stops cycle)
+ - acceptance gaps: CI pins MushroomProcess without migration 118, so full path only proves refusal; full path passed locally at a054dd7 (MP 61540e0); no live Stripe
+ - depends on: #413, #410; MushroomProcess#223 (migration 118, mp_commerce_capture_processors()) for function; CI pin update (workflow) after #223
+ - contracts/migrations: routine_order_policy.processors; uses MP function; rollback-transaction match before ERPNext posting
+ - deploy: off by default; orders held until MP#223 installed
+ - operator: merge MP#223, update CI pin
+ - flags: overlaps inbox.py with #429; #424 follow-up on production_order.py waits for this
+
+- #416 | installed inventory (d3bea628, draft, bm16, 33 ok/2 FAIL)
+ - issues: #403, #293, #398
+ - purpose: read-only collector of containers and inbound n8n trigger auth
+ - development: complete
+ - acceptance gaps: published-webhook case only unit tested; never run on production; provider-signature checks show REVIEW
+ - depends on: none (#398 merged)
+ - contracts/migrations: inventory report (mode 600)
+ - deploy: none
+ - operator: rerun failed jobs of run 53075540136 (Docker Hub 502)
+ - flags: red checks attributed to infra; gate open
+
+- #417 | notifications n8n endpoint (2cce4836, draft, stacked on #411, 32 ok/2 FAIL)
+ - issues: #405, #397
+ - purpose: socket endpoint :8107 + inactive n8n workflow for customer notification run
+ - development: partial (no installation: deploy tool, standing record, ERPNext writer list, backup fence; postage/USPS)
+ - acceptance gaps: no real systemd activation, n8n import, backup/reboot
+ - depends on: #411 (base); #397 before installation (fence)
+ - contracts/migrations: rootedops-notifications-run.socket/@.service; token; new worker lock also applies to timer; compose, .env.example; commerce_catalog_endpoint.py log_message
+ - deploy: must not be installed yet; rollback = unpublish, start timer
+ - operator: rerun failed jobs of run 53076916322 (Appsmith setup flake)
+ - flags: red checks; overlaps commerce_catalog_endpoint.py with #427
+
+- #418 | customer sync units/endpoint (c8f2b50f, draft, stacked 411,417, 32 ok/2 FAIL)
+ - issues: #406, #405, #397, #420
+ - purpose: version sync units in Git; :8108 endpoint + inactive n8n workflow
+ - development: partial (no managed install/authorization/fence; ERPNext scheduler job not replaced)
+ - acceptance gaps: no systemd activation, Postgres inbox via endpoint, real n8n import
+ - depends on: #417, #411; #397 for fence
+ - contracts/migrations: dank-customer-inbox/-sync.service/.timer, rootedops-customer-sync-run.socket; [Install] differs from installed (no start at boot without authorization)
+ - deploy: not installable yet; rollback = unpublish, start timer
+ - operator: confirm site key shop-test.danks.store is the live key; rerun failed jobs of run 53076919993 (test defect #420 on main)
+ - flags: red checks (pre-existing defect claimed)
+
+- #419 | SignatureGate deposit reversal (5ac84f84, draft, bm16, 18 ok/14 skip)
+ - issues: SignatureGate#18, #1, #411, #384, #388
+ - purpose: reverse a posted SignatureGate cash deposit at most once
+ - development: partial (no n8n reversal workflow, originating user not sent, no replacement posting)
+ - acceptance gaps: nothing calls it; not deployed. Text says ledger test passed in both lifecycle jobs at 5ac84f8 while current checks line shows 14 skipped (verify run)
+ - depends on: pairs with SignatureGate#69 (order not stated)
+ - contracts/migrations: reverse_signaturegate_cash_deposit API; reversal_of; originating user outside fingerprint; RootedOps Integration Event
+ - deploy: ERPNext payroll app release
+ - operator: decide on posting a replacement after reversal
+ - flags: future workflow files overlap #411/#388 work
+
+- #421 | ERPNext site config race (288e93a0, draft, bm10, 32 ok/2 FAIL)
+ - issues: #377
+ - purpose: atomic config writes; start ordering
+ - development: complete (bench --site set-config unchanged)
+ - acceptance gaps: failures AgentWorks Acceptance and "deployment" NOT explained in PR text
+ - depends on: none
+ - contracts/migrations: docker-compose depends_on success, erpnext-bootstrap.sh, db_port numeric
+ - deploy: compose change; one rewrite if db_port text
+ - operator: accept that failing configurator (or invalid JSON) now blocks backend start
+ - flags: red checks need triage; docker-compose.yml also in #180/#417/#418
+
+- #422 | ERPNext Error Log fix (5137e2b1, draft, bm10, 34 ok)
+ - issues: #360, #369
+ - purpose: keep errors whose sanitized title grows; clear-cache on rollback
+ - development: complete for defect (2026-12-28 caller unidentified; #360 stays open)
+ - acceptance gaps: production traceback not accessed
+ - depends on: none
+ - contracts/migrations: payroll app Error Log class override (hooks.py); erpnext_lifecycle.py rollback
+ - deploy: app release; rollback needs clear-cache (new code does it; rolling back to older deploy.sh: inference)
+ - operator: none stated
+ - flags: corrects payroll audit note re 16.35.0
+
+- #423 | checkout refusal messages (2cadc47e, draft, bm10, 29 ok/5 skip)
+ - issues: #364, #346, #252, #355
+ - purpose: actionable refusal messages, busy-store retry, gate inventory
+ - development: complete for scope
+ - acceptance gaps: busy answer in real browser, real tax service
+ - depends on: none
+ - contracts/migrations: rootedops-fulfillment.php, rootedops-jurisdiction.php; no behaviour of accept/refuse change
+ - deploy: WordPress mu-plugins; rollback revert
+ - operator: message wording; retire 4-participant catalog tax rollout (#252)?; retire catalog sidecar/old jurisdiction note after 3 read-only checks
+ - flags: overlaps fulfillment.php, commerce.md with #424
+
+- #424 | manual completion (2d81e2ea, draft, bm10, 29 ok/5 skip)
+ - issues: #355, #267
+ - purpose: notice instead of critical error; historical batch accepts older cash orders
+ - development: partial (stale failure for #267 waits for #415)
+ - acceptance gaps: no real wp-admin click-through
+ - depends on: none to merge; follow-up after #415
+ - contracts/migrations: completion_clearance.py, historical_completion.py, mu-plugin
+ - deploy: plugin + script; rollback revert
+ - operator: decide business date and ERPNext delivery status; review batch before running
+ - flags: overlaps #423
+
+- #425 | ERPNext image recovery qualification (a1b8a423, draft, bm10, 34 ok)
+ - issues: #369, #397
+ - purpose: run parity acceptance on recorded production pins
+ - development: partial (advances #369)
+ - acceptance gaps: green check hides that HRMS, ESS, rootedops_payroll, rootedops_commerce assets NOT served after recreation (warnings/GAP lines); real-host restore, upgrade pins, fenced rehearsal, promotion open
+ - depends on: none
+ - contracts/migrations: erpnext_parity_acceptance.sh pins; volume coverage tests
+ - deploy: none
+ - operator: check production assets read-only BEFORE removing any ERPNext container; decide platform remedy; approve gates
+ - flags: suite no longer covers newest v16
+
+- #426 | purchase receipt read API (dd06e6cd, draft, bm10, 34 ok)
+ - issues: #1, MushroomProcess#84, #411
+ - purpose: read-only Purchase Receipt lines endpoint for MushroomProcess
+ - development: complete ERPNext side
+ - acceptance gaps: synthetic only; consumer side in MushroomProcess
+ - depends on: none; consumed by MushroomProcess (PR number not stated); #411 needs entry for MP workflow
+ - contracts/migrations: rootedops_commerce.purchase_receipts.list_lines; mp_purchase_receipt_read_enabled (off); shared byte-identical fixture
+ - deploy: app release, off by default
+ - operator: provision read-only integration user (no profile included); set flag
+ - flags: none
+
+- #427 | catalog on-demand refresh (659757f3, draft, bm10, 34 ok)
+ - issues: MushroomProcess#217, MushroomProcess#297, #403, #416
+ - purpose: POST /v1/categories + inactive n8n Catalog Lookup
+ - development: complete RootedOps side
+ - acceptance gaps: live n8n/browser; local make validate not clean in one run (Omnigent error unproven; test_agentworks_chat fails also on main)
+ - depends on: MushroomProcess branch feature/217-on-demand-lookup (pair)
+ - contracts/migrations: endpoint route; webhook workflow (Header Auth), not in installer
+ - deploy: create credential, import/publish, set Appsmith datasource; rollback unpublish
+ - operator: same
+ - flags: #417 edits same file; must be listed in #411 inventory if #411 merges
+
+- #428 | commerce SEO (ba8222ee, draft, bm10, 28 ok/5 skip)
+ - issues: MushroomProcess#200
+ - purpose: Rank Math support; optional noindex for hidden products
+ - development: complete
+ - acceptance gaps: live SEO untouched; Rank Math prints nothing until setup step done
+ - depends on: none
+ - contracts/migrations: option rootedops_noindex_hidden_products (off)
+ - deploy: WP plugin; rollback delete option
+ - operator: enable or not; confirm explicit Rank Math Index does not override
+ - flags: none
+
+- #429 | admission stop messages (7d6cf742, draft, bm10, 28 ok/5 skip)
+ - issues: MushroomProcess#170
+ - purpose: specific message per admission error/step
+ - development: complete (known limit: normal payment wait still administrator_review_required)
+ - acceptance gaps: local inbox postgres test 1 error (port in use); browser check after deploy
+ - depends on: none
+ - contracts/migrations: DELIVERY_ERROR_CODES constant; no rule change
+ - deploy: reviewed commerce deploy
+ - operator: verify on Product Fulfillment page
+ - flags: inbox.py overlap with #415 (keep both)
+
+- #431 | notification contract tests (727686b7, draft, bm10, 27 ok/5 skip)
+ - issues: #255, #417, MushroomProcess#182
+ - purpose: tests that forbidden notifications are not sent
+ - development: complete
+ - acceptance gaps: live emails per method; timer or #417 in production
+ - depends on: none
+ - contracts/migrations: none (test + 1 doc line)
+ - deploy: none
+ - operator: approve live emails later
+ - flags: independent of #417
+
+- #432 | OrgWorks workforce (05ae8417, draft, stacked on #181, bm19, 17 ok/9 queued/4 in progress)
+ - issues: #186, #185, #184, #164, #178
+ - purpose: synthetic onboarding, attendance, reviews, calendars
+ - development: partial (no gateway routes, Appsmith pages, live adapters, ERPNext user removal)
+ - acceptance gaps: synthetic providers only; CI pending at capture
+ - depends on: #181 (hence #180 order)
+ - contracts/migrations: orgworks_workforce migrations 001-003 (own directory); PostgreSQL function interface; 1 inactive n8n workflow
+ - deploy: none; rollback drop schema
+ - operator: which ERPNext states lock a date; reviews stay closed until MushroomProcess workflow inventoried
+ - flags: CI pending
+
+- #433 | WordPress board sessions (57969b71, draft, bm0, 13 ok/5 queued/11 in progress)
+ - issues: #150, #75, #149, #151, #302
+ - purpose: fix renewal restoring ended sessions; hide board pages from listings
+ - development: complete
+ - acceptance gaps: WP/OIDC are stand-ins; no real WP/IdP/proxy/cache; native suite in #438 never run; CI pending
+ - depends on: none; #438 based on it
+ - contracts/migrations: rootedops-wordpress-authentik.php mu-plugin behaviour (pilot-enabled sites only)
+ - deploy: mu-plugin update
+ - operator: should Editors keep seeing board pages
+ - flags: security fix (role restored after offboarding)
+
+- #434 | identity backup/restore tests (e21e58fd, draft, bm0, 3 ok/14 queued/1 in progress)
+ - issues: #302, #308, #307
+ - purpose: least-privilege/credential/restore checks on disposable ERPNext
+ - development: complete
+ - acceptance gaps: CI not yet run at capture, so the new checks are unproven; no production plan/verify; rotation/rollback only unit tested
+ - depends on: none
+ - contracts/migrations: none (tests, commerce_frappe_ci.sh)
+ - deploy: none
+ - operator: run plan/verify on production identities later
+ - flags: CI pending
+
+- #435 | BookWorks original HTML (d6c1ecce, draft, bm0, 8 queued/1 in progress)
+ - issues: #15, #16, #397
+ - purpose: check/stage/preview/adopt/promote/rollback lifecycle
+ - development: partial (acceptance workflow not added)
+ - acceptance gaps: never run against real WordPress; acceptance script never executed; CI pending
+ - depends on: operator adding .github/workflows/bookworks-publication.yml before merge
+ - contracts/migrations: BOOKWORKS_ARTIFACT_ROOT; plugin 0.2.0; --revision needs --publication/--profile; promote no longer adopts; Makefile
+ - deploy: first production stage/preview needs --update-plugin (affects all original-HTML pages); rollback revert
+ - operator: add workflow; adopt page 41 by ID+checksum; visual review; editorial decisions
+ - flags: blocked on workflow; guide/Makefile overlap #397
+
+- #436 | AgentWorks CI governance (2636b048, draft, bm0, 9 queued)
+ - issues: #370
+ - purpose: read-only check of branch rules vs reviewed contract
+ - development: partial (other repos not covered; #370 stays open)
+ - acceptance gaps: CI pending; verdict UNKNOWN (ruleset bypass actors need admin)
+ - depends on: none
+ - contracts/migrations: config/agentworks/ci-governance.json
+ - deploy: none
+ - operator: decide which checks to require (5 Acceptance checks safe, none required now); confirm bypass actors of rulesets 30902139, 26134995; optional workflow-lint step
+ - flags: notes PRs can merge on checks run against older main
+
+- #437 | wage export folders + Plaid eval (65202ff5, draft, bm0, 9 queued)
+ - issues: #19, #7, #386 (#412, #414)
+ - purpose: refuse public folders for CO wage exports (SSN exposure); tests; evaluation
+ - development: partial (authenticated download not built; Plaid gap: linked Items can be repointed)
+ - acceptance gaps: 17 tests ran against Frappe stand-in only; CI pending; no bank/state contact
+ - depends on: none; download design should be agreed with #386 work
+ - contracts/migrations: exporters now reject public/assets paths, private dir
+ - deploy: payroll app release
+ - operator: agree download design
+ - flags: security fix
+
+- #438 | native WordPress access tests (f8bcdc88, draft, stacked on #433, 8 queued)
+ - issues: #150
+ - purpose: disposable-WordPress suite for #433 behaviour
+ - development: partial/blocked (workflow change not applied)
+ - acceptance gaps: suite has NEVER run (queued checks do not execute it)
+ - depends on: #433; workflow edit to wordpress-auth-pilot.yml
+ - contracts/migrations: tests only
+ - deploy: none
+ - operator: apply workflow diff or grant workflows:write; fix suite; then merge both together
+ - flags: BLOCKED
+
+- #439 | WordPress override reconcile (565f6b0c, draft, bm0, 8 queued/1 in progress)
+ - issues: #166
+ - purpose: detect/reconcile settings hidden by preserved Compose override
+ - development: partial (override comparison/retirement, fresh-host pull, clean restore open)
+ - acceptance gaps: not run on production override or fresh host; CI pending
+ - depends on: none
+ - contracts/migrations: dank_wordpress_config.py check/reconcile; deploy_wordpress.sh pre-check; Makefile
+ - deploy: new stop condition on commerce/WordPress deploy; backups exclude override files
+ - operator: run `check` on production before next release
+ - flags: guide/Makefile overlap #397, #411, #435
