@@ -1,0 +1,7 @@
+[Unit]
+Description=Poll the Dank Woo customer inbox
+
+[Timer]
+OnActiveSec=15s
+OnUnitInactiveSec=15s
+AccuracySec=1s

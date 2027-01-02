@@ -20,6 +20,15 @@ Use explicit organization/application groups and least-privilege roles. Test aut
 
 Board file delivery additionally requires curated roots, file/path guards and independently managed external sharing. Removing a menu item or changing a WordPress role alone is not comprehensive offboarding.
 
+**Remove a director.** Do all four steps; no single one is enough:
+
+1. Remove the person from the board group in authentik. Open browsers lose access at their next renewal, within five minutes.
+2. In WordPress, remove the board director role and end all of that user's sessions. This takes effect at once. Keep the account, its managed marker and its approved identity link.
+3. End Google Drive sharing and any other document sharing separately.
+4. Open a saved document address in the person's former session, or a test account treated the same way, and confirm that it is refused.
+
+While board sign-in is enabled, visitors without board access do not find board pages in search, feeds, sitemaps, page lists or the REST API, and see "Board Portal" instead of their titles. The Editor role alone gives no access to board pages: editors cannot list, open, edit or delete them, in the site or the dashboard, and keep their rights over other pages. Board access comes from the board role (current, for a managed director) or a local administrator. If a director reports that the board is missing, have them sign in again through RootedOps Identity: a password sign-in does not open the board for a managed director.
+
 ## ERPNext integration identities
 
 Every ERPNext user that a RootedOps integration authenticates as is created, checked and recovered with `scripts/provision_erpnext_integration_user.py` and a reviewed profile in `config/erpnext-integration-identities/`. Do not create integration users, roles, permissions or API keys by hand. A profile names the user pattern and user type, a dedicated role, the exact permission rows that role receives (Export is always off), roles the user must not hold, the permissions that must be allowed and denied, and the private `.env` key that stores the `token <api_key>:<api_secret>` value.

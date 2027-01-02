@@ -72,7 +72,8 @@ acceptance "identity $SITE $expected"
 # Tests set the date. Installed in this throwaway container only, after the image was verified.
 backend $BENCH/env/bin/pip install --quiet freezegun==1.5.1
 acceptance "lifecycle $SITE" 2>&1 | tee "$results/lifecycle.log"
-"${compose[@]}" start "${WORKERS[@]}"
+# Without dependencies, as in erpnext/deploy.sh: `compose start` also runs the configurator again (#377).
+"${compose[@]}" up -d --no-build --no-deps "${WORKERS[@]}"
 
 acceptance "lifecycle $SITE seed-browser" | sed -n 's/^SEED //p' > "$environment.seed"
 test -s "$environment.seed"

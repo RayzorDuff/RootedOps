@@ -1,0 +1,174 @@
+{
+  "artifactJsonType": "APPLICATION",
+  "clientSchemaVersion": 2,
+  "serverSchemaVersion": 12,
+  "exportedApplication": {
+    "name": "OrgWorks",
+    "isPublic": false,
+    "pages": [
+      {
+        "id": "Email and Authentication Provisioning",
+        "isDefault": true
+      }
+    ]
+  },
+  "datasourceList": [],
+  "customJSLibList": [],
+  "pageList": [
+    {
+      "unpublishedPage": {
+        "name": "Email and Authentication Provisioning",
+        "slug": "email-and-authentication-provisioning",
+        "isHidden": false,
+        "layouts": [
+          {
+            "dsl": {
+              "widgetName": "MainContainer",
+              "widgetId": "0",
+              "type": "CANVAS_WIDGET",
+              "version": 94,
+              "snapColumns": 64,
+              "snapRows": 55,
+              "canExtend": true,
+              "minHeight": 550,
+              "topRow": 0,
+              "bottomRow": 550,
+              "leftColumn": 0,
+              "rightColumn": 1224,
+              "parentRowSpace": 1,
+              "parentColumnSpace": 1,
+              "children": [
+                {
+                  "widgetName": "DeploymentStatus",
+                  "widgetId": "DeploymentStatus",
+                  "parentId": "0",
+                  "type": "TEXT_WIDGET",
+                  "leftColumn": 1,
+                  "rightColumn": 62,
+                  "topRow": 1,
+                  "bottomRow": 5,
+                  "parentColumnSpace": 12,
+                  "parentRowSpace": 10,
+                  "isVisible": true,
+                  "dynamicBindingPathList": [],
+                  "dynamicTriggerPathList": [],
+                  "text": "Provisioning is unavailable until an authorized gateway is connected.",
+                  "textAlign": "LEFT",
+                  "fontSize": "1rem",
+                  "textColor": "#334155"
+                },
+                {
+                  "widgetName": "Organization",
+                  "widgetId": "Organization",
+                  "parentId": "0",
+                  "type": "SELECT_WIDGET",
+                  "leftColumn": 1,
+                  "rightColumn": 31,
+                  "topRow": 7,
+                  "bottomRow": 14,
+                  "parentColumnSpace": 12,
+                  "parentRowSpace": 10,
+                  "isVisible": true,
+                  "dynamicBindingPathList": [],
+                  "dynamicTriggerPathList": [],
+                  "labelText": "Organization",
+                  "labelPosition": "Top",
+                  "optionLabel": "label",
+                  "optionValue": "value",
+                  "sourceData": [
+                    {
+                      "label": "Dank Mushrooms, LLC",
+                      "value": "dank"
+                    },
+                    {
+                      "label": "Rooted Psyche",
+                      "value": "psyche"
+                    }
+                  ]
+                },
+                {
+                  "widgetName": "IndividualName",
+                  "widgetId": "IndividualName",
+                  "parentId": "0",
+                  "type": "INPUT_WIDGET_V2",
+                  "leftColumn": 1,
+                  "rightColumn": 31,
+                  "topRow": 15,
+                  "bottomRow": 22,
+                  "parentColumnSpace": 12,
+                  "parentRowSpace": 10,
+                  "isVisible": true,
+                  "dynamicBindingPathList": [],
+                  "dynamicTriggerPathList": [],
+                  "label": "Individual name",
+                  "labelPosition": "Top",
+                  "inputType": "TEXT",
+                  "defaultText": ""
+                },
+                {
+                  "widgetName": "MailboxAddress",
+                  "widgetId": "MailboxAddress",
+                  "parentId": "0",
+                  "type": "INPUT_WIDGET_V2",
+                  "leftColumn": 32,
+                  "rightColumn": 62,
+                  "topRow": 15,
+                  "bottomRow": 22,
+                  "parentColumnSpace": 12,
+                  "parentRowSpace": 10,
+                  "isVisible": true,
+                  "dynamicBindingPathList": [],
+                  "dynamicTriggerPathList": [],
+                  "label": "Organizational email",
+                  "labelPosition": "Top",
+                  "inputType": "EMAIL",
+                  "defaultText": ""
+                },
+                {
+                  "widgetName": "DryRun",
+                  "widgetId": "DryRun",
+                  "parentId": "0",
+                  "type": "BUTTON_WIDGET",
+                  "leftColumn": 1,
+                  "rightColumn": 17,
+                  "topRow": 24,
+                  "bottomRow": 29,
+                  "parentColumnSpace": 12,
+                  "parentRowSpace": 10,
+                  "isVisible": true,
+                  "dynamicBindingPathList": [],
+                  "dynamicTriggerPathList": [],
+                  "text": "Dry run",
+                  "isDisabled": true,
+                  "buttonVariant": "PRIMARY"
+                },
+                {
+                  "widgetName": "Approve",
+                  "widgetId": "Approve",
+                  "parentId": "0",
+                  "type": "BUTTON_WIDGET",
+                  "leftColumn": 18,
+                  "rightColumn": 34,
+                  "topRow": 24,
+                  "bottomRow": 29,
+                  "parentColumnSpace": 12,
+                  "parentRowSpace": 10,
+                  "isVisible": true,
+                  "dynamicBindingPathList": [],
+                  "dynamicTriggerPathList": [],
+                  "text": "Approve and submit",
+                  "isDisabled": true,
+                  "buttonVariant": "SECONDARY"
+                }
+              ]
+            },
+            "layoutOnLoadActions": []
+          }
+        ]
+      },
+      "deleted": false
+    }
+  ],
+  "actionList": [],
+  "actionCollectionList": []
+}

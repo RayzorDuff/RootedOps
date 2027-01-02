@@ -286,6 +286,8 @@ class Host:
         self.images.docker('tag', rollback_id, self.tag)
         parity.sync(self.images, self.tag, apps)
         self.call([*self.compose, 'up', '-d', '--force-recreate', '--no-deps', '--no-build', *parity.SERVICES], show=True)
+        # Redis outlives the containers and still holds the newer code's hooks, which can name classes the older code lacks.
+        self.bench('clear-cache', show=True)
         problems = self.parity(revision, apps)
         if problems:
             raise Stopped('Rollback parity failed: ' + '; '.join(problems))

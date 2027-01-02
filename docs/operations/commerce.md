@@ -582,10 +582,26 @@ direct edit of the Item description.
 product metadata `_rootedops_seo_title` and `_rootedops_seo_description`. The
 **RootedOps Commerce SEO** WordPress plugin
 (`wordpress/rootedops-commerce/rootedops-commerce.php`) outputs them as the product
-page's document title and meta description. When Yoast SEO is active, the plugin
-supplies them to Yoast's title and description instead of printing its own tag.
+page's document title and meta description. When Yoast SEO or Rank Math is active, the plugin
+supplies them to that plugin's title and description instead of printing its own tag.
 WooCommerce's product editor does not show these fields; view them with the page
 source or the SEO plugin's preview. No other SEO plugin is required.
+
+**Hidden products and search engines.** A published product whose catalog visibility is *Hidden* stays
+reachable and purchasable by its link. Neither WooCommerce nor Rank Math marks it `noindex`, so search engines may
+list it. The plugin can do that. It is off by default; a WordPress administrator turns it on for the site:
+
+```bash
+wp option update rootedops_noindex_hidden_products yes   # wp option delete ... turns it off again
+```
+
+While it is on, each *Hidden* product page has `noindex` and is left out of the WordPress and Rank Math sitemaps.
+*Catalog only* and *Search only* products are unaffected. Nothing is saved on the product: making it visible removes
+the `noindex` at once, and a `noindex` that someone chose for the product in Rank Math stays. An explicit *Index*
+choice in Rank Math does not override it. Clear any page cache after changing the option. Search engines drop a page
+only when they visit it again, so do not also block it in `robots.txt`. This is not access control: do not rely on it
+to keep a product private. To check a product, view its page source for `<meta name="robots"` and look for its link in
+`/product-sitemap.xml` (Rank Math) or `/wp-sitemap.xml`.
 
 **Publication requests.** The same automatic run processes MushroomProcess publication
 and editorial-check requests after creation and link requests:
@@ -804,6 +820,29 @@ python3 scripts/install_n8n_workflows.py --sudo-docker publish --workflow-id RoC
    Outcomes**. A running n8n schedules a workflow published from the command
    line within a few minutes; the first scheduled execution appears in the n8n
    execution list without a manual run.
+
+**Optional: refresh lists on demand.** Without this step, **Refresh Lists** in
+Inventory & Commerce Mapping waits for the next scheduled run. **RootedOps - Catalog
+Lookup** runs the queued refresh within seconds. It accepts no parameters, executes no
+catalog request and uses the two endpoints enabled above.
+
+1. Import it. It is not part of the default installation because it needs a credential:
+
+```bash
+python3 scripts/install_n8n_workflows.py --sudo-docker --workflow "n8n/RootedOps - Catalog Lookup.json" install
+```
+
+2. In n8n, create a **Header Auth** credential used only for this webhook, with a new
+   random value, and select it in *Webhook - Catalog Lookup*. Without one, n8n refuses
+   every call.
+3. Publish it: `install_n8n_workflows.py --sudo-docker publish --workflow-id RoCatLookup00001`.
+4. Enter the same credential in the Appsmith datasource `mushroomprocess-catalog-lookup`
+   (MushroomProcess `appsmith/datasources.json`).
+
+Importing a newer export of this workflow removes the selected credential and unpublishes
+it; repeat steps 2 and 3. To stop on-demand refreshes, unpublish it: the page then uses the
+scheduled run. It saves no execution data, because the incoming request holds the
+credential. ERPNext refreshes are recorded in MushroomProcess, where the page shows failures.
 
 **Reading the n8n execution list.** Successful, failed and manual executions are
 kept (pruned by `EXECUTIONS_DATA_MAX_AGE` and `EXECUTIONS_DATA_PRUNE_MAX_COUNT`).
@@ -1351,8 +1390,19 @@ settings. The [release entry point](commerce-release-b.md#8-install-or-upgrade)
 connects an authorized checkout service itself. Its `host_services` step is
 `blocked`, with the reason, while either setting is missing.
 
-The customer always sees a neutral message. The cause, without customer data, is
-in WooCommerce > Status > Logs under `rootedops-checkout-tax`, and with the same
+The customer sees what can help, and that no payment was taken:
+
+| Cause | What the customer is told |
+| --- | --- |
+| the address could not be matched | check the address, or choose pickup |
+| collection, remittance or freight is not approved for the destination | choose another delivery method or pickup, or contact the store |
+| the tax changed since the total was calculated | reload the checkout |
+| a product has no mapping or tax class, or its Item is disabled | contact the store |
+| the discount is not covered by the policy | remove the coupon |
+| anything else, such as an outage | try again in a few minutes, or contact the store |
+| another order or a stock update holds the store for 15 seconds | wait a moment and try again |
+
+The exact cause is never shown. It is, without customer data, in WooCommerce > Status > Logs under `rootedops-checkout-tax`, and with the same
 correlation ID in `journalctl -u rootedops-checkout-tax`:
 
 | Error / reason | Meaning | What to do |
@@ -1786,9 +1836,13 @@ order_worker cash-resume --order-id "$ORDER_ID" --operator "$NAME" --reason "Per
 
 **Limits.** Split payments, partial payments and cash refunds are not supported; accounting corrects a returned payment by hand. A refused local delivery that already left the building is not returned to stock automatically. An administrator's order with a zero total, or with a payment method other than cash or the card payment link, keeps the existing review. Orders created in the WooCommerce mobile app are not supported: they get no reviewed tax and no tax evidence, so they stay in review.
 
+#### Completing an order by hand
+
+An order that MushroomProcess fulfils cannot be set to *Completed* in WooCommerce. The order screen, the *Complete* button and the bulk action keep its status and show a notice with the order number; other edits on the order screen are saved, and a bulk action still completes the remaining orders. Confirm the delivery or collection on Product Fulfillment instead. If the order is delivered but older than the policy, use the reviewed batch below. Orders from before the cutoff and imported history can still be completed by hand.
+
 #### Delivered orders older than a policy
 
-A standing policy covers orders created from its `valid_from`. To finish older delivered orders, list them in a batch. Do not move `valid_from` back. The batch uses the installed paid and zero-balance policies, so their exceptions, treatments and end dates still apply, as do the evidence, package receipt and Clover checks above. Only the start date is ignored, and only for the listed orders. No payment, ledger, tax or inventory record is created.
+A standing policy covers orders created from its `valid_from`. To finish older delivered orders, list them in a batch. Do not move `valid_from` back. The batch uses the installed paid, cash and zero-balance policies, so their exceptions, treatments and end dates still apply, as do the evidence, package receipt and Clover checks above. An order paid in cash needs the installed cash policy and the cash receipt that ERPNext has posted; Clover is never asked about it. A batch may list a single order. Only the start date is ignored, and only for the listed orders. No payment, ledger, tax or inventory record is created.
 
 ```bash
 umask 077
@@ -1815,7 +1869,9 @@ sudo systemctl start rootedops-commerce-notifications.timer
 | Reason | What to do |
 | --- | --- |
 | `payment_review` | Clover shows a refund, void, reversal or dispute, or the payment differs. Leave the order and investigate |
-| `payment_evidence_required` | the admitted Clover payment does not match the order. Reconcile the payment records |
+| `payment_evidence_required` | the admitted Clover payment or posted cash receipt does not match the order. Reconcile the payment records |
+| `cash_policy_not_installed`, `paid_policy_not_installed`, `zero_balance_policy_not_installed` | the policy for this kind of order is not active. Review and activate it first |
+| `cash_due_policy_not_installed` | the cash has not been recorded, or ERPNext has not posted it. Record it on Product Fulfillment |
 | `policy_exception`, `policy_treatment` | the policy keeps this order with you |
 | `delivery_or_package_receipts` | a package has no final receipt. Correct it in MushroomProcess |
 | `woo_plugin_cannot_suppress_email` | deploy the current WordPress plugin, then preview again |

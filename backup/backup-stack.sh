@@ -12,6 +12,7 @@ BACKUP_SOURCE_ROOT="${BACKUP_SOURCE_ROOT:-$REPO_ROOT}"
 REQUESTED_BACKUP_QUIESCE_MODE="${BACKUP_QUIESCE_MODE-}"
 REQUESTED_SKIP_BACKUP_PRUNE="${SKIP_BACKUP_PRUNE-}"
 REQUESTED_BACKUP_IMAGE_PLAN_ONLY="${BACKUP_IMAGE_PLAN_ONLY-}"
+REQUESTED_BACKUP_PREFLIGHT_ONLY="${BACKUP_PREFLIGHT_ONLY-}"
 REQUESTED_REMOTE_OVERRIDE="${BACKUP_REMOTE_ROOT_OVERRIDE-}"
 REQUESTED_PREFIX_OVERRIDE="${BACKUP_PREFIX_OVERRIDE-}"
 REQUESTED_STAGING_PARENT="${LOCAL_STAGING_PARENT-}"
@@ -60,6 +61,9 @@ set +a
 [[ -z "$REQUESTED_BACKUP_QUIESCE_MODE" ]] || BACKUP_QUIESCE_MODE="$REQUESTED_BACKUP_QUIESCE_MODE"
 [[ -z "$REQUESTED_SKIP_BACKUP_PRUNE" ]] || SKIP_BACKUP_PRUNE="$REQUESTED_SKIP_BACKUP_PRUNE"
 [[ -z "$REQUESTED_BACKUP_IMAGE_PLAN_ONLY" ]] || BACKUP_IMAGE_PLAN_ONLY="$REQUESTED_BACKUP_IMAGE_PLAN_ONLY"
+# Command line only: a value left in .env would turn every scheduled backup into a no-op
+# that exits 0, or cancel a requested check and interrupt services.
+BACKUP_PREFLIGHT_ONLY="$REQUESTED_BACKUP_PREFLIGHT_ONLY"
 
 [[ -z "$REQUESTED_REMOTE_OVERRIDE" ]] || BACKUP_REMOTE_ROOT_OVERRIDE="$REQUESTED_REMOTE_OVERRIDE"
 [[ -z "$REQUESTED_PREFIX_OVERRIDE" ]] || BACKUP_PREFIX_OVERRIDE="$REQUESTED_PREFIX_OVERRIDE"
@@ -76,7 +80,6 @@ DOCKER_BIN="${DOCKER_BIN:-sudo docker}"
 # Optional explicit path to the rclone config used by unattended backups.
 # Rclone may otherwise select a different config for each Unix user.
 RCLONE_CONFIG_FILE="${RCLONE_CONFIG_FILE:-}"
-COMPOSE_SH=(sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
 MINECRAFT_BEDROCK_DATA_PATH="${MINECRAFT_BEDROCK_DATA_PATH:-$BACKUP_SOURCE_ROOT/minecraft/bedrock}"
 if [[ "$MINECRAFT_BEDROCK_DATA_PATH" != /* ]]; then
   MINECRAFT_BEDROCK_DATA_PATH="$BACKUP_SOURCE_ROOT/${MINECRAFT_BEDROCK_DATA_PATH#./}"
@@ -104,6 +107,20 @@ flock -n 9 || { echo "Another RootedOps backup is running" >&2; exit 1; }
 LOCAL_STAGE_ROOT="$(mktemp -d "$LOCAL_STAGING_PARENT/${BACKUP_PREFIX}-${TIMESTAMP}-XXXXXX")"
 BACKUP_DIR="$LOCAL_STAGE_ROOT/$TIMESTAMP"
 LATEST_LINK="$LOCAL_STAGE_ROOT/latest"
+# Redacted operational evidence outlives staging, including after a failure.
+DIAGNOSTICS_ROOT="${BACKUP_DIAGNOSTICS_DIR:-$LOCAL_STAGING_PARENT/diagnostics}"
+BACKUP_DIAGNOSTICS_RUN="$DIAGNOSTICS_ROOT/${LOCAL_STAGE_ROOT##*/}"
+mkdir -p "$BACKUP_DIAGNOSTICS_RUN"
+export BACKUP_DIAGNOSTICS_RUN DOCKER_BIN
+# Set when applications did not verifiably recover: no success marker, no pruning.
+RECOVERY_FAILED=0
+# Set for runs that capture nothing, and once the successful status is recorded.
+NOT_A_BACKUP=0
+FINAL_REPORTED=0
+health() {
+  local action="$1"; shift
+  python3 "$REPO_ROOT/scripts/backup_health.py" "$action" "$BACKUP_DIR" "$@"
+}
 
 cleanup() {
   if [[ -n "${LOCAL_STAGE_ROOT:-}" && -d "$LOCAL_STAGE_ROOT" ]]; then
@@ -138,8 +155,18 @@ cleanup_and_resume() {
   trap - EXIT
   resume_paused_containers || status=1
   resume_commerce_timers || status=1
+  if (( ! FINAL_REPORTED || status )); then
+    local -a report_args=(--status "$status")
+    if (( NOT_A_BACKUP )); then report_args+=(--not-a-backup); fi
+    health report "${report_args[@]}" || status=1
+  fi
   if [[ "$status" -ne 0 ]]; then
     log "Backup FAILED (exit $status); no verified completion. Review the error above."
+    echo "Redacted diagnostics: $BACKUP_DIAGNOSTICS_RUN" >&2
+    if [[ -n "${BACKUP_ALERT_COMMAND:-}" ]]; then
+      # One executable, given the diagnostics directory. Its failure never hides the backup's.
+      timeout 60 "$BACKUP_ALERT_COMMAND" "$BACKUP_DIAGNOSTICS_RUN" || echo "Backup alert command failed" >&2
+    fi
   fi
   cleanup
   exit "$status"
@@ -147,6 +174,7 @@ cleanup_and_resume() {
 trap cleanup_and_resume EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 log() {
   printf '[%s] %s\n' "$(date '+%F %T')" "$*"
@@ -191,11 +219,26 @@ mkdir -p "$BACKUP_DIR"/{db,volumes,bind_mounts,meta,images}
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" capture "$BACKUP_DIR" --docker-command "$DOCKER_BIN" "${CAPTURE_ARGS[@]}" --quiesce-mode "${BACKUP_QUIESCE_MODE:-global}"
 if [[ "${BACKUP_IMAGE_PLAN_ONLY:-false}" == true ]]; then
   log "Image plan only: no image exports, application pauses, SQL dumps or uploads performed"
+  NOT_A_BACKUP=1
+  exit 0
+fi
+
+# Refuse to interrupt anything while a dependency, the destination or an application
+# is already broken. Nothing has been stopped yet.
+health preflight || exit 1
+if ! timeout "${BACKUP_REMOTE_CHECK_SECONDS:-120}" rclone mkdir "$REMOTE_PREFIX_PATH"; then
+  echo "Backup destination is not available" >&2
+  exit 1
+fi
+if [[ "${BACKUP_PREFLIGHT_ONLY:-false}" == true ]]; then
+  log "Preflight only: passed; nothing stopped, captured, uploaded or pruned"
+  NOT_A_BACKUP=1
   exit 0
 fi
 
 # Inventory/image-only planning stays read-only. Fence writers before SQL/files,
-# and keep timers stopped through remote verification and retention.
+# and keep timers stopped through capture and remote verification. They must be
+# restored and verified before this backup is published or anything is pruned.
 fence_commerce_timers
 
 container_for() {
@@ -212,6 +255,14 @@ $DOCKER_BIN image ls --digests --no-trunc > "$BACKUP_DIR/meta/docker-images.txt"
 $DOCKER_BIN exec "$(container_for erpnext-backend)" bench version > "$BACKUP_DIR/meta/frappe-app-versions.txt"
 cp "$COMPOSE_FILE" "$BACKUP_DIR/meta/docker-compose.yml"
 cp "$ENV_FILE" "$BACKUP_DIR/meta/.env"
+# Non-secret record of the dedicated application mount, for rebuilding a host.
+if [[ -z "$TEST_DEPLOYMENT" ]]; then
+  for unit_file in /etc/systemd/system/rclone-rootedpsyche-board.service \
+                   /etc/systemd/system/rootedops-board-consumer.service \
+                   /usr/local/lib/rootedops/external-mounts/rootedpsyche-board.state; do
+    if [[ -r "$unit_file" ]]; then cp "$unit_file" "$BACKUP_DIR/meta/"; fi
+  done
+fi
 
 # Export only local/custom images without a recoverable repository digest.
 # Public images use verified immutable registry references, without image bytes.
@@ -224,6 +275,14 @@ if [[ ${#runtime_images[@]} -gt 0 ]]; then
 else
   log "All runtime images recover from verified registry digests; no image archive needed"
 fi
+
+# The producer seals OrgWorks separately while its own writers are fenced.
+# Carry the encrypted payload through the shared inventory and checksum path.
+if [[ -n "${BACKUP_ORGWORKS_PACKAGE:-}" ]]; then
+  python3 "$REPO_ROOT/scripts/recovery_bundle.py" stage-orgworks "$BACKUP_DIR" \
+    --orgworks-package "$BACKUP_ORGWORKS_PACKAGE"
+fi
+
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" finalize-images "$BACKUP_DIR"
 
 pg_dump_container() {
@@ -275,7 +334,6 @@ container_is_running() {
 
 backup_minecraft_bedrock() {
   local src="$1" archive_name="$2"
-  local was_running=false
 
   if [[ ! -e "$src" ]]; then
     log "Skipping missing Minecraft Bedrock data path $src"
@@ -283,16 +341,17 @@ backup_minecraft_bedrock() {
   fi
 
   if [[ "$MINECRAFT_BACKUP_STOP_CONTAINER" == "true" ]] && container_is_running minecraft-bedwars; then
-    was_running=true
+    # The shared ledger restarts it from the EXIT path if the archive fails.
+    PAUSED_CONTAINERS+=(minecraft-bedwars)
     log "Stopping minecraft-bedwars for a consistent Bedrock world backup"
-    "${COMPOSE_SH[@]}" stop minecraft-bedwars
+    $DOCKER_BIN stop minecraft-bedwars >/dev/null
   fi
 
   backup_bind_path "$src" "$archive_name"
-
-  if [[ "$was_running" == "true" ]]; then
-    log "Restarting minecraft-bedwars after backup"
-    "${COMPOSE_SH[@]}" up -d minecraft-bedwars
+  local -a resumed=(${PAUSED_CONTAINERS[@]+"${PAUSED_CONTAINERS[@]}"})
+  resume_paused_containers
+  if [[ ${#resumed[@]} -gt 0 ]]; then
+    health verify --containers "${resumed[@]}" || RECOVERY_FAILED=1
   fi
 }
 
@@ -311,6 +370,7 @@ if [[ "$BACKUP_QUIESCE_MODE" == grouped ]]; then
     log "Beginning snapshot group: $group"
     # Refuse external changes before interrupting additional applications.
     python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN"
+    health confirm --phase "before stopping group $group"
     mapfile -t group_containers < <(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind cold --group "$group")
     for container in "${group_containers[@]}"; do
       [[ -n "$container" ]] || continue
@@ -373,6 +433,7 @@ if [[ "$BACKUP_QUIESCE_MODE" == grouped ]]; then
       backup_volume "$volume" "$archive"
     done < "$LOCAL_STAGE_ROOT/volume-plan.tsv"
     rm "$LOCAL_STAGE_ROOT/volume-plan.tsv"
+    health confirm --phase "before archiving group $group"
     python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind binds --group "$group" > "$LOCAL_STAGE_ROOT/bind-plan.tsv"
     while IFS=$'\t' read -r src archive project service destination; do
       [[ -n "$src" ]] || continue
@@ -392,8 +453,12 @@ if [[ "$BACKUP_QUIESCE_MODE" == grouped ]]; then
       cp "$TYMESLOT_COMPOSE" "$BACKUP_DIR/meta/tymeslot.compose.yml"
     fi
     python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN" --allow-stopped
+    health confirm --phase "after archiving group $group"
+    resumed=(${PAUSED_CONTAINERS[@]+"${PAUSED_CONTAINERS[@]}"})
     resume_paused_containers
     python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN"
+    # Do not interrupt another group while this one has not recovered.
+    if [[ ${#resumed[@]} -gt 0 ]]; then health verify --containers "${resumed[@]}"; fi
     log "Snapshot group complete; services restarted: $group"
   done
   # Non-runtime repository configuration is archived after all writers resume.
@@ -406,6 +471,7 @@ else
 # Logical PostgreSQL/MariaDB servers remain up for their transactional dumps.
 # Keep a list before stop, so EXIT can recover even if stop reports an error.
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN"
+health confirm --phase "before stopping services"
 mapfile -t cold_containers < <(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind cold)
 for container in "${cold_containers[@]}"; do
   [[ -n "$container" ]] || continue
@@ -474,6 +540,7 @@ rm "$LOCAL_STAGE_ROOT/volume-plan.tsv"
 
 # Capture all actual runtime bind mounts (including Board supplements and
 # LibreChat/Rallly configuration) privately, without assuming host paths.
+health confirm --phase "before archiving mounted files"
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind binds > "$LOCAL_STAGE_ROOT/bind-plan.tsv"
 while IFS=$'\t' read -r src archive project service destination; do
   log "Archiving runtime bind $archive ($project/$service -> $destination)"
@@ -520,7 +587,10 @@ fi
 # Writers can resume before image validation, upload and retention. Any restart
 # failure is fatal; the EXIT trap retries, and no successful backup is published.
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN" --allow-stopped
+health confirm --phase "after archiving mounted files"
 resume_paused_containers
+# The capture is still worth publishing, but it is not a successful backup.
+health verify --endpoints || RECOVERY_FAILED=1
 fi
 
 if [[ -z "$TEST_DEPLOYMENT" ]]; then
@@ -547,8 +617,6 @@ done
 # A checksummed but incomplete snapshot must never be uploaded as successful.
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" validate "$BACKUP_DIR"
 (cd "$BACKUP_DIR" && sha256sum --check --quiet SHA256SUMS)
-ln -sfn "$TIMESTAMP" "$LATEST_LINK"
-
 log "Syncing staged backup to $REMOTE_PREFIX_PATH"
 rclone mkdir "$REMOTE_PREFIX_PATH"
 rclone copy --links "$LOCAL_STAGE_ROOT/" "$REMOTE_PREFIX_PATH/"
@@ -622,9 +690,24 @@ for name, _, _ in parsed:
 
 # Verify the uploaded snapshot before applying any retention policy.
 rclone check "$BACKUP_DIR/" "$REMOTE_PREFIX_PATH/$TIMESTAMP/" --one-way
+
+# Applications and writers must work after the transfer, before anything claims success.
+health verify --endpoints --final || RECOVERY_FAILED=1
+resume_commerce_timers || RECOVERY_FAILED=1
+health gate || RECOVERY_FAILED=1
+if (( RECOVERY_FAILED )); then
+  echo "Snapshot $REMOTE_PREFIX_PATH/$TIMESTAMP is uploaded and verified, but service recovery failed:" \
+    "latest was not advanced and nothing was pruned" >&2
+  exit 1
+fi
+ln -sfn "$TIMESTAMP" "$LATEST_LINK"
+rclone copy --links "$LOCAL_STAGE_ROOT/" "$REMOTE_PREFIX_PATH/"
 if [[ "${SKIP_BACKUP_PRUNE:-false}" != true ]]; then
   prune_remote_backups "$REMOTE_PREFIX_PATH" "$KEEP_DAILY_DAYS"
 fi
 
-resume_commerce_timers
+# Records success only if nothing went down since the gate.
+health report --status 0
+printf '%s\n' "$TIMESTAMP" > "$DIAGNOSTICS_ROOT/last-success"
+FINAL_REPORTED=1
 log "Backup complete: $REMOTE_PREFIX_PATH/$TIMESTAMP"

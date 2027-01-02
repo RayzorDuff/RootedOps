@@ -10,15 +10,15 @@ from decimal import Decimal
 from urllib.error import HTTPError, URLError
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from orders import reconcile_clover
+from payment_processors import ProcessorAdapter, ProcessorUnavailable
 
 BASE='https://scl-sandbox.dev.clover.com/v1/charges/'
 PRODUCTION_BASE='https://scl.clover.com/v1/charges/'
 
 
-class CloverUnavailable(RuntimeError):
+class CloverUnavailable(ProcessorUnavailable):
     def __init__(self, retryable):
-        self.retryable = retryable
-        super().__init__('Clover lookup failed; reconciliation remains unverified')
+        super().__init__(retryable, 'Clover lookup failed; reconciliation remains unverified')
 
 
 def get_charge(charge_id, private_key, *, production=False):
@@ -69,7 +69,10 @@ def cents(value):
     return format(Decimal(value)/100,'.2f')
 
 
-class CloverSandboxEvidence:
+class CloverSandboxEvidence(ProcessorAdapter):
+    processor = 'clover'
+    capabilities = frozenset({'evidence'})
+
     def __init__(self, *, site_key, merchant_id, private_key, enabled=False, transport=None, production=False,
                  platform_token=None, payment_transport=None):
         if enabled is not True:raise ValueError('Explicit sandbox evidence opt-in required')
@@ -88,6 +91,7 @@ class CloverSandboxEvidence:
         self._platform_token = platform_token
         self._payment_get = payment_transport or get_payment
         self.production = production
+        self.environment = 'production' if production else 'sandbox'
         self._get = transport or (lambda charge, key: get_charge(charge, key, production=production))
 
     def evidence(self, order, *, reviewed_order):

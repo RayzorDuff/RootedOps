@@ -113,7 +113,8 @@ ROLES = {
         # The key signs completion of orders that need no payment and can never sign a paid order.
         # The DSN is a login of its own; without it this role shares the order worker's login.
         # Clover reads are projected only together with the paid completion key.
-        'optional': {'DANK_MP_ZERO_BALANCE_KEY', 'COMMERCE_NOTIFICATIONS_MP_DSN', 'DANK_MP_PAID_COMPLETION_KEY',
+        # The token admits n8n to the on-demand endpoint (commerce_worker_endpoint.py); the timer ignores it.
+        'optional': {'COMMERCE_NOTIFICATIONS_TOKEN', 'DANK_MP_ZERO_BALANCE_KEY', 'COMMERCE_NOTIFICATIONS_MP_DSN', 'DANK_MP_PAID_COMPLETION_KEY',
                      'DANK_MP_CASH_COMPLETION_KEY', 'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY', 'CLOVER_LIVE_PLATFORM_TOKEN'},
     },
     # WordPress background work and missed order webhooks: read-only inbox login, no API credential.
@@ -208,7 +209,8 @@ def project(source, destination, role):
             raise ValueError('Operator identity signing key must be high entropy')
         seen['COMMERCE_LIVE_INBOX_DSN'] = seen.pop('COMMERCE_OPERATOR_INBOX_DSN')
         seen['COMMERCE_LIVE_MP_DSN'] = seen.pop('COMMERCE_OPERATOR_MP_DSN')
-    for name in ('COMMERCE_CATALOG_REQUESTS_TOKEN', 'COMMERCE_CATALOG_METADATA_TOKEN', 'COMMERCE_TAX_METADATA_TOKEN'):
+    for name in ('COMMERCE_CATALOG_REQUESTS_TOKEN', 'COMMERCE_CATALOG_METADATA_TOKEN', 'COMMERCE_TAX_METADATA_TOKEN',
+                 'COMMERCE_NOTIFICATIONS_TOKEN'):
         if name in seen and len(seen[name]) < 43:
             raise ValueError('Endpoint token must be high entropy')
     if role == 'notifications':

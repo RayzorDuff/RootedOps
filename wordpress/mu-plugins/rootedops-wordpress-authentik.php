@@ -369,6 +369,14 @@ add_action('init', static function (): void {
             return; // Bound retries after a denied or unavailable response.
         }
         $renewed = rootedops_oidc_refresh_claims($refresh);
+        // The provider call takes time. Writing the earlier copy back would revive a session ended meanwhile
+        // (logout, offboarding) and drop one started meanwhile, so read the sessions again first.
+        wp_cache_delete($id, 'user_meta');
+        $session = $manager->get($token);
+        if (!is_array($session)) {
+            wp_set_current_user(0);
+            return;
+        }
         $next = ['subject' => $snapshot['subject'], 'authorized' => false, 'checked_at' => time(), 'until' => time()];
         if ($renewed) {
             [$claim, $id_claim, $response] = $renewed;
@@ -395,3 +403,110 @@ add_action('init', static function (): void {
         $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
     }
 }, 20);
+
+/**
+ * Board pages outside their own address: search, feeds, sitemaps, REST, embeds, menus and redirects. Members checks
+ * the stored role, which a stale or password session still holds, and does not cover titles.
+ */
+function rootedops_oidc_board_page_ids(): array {
+    static $ids = null;
+    if ($ids === null) {
+        global $wpdb;
+        $ids = [];
+        $level = $wpdb->get_col("SELECT ID FROM {$wpdb->posts} WHERE post_type = 'page' AND post_name = 'board' AND post_parent = 0");
+        for ($i = 0; $i < 12 && $level; $i++) {
+            $level = array_diff(array_map('intval', $level), $ids);
+            $ids = array_merge($ids, $level);
+            $level = $level ? $wpdb->get_col("SELECT ID FROM {$wpdb->posts} WHERE post_type = 'page' AND post_parent IN ("
+                . implode(',', $level) . ')') : [];
+        }
+    }
+    return $ids;
+}
+
+/**
+ * Independent board access: the board role, current for a managed director, or a local administrator. Editing
+ * every page (the Editor role) grants none of it.
+ */
+function rootedops_oidc_board_viewer($user): bool {
+    if (!$user instanceof WP_User) {
+        return false;
+    }
+    $roles = (array) $user->roles;
+    return in_array('administrator', $roles, true) || (in_array('board_director', $roles, true)
+        && (!rootedops_oidc_managed_user((int) $user->ID) || rootedops_oidc_board_access((int) $user->ID)));
+}
+
+// The dashboard, admin-ajax and editing requests are covered like any other web request; only the CLI is unchanged.
+function rootedops_oidc_board_boundary_applies(): bool {
+    return rootedops_oidc_pilot_enabled() && (PHP_SAPI !== 'cli' || defined('ROOTEDOPS_AUTHENTIK_WP_TEST'));
+}
+
+/** Board pages this visitor may not see. */
+function rootedops_oidc_hidden_board_page_ids(): array {
+    if (!rootedops_oidc_board_boundary_applies() || !function_exists('wp_get_current_user')
+        || rootedops_oidc_board_viewer(wp_get_current_user())) {
+        return [];
+    }
+    return rootedops_oidc_board_page_ids();
+}
+
+function rootedops_oidc_board_page_hidden($id): bool {
+    return in_array((int) $id, rootedops_oidc_hidden_board_page_ids(), true);
+}
+
+add_filter('members_can_user_view_post', static function ($allowed, $user_id, $post_id) {
+    return $allowed && !((int) $user_id === (int) get_current_user_id() && rootedops_oidc_board_page_hidden($post_id));
+}, 10, 3);
+
+// Editing tools, REST writes, revisions and autosaves all ask for one of these about the page or its revision.
+add_filter('map_meta_cap', static function ($caps, $cap, $user_id, $args) {
+    $post_caps = ['read_post', 'read_page', 'edit_post', 'edit_page', 'delete_post', 'delete_page', 'publish_post',
+        'edit_post_meta', 'add_post_meta', 'delete_post_meta'];
+    if (!in_array($cap, $post_caps, true) || empty($args[0]) || !rootedops_oidc_board_boundary_applies()) {
+        return $caps;
+    }
+    $post = get_post((int) $args[0]);
+    if (!$post instanceof WP_Post) {
+        return $caps;
+    }
+    $id = $post->post_type === 'revision' ? (int) $post->post_parent : (int) $post->ID;
+    if (!in_array($id, rootedops_oidc_board_page_ids(), true)) {
+        return $caps;
+    }
+    $user = (int) $user_id === (int) get_current_user_id() ? wp_get_current_user() : get_userdata((int) $user_id);
+    return rootedops_oidc_board_viewer($user) ? $caps : ['do_not_allow'];
+}, 10, 4);
+
+// Lists only: a board address itself keeps its sign-in message.
+add_filter('posts_where', static function ($where, $query) {
+    $hidden = $query->is_singular() ? [] : rootedops_oidc_hidden_board_page_ids();
+    return $hidden ? $where . " AND {$GLOBALS['wpdb']->posts}.ID NOT IN (" . implode(',', $hidden) . ')' : $where;
+}, 10, 2);
+
+add_filter('get_pages', static function ($pages) {
+    $hidden = rootedops_oidc_hidden_board_page_ids();
+    return $hidden ? array_values(array_filter((array) $pages, static fn($page) => !in_array((int) $page->ID, $hidden, true))) : $pages;
+});
+
+$rootedops_board_title = static function ($title, $post = 0) {
+    return rootedops_oidc_board_page_hidden($post instanceof WP_Post ? $post->ID : $post) ? 'Board Portal' : $title;
+};
+add_filter('the_title', $rootedops_board_title, 10, 2);
+add_filter('single_post_title', $rootedops_board_title, 10, 2);
+
+// The same answer as for a page that does not exist.
+add_filter('rest_request_before_callbacks', static function ($response, $handler, $request) {
+    $controller = is_array($handler['callback'] ?? null) ? $handler['callback'][0] : null;
+    return !is_wp_error($response) && $controller instanceof WP_REST_Posts_Controller && rootedops_oidc_board_page_hidden($request['id'])
+        ? new WP_Error('rest_post_invalid_id', __('Invalid post ID.'), ['status' => 404]) : $response;
+}, 10, 3);
+
+add_filter('oembed_response_data', static function ($data, $post) {
+    return rootedops_oidc_board_page_hidden($post->ID) ? false : $data;
+}, 99, 2);
+
+// ?page_id= and guessed slugs must not answer with the real address.
+add_filter('redirect_canonical', static function ($url) {
+    return $url && rootedops_oidc_hidden_board_page_ids() && rootedops_oidc_board_page_hidden(url_to_postid($url)) ? false : $url;
+});

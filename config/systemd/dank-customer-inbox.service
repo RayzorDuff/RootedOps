@@ -1,0 +1,13 @@
+[Unit]
+Description=Dank Woo customer webhook inbox
+After=docker.service
+Requires=docker.service
+
+[Service]
+User=dankmushrooms
+EnvironmentFile=/home/dankmushrooms/commerce-migration/customer-pilot/inbox.env
+UnsetEnvironment=ERP_AUTHORIZATION
+ExecStartPre=/home/dankmushrooms/commerce-migration/customer-pilot/venv/bin/python /home/dankmushrooms/RootedOps/integrations/commerce/runtime.py init
+ExecStart=/home/dankmushrooms/commerce-migration/customer-pilot/venv/bin/python /home/dankmushrooms/RootedOps/integrations/commerce/runtime.py serve --config /home/dankmushrooms/commerce-migration/customer-pilot/inbox.json
+Restart=on-failure
+RestartSec=10

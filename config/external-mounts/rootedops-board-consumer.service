@@ -1,0 +1,19 @@
+# Rendered and installed by scripts/external_mounts.py install.
+# Runs at boot and every time the Board mount starts. It starts or restarts only the
+# WordPress container, and only when the mount validates. Nothing else waits for Drive.
+[Unit]
+Description=Rebind Rooted Psyche WordPress to the Board document mount
+After=docker.service @MOUNT_UNIT@
+# A long backup holds its lock while uploading: retry instead of leaving a dead mount bound.
+StartLimitIntervalSec=3600
+StartLimitBurst=20
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I @LIB_DIR@/external_mounts.py reconcile --name @NAME@ "--lock-dir=@LOCK_DIR@"
+TimeoutStartSec=600
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

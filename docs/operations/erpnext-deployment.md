@@ -51,7 +51,7 @@ If the running files match no reviewed commit, find out what production runs wit
 ./erpnext/deploy.sh rollback --confirm-plan-sha256 "PLAN_SHA256_OF_THE_LATEST_DEPLOYMENT"
 ```
 
-It holds again, tags the rollback image as current, fills the volume, recreates the services, compares them with the installed revision and releases the holds. **The database is not reverted.** Changes made by `bench migrate` remain; restoring the backup is a separate, reviewed [recovery](backup-and-recovery.md). If nothing was promoted, no file is replaced. Payroll email and the old Client Script remain operator decisions; see [payroll finalization](payroll-finalization.md).
+It holds again, tags the rollback image as current, fills the volume, recreates the services, clears Frappe's cache (it still holds the newer code's hooks), compares the services with the installed revision and releases the holds. **The database is not reverted.** Changes made by `bench migrate` remain; restoring the backup is a separate, reviewed [recovery](backup-and-recovery.md). If nothing was promoted, no file is replaced. Payroll email and the old Client Script remain operator decisions; see [payroll finalization](payroll-finalization.md).
 
 ## The shared deployment lifecycle
 

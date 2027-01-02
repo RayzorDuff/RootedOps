@@ -14,6 +14,8 @@ validate:
 	@python3 -m unittest discover -s tests -p 'test_ai_worker_*.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_workspace_cleanup.py' -v
 	@python3 -m unittest discover -s tests -p 'test_recovery_artifact_cleanup.py' -v
+	@python3 scripts/check_integration_inventory.py
+	@python3 -m unittest discover -s tests -p 'test_integration_inventory.py' -v
 	@python3 -m unittest discover -s tests -p 'test_clean_install_apps.py' -v
 	@python3 -m unittest discover -s tests -p 'test_erpnext_image_parity.py' -v
 	@python3 -m unittest discover -s tests -p 'test_erpnext_lifecycle.py' -v
@@ -31,6 +33,11 @@ validate:
 	@python3 -m unittest discover -s tests -p 'test_agentworks_*.py' -v
 	@python3 scripts/agentworks_release.py validate >/dev/null
 	@python3 -m unittest discover -s tests -p 'test_authentik*.py' -v
+	@python3 -m unittest discover -s tests -p 'test_external_mount_recovery.py' -v
+	@python3 -m unittest discover -s tests -p 'test_backup_recovery_health.py' -v
+	@python3 -m unittest discover -s tests -p 'test_dank_wordpress_*.py' -v
+	@python3 -m unittest discover -s tests -p 'test_bookworks_*.py' -v
+	@python3 -m unittest discover -s tests -p 'test_legacy_hostnames.py' -v
 
 release-check: validate
 	@python3 scripts/validate_release.py

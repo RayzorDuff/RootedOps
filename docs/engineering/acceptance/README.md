@@ -13,10 +13,17 @@ Preserve remaining functional limits: complete commerce/payment/settlement/refun
 See the [commerce runtime observation](commerce-runtime.md) for installed evidence and pending checks.
 Additional focused acceptance records:
 
+- [Identity and access](identity-access-gates.md) separates isolated board-session evidence from identity-provider and private-data gates.
 - [Administrator orders and cash](administrator-and-cash-orders.md) lists isolated evidence and what still needs an operator.
+- [Payment processor qualification and in-person sales](payment-processor-qualification.md) audits replaceable processors, card at delivery, market sales and Clover retirement, and lists the phases and open decisions.
 - [Commerce tax hardening](commerce-tax-hardening.md) covers the installation baseline, finance retry checks and outstanding checkout gates.
 - [Inventory & Commerce Mapping acceptance (Assignment A)](inventory-commerce-mapping.md)
 - [Recurring Commercial Catalog Publication acceptance & capacity benchmarks (Work Package B)](recurring-catalog-publication.md)
+- [ERPNext image recovery and platform upgrade](erpnext-platform-recovery.md) separates isolated evidence from the host and operator gates (#369).
+
+- [MailFlow custom images](mailflow-images.md) records native build, upgrade and recovery evidence.
+
+- [OrgWorks](orgworks.md) records native browser, credential and recovery acceptance.
 - [Commerce reboot acceptance](commerce-reboot.md) covers reboots, pauses, interrupted upgrades, restores and copied hosts on a disposable machine.
 - [Omnigent manual task recovery](omnigent-manual-task-recovery.md) separates the observed cross-account recovery from synthetic coverage.
 - [Omnigent ChatGPT migration and shared context retrieval](omnigent-chatgpt-migration.md) records isolated synthetic `v0.24.0` API acceptance, backup/restore verification, multi-scale search benchmarks, seven-scenario retrieval qualification, and explicit real-vs-mock component coverage (#208).

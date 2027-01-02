@@ -325,6 +325,11 @@ class Recovery:
     if nocodb.stdout.strip()!='0':raise ValueError('NocoDB is not empty; cannot resume')
     return verified
 
+ def clear_mailflow_transient(self,service,user,database):
+    if service != 'mailflow-postgres':return
+    sql=(ROOT/'scripts/mailflow_restore_transient.sql').read_text()
+    self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database,'-c',sql)
+
  def run(self,source_site,resume_test2=False):
     if resume_test2:
         verified=self.verify_test2_resume(source_site)
@@ -399,6 +404,7 @@ class Recovery:
         for table,count in expected.items():
             actual=self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database,'-Atc',copy_count_query(table),capture_output=True,text=True).stdout.strip()
             if int(actual)!=count:raise ValueError('Restored PostgreSQL COPY count mismatch')
+        self.clear_mailflow_transient(service,user,database)
         verified[file]=len(expected);restored.append(file)
     for project,service,file,password,database in [
       ('rootedpsyche','rootedpsyche-wordpress-db','rootedpsyche-wordpress-all-databases.sql.gz','ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD','wordpress'),
@@ -421,7 +427,7 @@ class Recovery:
         target_site=env['ERPNEXT_SITE_NAME']
         if not re.fullmatch(r'[a-zA-Z0-9.-]+',target_site):raise ValueError('Invalid test ERP hostname')
         if target_site==source_site and not self.retain_test_site:raise ValueError('Source ERP hostname must differ from test hostname')
-        script="import json,pathlib,sys;s=pathlib.Path('sites');p=s/sys.argv[1];q=s/sys.argv[2];p.rename(q) if p!=q else None;f=q/'site_config.json';c=json.loads(f.read_text());c.update(db_host='erpnext-db',db_user=c['db_name'],host_name='https://'+sys.argv[2]+':443',maintenance_mode=1,pause_scheduler=1);[c.pop(k,None) for k in ('commerce_routine_order','commerce_mp_postage','commerce_notifications','commerce_clover_capture_pilot')];h=c.get('commerce_routine_order_history');c.update(commerce_routine_order_history={k:(dict(v,enabled=False,restored_fenced=True) if isinstance(v,dict) else v) for k,v in h.items()}) if isinstance(h,dict) else None;f.write_text(json.dumps(c));f.chmod(0o600)"
+        script="import json,pathlib,sys;s=pathlib.Path('sites');p=s/sys.argv[1];q=s/sys.argv[2];p.rename(q) if p!=q else None;f=q/'site_config.json';c=json.loads(f.read_text());c.update(db_host='erpnext-db',db_user=c['db_name'],host_name='https://'+sys.argv[2]+':443',maintenance_mode=1,pause_scheduler=1);[c.pop(k,None) for k in ('commerce_routine_order','commerce_mp_postage','commerce_notifications','commerce_clover_capture_pilot','commerce_capture_processors')];h=c.get('commerce_routine_order_history');c.update(commerce_routine_order_history={k:(dict(v,enabled=False,restored_fenced=True) if isinstance(v,dict) else v) for k,v in h.items()}) if isinstance(h,dict) else None;f.write_text(json.dumps(c));f.chmod(0o600)"
         self.dc('core','run','--rm','--no-deps','--entrypoint','python','erpnext-backend','-c',script,source_site,target_site)
         restored.append(erp.name)
     # Preserve all bind archives privately, never activate backed-up production NGINX.

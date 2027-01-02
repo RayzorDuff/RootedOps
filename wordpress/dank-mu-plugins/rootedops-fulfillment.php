@@ -10,21 +10,43 @@ function rootedops_mp_enabled() {
 
 // Hold the same mutex through the whole request, including native stock markers.
 // Product hooks cover checkout, stock restoration, refunds and admin corrections.
-function rootedops_mp_lock() {
+function rootedops_mp_try_lock() {
     global $wpdb;
     static $held = false;
-    if (!rootedops_mp_enabled() || $held) return;
+    if (!rootedops_mp_enabled() || $held) return true;
     $name = 'rootedops_mp_' . get_current_blog_id();
-    if ((int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 15)', $name)) !== 1) {
-        // Woo 11.2 catches Exception during save and can still emit status hooks.
-        // Error must escape that path so a failed lock cannot become a write.
-        throw new Error('Inventory publication busy. Retry this operation.');
-    }
+    if ((int) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 15)', $name)) !== 1) return false;
     $held = true;
     register_shutdown_function(function () use ($wpdb, $name) {
         $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name));
     });
+    return true;
 }
+
+function rootedops_mp_lock() {
+    // Woo 11.2 catches Exception during save and can still emit status hooks.
+    // Error must escape that path so a failed lock cannot become a write.
+    if (!rootedops_mp_try_lock()) throw new Error('Inventory publication busy. Retry this operation.');
+}
+
+// A checkout takes the same lock at its first order save. Taking it just before lets a busy store answer with a
+// message instead of a critical error. Every check after this point, and the lock on each write, is unchanged.
+function rootedops_mp_busy_message() {
+    return 'The store is busy with another order. Please wait a moment and try again. No payment was taken.';
+}
+add_filter('rest_request_before_callbacks', function ($response, $handler, $request) {
+    if (is_wp_error($response) || $request->get_method() !== 'POST'
+        || !preg_match('#^/wc/store(?:/v1)?/checkout(?:/[0-9]+)?$#D', $request->get_route())
+        || !wp_verify_nonce((string) $request->get_header('Nonce'), 'wc_store_api')) return $response;
+    return rootedops_mp_try_lock() ? $response
+        : new WP_Error('rootedops_store_busy', rootedops_mp_busy_message(), array('status' => 503));
+}, 10, 3);
+add_action('woocommerce_before_checkout_process', function () {
+    if (!rootedops_mp_try_lock()) throw new Exception(rootedops_mp_busy_message());
+});
+add_action('woocommerce_before_pay_action', function () {
+    if (!rootedops_mp_try_lock()) wp_die(rootedops_mp_busy_message(), 'Store busy', array('response' => 503, 'back_link' => true));
+});
 add_action('woocommerce_before_order_object_save', 'rootedops_mp_lock', -1000);
 add_action('woocommerce_product_before_set_stock', 'rootedops_mp_lock', -1000);
 add_action('woocommerce_variation_before_set_stock', 'rootedops_mp_lock', -1000);
@@ -278,6 +300,58 @@ function rootedops_mp_guard_completion($order) {
     }
 }
 add_action('woocommerce_before_order_object_save', 'rootedops_mp_guard_completion', -900);
+
+// The guard above throws, which an administrator sees as WordPress's critical error page. These three screens
+// therefore refuse first and say why. REST, scheduled and other code still meets the guard.
+function rootedops_mp_status_without_completion($order) {
+    // A new order on the order screen is still an auto-draft. It is saved as an ordinary unpaid order.
+    return $order->has_status(array('auto-draft', 'draft', 'new')) ? 'pending' : $order->get_status();
+}
+
+function rootedops_mp_manual_completion_notice($order) {
+    if (!rootedops_mp_enabled() || !defined('ROOTEDOPS_MP_WOO_CUTOFF') || !$order
+        || $order->get_type() !== 'shop_order' || $order->has_status('completed')
+        || !$order->get_date_created() || $order->get_date_created()->getTimestamp() < ROOTEDOPS_MP_WOO_CUTOFF
+        || rootedops_mp_imported_history($order)) return '';
+    return sprintf('Order #%s was not completed. Its status is "%s". Confirm its delivery or collection on the MushroomProcess'
+        . ' Product Fulfillment page. The store order is completed from that record, not by hand.',
+        $order->get_order_number(), wc_get_order_status_name(rootedops_mp_status_without_completion($order)));
+}
+
+function rootedops_mp_admin_error($message) {
+    if (class_exists('WC_Admin_Meta_Boxes')) WC_Admin_Meta_Boxes::add_error(esc_html($message));
+}
+
+// Order screen: keep the saved status, so that the other edits on the form are still saved.
+add_action('woocommerce_process_shop_order_meta', function ($id) {
+    if (!in_array($_POST['order_status'] ?? '', array('wc-completed', 'completed'), true)) return;
+    $order = wc_get_order($id);
+    $message = rootedops_mp_manual_completion_notice($order);
+    if ($message === '') return;
+    $_POST['order_status'] = 'wc-' . rootedops_mp_status_without_completion($order);
+    rootedops_mp_admin_error($message);
+}, 1);
+
+// Order list: the "Complete" button. WooCommerce's own handler repeats the permission and nonce checks.
+add_action('wp_ajax_woocommerce_mark_order_status', function () {
+    if (($_GET['status'] ?? '') !== 'completed' || !current_user_can('edit_shop_orders')
+        || !check_admin_referer('woocommerce-mark-order-status')) return;
+    $message = rootedops_mp_manual_completion_notice(wc_get_order(absint($_GET['order_id'] ?? 0)));
+    if ($message === '') return;
+    rootedops_mp_admin_error($message);
+    wp_safe_redirect(wp_get_referer() ?: admin_url('edit.php?post_type=shop_order'));
+    exit;
+}, 1);
+
+// Order list: the bulk action. Orders that may be completed by hand, such as imported ones, still are.
+add_filter('woocommerce_bulk_action_ids', function ($ids, $action, $type = '') {
+    if ($type !== 'order' || $action !== 'mark_completed') return $ids;
+    return array_values(array_filter((array) $ids, function ($id) {
+        $message = rootedops_mp_manual_completion_notice(wc_get_order($id));
+        if ($message !== '') rootedops_mp_admin_error($message);
+        return $message === '';
+    }));
+}, 10, 3);
 add_action('woocommerce_order_status_completed', function ($id) {
     if (!rootedops_mp_enabled() || !defined('ROOTEDOPS_MP_WOO_CUTOFF')) return;
     $saved = new WC_Order($id);

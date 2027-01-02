@@ -616,6 +616,24 @@ class RegistryProbeTests(unittest.TestCase):
 
 
 class CompletenessTests(unittest.TestCase):
+    def test_orgworks_encrypted_sidecar_is_inventoried_and_required(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as source:
+            root = Path(directory)
+            write_fixture(root)
+            package = Path(source) / 'orgworks.age'
+            package.write_bytes(b'plaintext')
+            with self.assertRaisesRegex(ValueError, 'binary age'):
+                bundle.stage_orgworks_package(root, package)
+            package.write_bytes(b'age-encryption.org/v1\nsynthetic-envelope')
+            bundle.stage_orgworks_package(root, package)
+            write_sums(root)
+            result = bundle.validate_bundle(root)
+            self.assertIn(bundle.ORGWORKS_PACKAGE, result['required_payloads'])
+            (root / bundle.ORGWORKS_PACKAGE).unlink()
+            write_sums(root)
+            with self.assertRaisesRegex(ValueError, 'regular file'):
+                bundle.validate_bundle(root)
+
     def test_missing_archive_even_after_rewriting_checksums_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -820,8 +838,11 @@ import os,pathlib,shutil,sys
 root=pathlib.Path(os.environ['FIXTURE_ROOT']);args=sys.argv[1:]
 with (root/'remote-events').open('a') as f:f.write(' '.join(args)+'\n')
 if args[0]=='listremotes':print('fixture:')
-elif args[0]=='copy':shutil.copytree(args[-2],root/'remote',symlinks=True)
-elif args[0] in ('mkdir','check'):pass
+elif args[0]=='copy':
+ source=pathlib.Path(args[-2])
+ if (source/'latest').is_symlink() and (root/'remote').exists():(root/'remote'/'latest').symlink_to(os.readlink(source/'latest'))
+ else:shutil.copytree(source,root/'remote',symlinks=True)
+elif args[0] in ('mkdir','check','lsf'):pass
 else:raise SystemExit('unexpected rclone action')
 '''
 
@@ -831,6 +852,7 @@ class NightlyScriptTests(unittest.TestCase):
         import shutil
         checkout = root / 'RootedOps'
         for file in ('backup/backup-stack.sh', 'backup/volume-tools.sh', 'backup/commerce-timer-fence.sh', 'scripts/recovery_bundle.py',
+                     'scripts/external_mounts.py', 'scripts/backup_health.py', 'config/external-mounts/rootedpsyche-board.json',
                      'docker/docker-compose.yml', 'docker/scheduling/tymeslot.compose.yml'):
             dest = checkout / file
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -845,7 +867,8 @@ class NightlyScriptTests(unittest.TestCase):
             p.write_text(text)
             p.chmod(0o755)
         values = {'DOCKER_BIN': str(bin_dir / 'docker'), 'RCLONE_REMOTE': 'fixture',
-                  'LOCAL_STAGING_PARENT': str(root / 'stage'), 'SKIP_BACKUP_PRUNE': 'true'}
+                  'LOCAL_STAGING_PARENT': str(root / 'stage'), 'SKIP_BACKUP_PRUNE': 'true',
+                  'BACKUP_STABILITY_SECONDS': '0', 'BACKUP_READINESS_SECONDS': '1'}
         for prefix in ('SIG', 'MP_BRIDGE', 'LISTMONK', 'NC', 'DOCUMENSO'):
             for key in ('DB_NAME', 'DB_USER', 'DB_PASSWORD'):
                 values[prefix + '_' + key] = 'fixture'
@@ -866,10 +889,15 @@ class NightlyScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             checkout, env = self.fixture(root)
+            sidecar = root / 'orgworks.age'
+            sidecar.write_bytes(b'age-encryption.org/v1\nfixture-ciphertext')
+            env['BACKUP_ORGWORKS_PACKAGE'] = str(sidecar)
             result = subprocess.run(['bash', str(checkout / 'backup/backup-stack.sh')], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             backup = next(p for p in (root / 'remote').iterdir() if p.is_dir() and not p.is_symlink())
             inventory = bundle.validate_bundle(backup)
+            self.assertEqual(inventory['orgworks_recovery'], bundle.ORGWORKS_PACKAGE)
+            self.assertEqual((backup / bundle.ORGWORKS_PACKAGE).read_bytes(), sidecar.read_bytes())
             self.assertEqual(inventory['non_data_mounts'], [bundle.RALLLY_NULL_CA])
             self.assertEqual(inventory['groups']['dank'], 'installed')
             self.assertEqual(inventory['image_summary']['archived_images'], 2)
@@ -996,7 +1024,8 @@ class NightlyScriptTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('Backup FAILED', result.stdout)
             self.assertFalse((root / 'remote').exists())
-            self.assertEqual((root / 'remote-events').read_text().splitlines(), ['listremotes'])
+            self.assertEqual([line.split()[0] for line in (root / 'remote-events').read_text().splitlines()],
+                             ['listremotes', 'mkdir'])
             events = [json.loads(line) for line in (root / 'events').read_text().splitlines()]
             self.assertIn(['start', 'n8n'], events)
             self.assertIn(['start', 'librechat-mongodb'], events)

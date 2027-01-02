@@ -206,6 +206,12 @@ services:
       # Colorado tax administration metadata endpoint (#342); blank until installed and authorized.
       COMMERCE_TAX_METADATA_URL: ${COMMERCE_TAX_METADATA_URL:-}
       COMMERCE_TAX_METADATA_TOKEN: ${COMMERCE_TAX_METADATA_TOKEN:-}
+      # Customer notification runs (#405); blank until installed and authorized.
+      COMMERCE_NOTIFICATIONS_URL: ${COMMERCE_NOTIFICATIONS_URL:-}
+      COMMERCE_NOTIFICATIONS_TOKEN: ${COMMERCE_NOTIFICATIONS_TOKEN:-}
+      # Customer sync runs (#406); blank until installed and authorized.
+      COMMERCE_CUSTOMER_SYNC_URL: ${COMMERCE_CUSTOMER_SYNC_URL:-}
+      COMMERCE_CUSTOMER_SYNC_TOKEN: ${COMMERCE_CUSTOMER_SYNC_TOKEN:-}
       ECWID_WEBHOOK_HEADER_NAME: ${ECWID_WEBHOOK_HEADER_NAME}
       ECWID_WEBHOOK_HEADER_VALUE: ${ECWID_WEBHOOK_HEADER_VALUE}
       MP_APP_LOTS_URL: ${MP_APP_LOTS_URL}
@@ -429,7 +435,7 @@ services:
 
   mailflow-backend:
     profiles: ["mail"]
-    image: ghcr.io/maathimself/mailflow-backend:${MAILFLOW_VERSION:-4.5.1}
+    image: ${MAILFLOW_BACKEND_IMAGE:-ghcr.io/maathimself/mailflow-backend:${MAILFLOW_VERSION:-4.5.1}}
     container_name: mailflow-backend
     environment:
       NODE_ENV: production
@@ -465,7 +471,7 @@ services:
 
   mailflow-frontend:
     profiles: ["mail"]
-    image: ghcr.io/maathimself/mailflow-frontend:${MAILFLOW_VERSION:-4.5.1}
+    image: ${MAILFLOW_FRONTEND_IMAGE:-ghcr.io/maathimself/mailflow-frontend:${MAILFLOW_VERSION:-4.5.1}}
     container_name: mailflow-frontend
     ports:
       - "127.0.0.1:${MAILFLOW_HTTP_PORT:-8888}:80"
@@ -632,10 +638,14 @@ services:
     <<: *erpnext_image
     container_name: erpnext-configurator
     depends_on:
-      - erpnext-db
-      - erpnext-redis-cache
-      - erpnext-redis-queue
-      - erpnext-apps-init
+      erpnext-db:
+        condition: service_started
+      erpnext-redis-cache:
+        condition: service_started
+      erpnext-redis-queue:
+        condition: service_started
+      erpnext-apps-init:
+        condition: service_completed_successfully
     entrypoint:
       - bash
       - -lc
@@ -644,29 +654,50 @@ services:
         set -e
         mkdir -p sites
         if [ -d /home/frappe/frappe-bench/assets ]; then
-          rm -rf sites/assets
-          ln -s /home/frappe/frappe-bench/assets sites/assets
+          if [ "$$(readlink sites/assets || true)" != /home/frappe/frappe-bench/assets ]; then
+            rm -rf sites/assets
+            ln -s /home/frappe/frappe-bench/assets sites/assets
+          fi
         else
           mkdir -p sites/assets
           ln -sfn ../../apps/rootedops_payroll/rootedops_payroll/public sites/assets/rootedops_payroll
           ln -sfn ../../apps/rootedops_commerce/rootedops_commerce/public sites/assets/rootedops_commerce
         fi
-        cat > sites/apps.txt <<'EOF'
-        frappe
-        erpnext
-        hrms
-        employee_self_service
-        rootedops_payroll
-        rootedops_commerce
-        EOF
-        bench set-config -g db_host ${ERPNEXT_DB_HOST}
-        bench set-config -g db_port ${ERPNEXT_DB_PORT}
-        bench set-config -g redis_cache redis://${ERPNEXT_REDIS_CACHE_HOST}:${ERPNEXT_REDIS_CACHE_PORT}
-        bench set-config -g redis_queue redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}
-        bench set-config -g redis_socketio redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}
-        bench set-config -gp socketio_port ${ERPNEXT_SOCKETIO_PORT:-9000}
-        bench set-config -g webserver_host ${ERPNEXT_BACKEND_HOST:-erpnext-backend}
-        bench set-config -gp webserver_port ${ERPNEXT_BACKEND_PORT:-8000}
+        # Compose runs this again whenever a dependent service is started, while other services
+        # read these files. Each is replaced whole, and only when it changes (#377).
+        python3 - \
+          db_host=${ERPNEXT_DB_HOST} \
+          db_port=${ERPNEXT_DB_PORT} \
+          redis_cache=redis://${ERPNEXT_REDIS_CACHE_HOST}:${ERPNEXT_REDIS_CACHE_PORT} \
+          redis_queue=redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT} \
+          redis_socketio=redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT} \
+          socketio_port=${ERPNEXT_SOCKETIO_PORT:-9000} \
+          webserver_host=${ERPNEXT_BACKEND_HOST:-erpnext-backend} \
+          webserver_port=${ERPNEXT_BACKEND_PORT:-8000} <<'PY'
+        import json, os, pathlib, shutil, sys
+
+        def replace(path, text):
+            if path.exists() and path.read_text() == text:
+                return
+            partial = path.with_name(f'.{path.name}.{os.getpid()}')
+            partial.write_text(text)
+            if path.exists():
+                shutil.copymode(path, partial)
+            os.replace(partial, path)
+            print('Updated', path)
+
+        apps = ('frappe', 'erpnext', 'hrms', 'employee_self_service', 'rootedops_payroll', 'rootedops_commerce')
+        replace(pathlib.Path('sites/apps.txt'), '\n'.join(apps) + '\n')
+        path = pathlib.Path('sites/common_site_config.json')
+        # A file that is not valid JSON stops here: overwriting it would lose its other settings.
+        current = json.loads(path.read_text()) if path.exists() else {}
+        wanted = dict(current)
+        for setting in sys.argv[1:]:
+            key, value = setting.split('=', 1)
+            wanted[key] = int(value) if value.isdigit() else value
+        if wanted != current:
+            replace(path, json.dumps(wanted, indent=1, sort_keys=True) + '\n')
+        PY
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
@@ -677,7 +708,9 @@ services:
     <<: *erpnext_image
     container_name: erpnext-backend
     depends_on:
-      - erpnext-configurator
+      # Started is not enough: the site is usable once its configuration is complete (#377).
+      erpnext-configurator:
+        condition: service_completed_successfully
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
@@ -789,12 +822,18 @@ services:
     container_name: erpnext-bootstrap
     profiles: ["erpnext-init"]
     depends_on:
-      - erpnext-db
-      - erpnext-redis-cache
-      - erpnext-redis-queue
-      - erpnext-apps-init
-      - erpnext-configurator
-      - erpnext-backend
+      erpnext-db:
+        condition: service_started
+      erpnext-redis-cache:
+        condition: service_started
+      erpnext-redis-queue:
+        condition: service_started
+      erpnext-apps-init:
+        condition: service_completed_successfully
+      erpnext-configurator:
+        condition: service_completed_successfully
+      erpnext-backend:
+        condition: service_started
     working_dir: /home/frappe/frappe-bench
     entrypoint:
       - bash

@@ -57,5 +57,6 @@ When the last email of the sequence was sent for at least one package, WooCommer
 ## Tests
 
 - `tests/test_commerce_shipment_notifications.py`: sequence for each method, retries, restarts, cutoffs and partial orders.
+- `tests/test_commerce_notification_contract.py`: synthetic orders of every method that must send nothing: cancelled, refunded or held orders, reprinted labels and a restored ledger.
 - `tests/php/commerce-customer-emails.php`: every email through the plugin, with recipient, wording and receipts.
 - `tests/test_commerce_postage_deploy.py` and `tests/test_commerce_operating_defaults.py`: stopped timers.

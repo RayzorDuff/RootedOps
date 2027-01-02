@@ -20,11 +20,20 @@ Choose the task you want to complete. Current instructions live here; historical
 
 - [Accounting and payroll](operations/accounting-and-payroll.md)
 - [Payroll tax rules and the new tax year](operations/payroll-tax-rules.md)
+- [W-2 preparation](operations/w2-preparation.md)
+
+- [Deploy a SignatureGate change](operations/signaturegate-deployment.md)
 - [Commerce integrations](operations/commerce.md)
 - [Retiring old culture listings](operations/lc-listing-retirement.md)
 - [Websites and approved publication](operations/websites-and-publication.md)
 - [Identity and access](operations/identity-and-access.md)
+- [MailFlow custom images](operations/mailflow-images.md)
+
+- [OrgWorks provisioning](operations/orgworks.md)
+
+- [Hostname migration](operations/hostname-migration.md)
 - [AgentWorks: AI worker infrastructure](engineering/specifications/agentworks.md)
+- [AgentWorks 0.2.0 roadmap](engineering/context/agentworks-0.2.0-roadmap.md)
 - [Omnigent shared agent workspace](operations/omnigent.md)
 - [Issue-bound Omnigent work: request to cleanup](operations/omnigent-issue-lifecycle.md)
 - [Worker GitHub authentication (GitHub App broker)](operations/omnigent-github-app.md)
@@ -34,9 +43,11 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Chat, history search and ChatGPT import](operations/agentworks-chat.md)
 - [Keep conversations away from worker accounts](operations/agentworks-isolation.md)
 - [Isolated AgentWorks worker containers](operations/agentworks-workers.md) (release candidate)
+- [Worker isolation threat model](engineering/specifications/worker-isolation-threat-model.md)
 - [Retiring legacy workspaces and Mac-AI](operations/agentworks-workspace-retirement.md)
 - [Moving work to another worker, and finding earlier work](operations/agentworks-reassignment.md)
 - [Exact-revision pull request check monitor](operations/agentworks-ci-monitor.md)
+- [Check branch rules and required checks](operations/agentworks-ci-governance.md)
 - [Retiring personal GitHub credentials from workers](operations/omnigent-github-credential-retirement.md)
 - [Worker GitHub repository access (SSH deploy keys)](operations/omnigent-github-access.md)
 - [Dell inference qualification](operations/dell-inference-qualification.md)

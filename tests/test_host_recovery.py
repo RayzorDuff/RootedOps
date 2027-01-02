@@ -536,3 +536,36 @@ class FullRestoreGuards(unittest.TestCase):
                 recovery.run(None)
             self.assertFalse((env/'RESTORE_STARTED').exists())
             self.assertTrue(all(call.args[0][0]=='sha256sum' for call in run.call_args_list))
+
+
+def uncovered_volumes(compose):
+    """Declared volumes that recovery neither archives, dumps nor declares disposable (#369)."""
+    import recovery_bundle as bundle
+    archived={(service,target) for project,service,target,_ in bundle.VOLUME_SPECS if project=='core'}
+    users={name:[] for name in compose['volumes']}
+    for service,spec in compose['services'].items():
+        for mount in spec.get('volumes',[]):
+            source,target=mount.split(':')[:2] if isinstance(mount,str) else (mount.get('source'),mount['target'])
+            if source in users:users[source].append((service,target))
+    return [name for name,mounts in users.items() if not any(
+        m in archived or m[0] in bundle.LIVE_DATABASES or m in bundle.DISPOSABLE_MOUNTS for m in mounts)]
+
+
+class RecoveryCoverageTests(unittest.TestCase):
+ # The nightly capture refuses a mount it cannot place. This finds it in the pull request instead.
+ def test_every_declared_volume_is_captured(self):
+    import yaml
+    self.assertEqual([],uncovered_volumes(yaml.safe_load((ROOT/'docker/docker-compose.yml').read_text())))
+
+ def test_a_forgotten_volume_is_found(self):
+    compose={'volumes':{'erpnext_sites':None,'erpnext_extra':None},'services':{'erpnext-backend':{
+        'volumes':['erpnext_sites:/home/frappe/frappe-bench/sites','erpnext_extra:/extra']}}}
+    self.assertEqual(['erpnext_extra'],uncovered_volumes(compose))
+
+ def test_every_erpnext_service_has_a_recorded_image(self):
+    import recovery_bundle as bundle
+    import yaml
+    services={s for s in yaml.safe_load((ROOT/'docker/docker-compose.yml').read_text())['services'] if s.startswith('erpnext-')}
+    # One-shot services run the backend's image, which prepare_images assigns to them.
+    oneshot={'erpnext-apps-init','erpnext-configurator','erpnext-bootstrap'}
+    self.assertEqual(services-oneshot,{s for _,s,_ in bundle.GROUPS['core'] if s.startswith('erpnext-')})

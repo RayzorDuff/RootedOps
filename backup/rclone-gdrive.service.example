@@ -1,3 +1,6 @@
+# Owner-only general Drive mount. Do not add --allow-other: it exposes the whole
+# Drive to other accounts. An application that needs documents gets its own
+# read-only subtree mount (see scripts/external_mounts.py).
 [Unit]
 Description=Mount Google Drive backup target with rclone
 Wants=network-online.target
@@ -16,8 +19,7 @@ ExecStart=/usr/bin/rclone mount rootedops-gdrive: /mnt/google-drive \
   --vfs-cache-max-age=24h \
   --vfs-cache-max-size=10G \
   --log-file=/home/rootedops/.local/state/rclone-gdrive.log \
-  --log-level=INFO \
-  --allow-other
+  --log-level=INFO
 ExecStop=/bin/fusermount -u /mnt/google-drive
 Restart=on-failure
 RestartSec=10

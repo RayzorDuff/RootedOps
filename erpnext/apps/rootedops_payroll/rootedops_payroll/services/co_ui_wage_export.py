@@ -44,6 +44,21 @@ def _get_ssn(employee):
     frappe.throw(f"Missing valid SSN for Employee {employee}. Correct the protected Employee record; no file exported.")
 
 
+def private_output(output_path):
+    """A new file outside everything the web server publishes; its folder is private when created here."""
+    output = Path(output_path)
+    if not output.is_absolute():
+        frappe.throw("output_path must be an absolute path inside the trusted ERPNext server")
+    output = output.parent.resolve() / output.name
+    for published in (frappe.get_site_path("public"), os.path.join(frappe.local.sites_path, "assets")):
+        if output.is_relative_to(Path(published).resolve()):
+            frappe.throw("output_path is published by the web server. Use a private folder; no file created.")
+    if os.path.lexists(output):
+        frappe.throw("Output already exists; use a new private path")
+    output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return output
+
+
 def export(company, year, quarter, output_path):
     """Stage per-employee quarterly wages with source data and employment flags.
 
@@ -100,12 +115,7 @@ def export(company, year, quarter, output_path):
         })
         total += wages
 
-    output = Path(output_path)
-    if not output.is_absolute():
-        frappe.throw("output_path must be an absolute path inside the trusted ERPNext server")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    if output.exists():
-        frappe.throw("Output already exists; use a new private path")
+    output = private_output(output_path)
     fd, temporary = tempfile.mkstemp(prefix=".ui-wage-", suffix=".tmp", dir=str(output.parent))
     try:
         with os.fdopen(fd, "w", newline="", encoding="utf-8") as f:
