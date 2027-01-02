@@ -20,11 +20,11 @@ Severity: P0 blocks correct 2027 payroll; P1 is a compliance or accounting risk 
 | 8 | P1 | A missing W-4 gave zero federal withholding | Fixed for 2027 (treated as Single); 2026 unchanged |
 | 9 | P1 | FUTA not accrued | **Open.** Shown in the quarterly report only |
 | 10 | P1 | Household employer: cash-wage threshold not applied; FUTA quarterly test and Schedule H reporting not modeled | **Open.** Withholds from the first dollar |
-| 11 | P1 | No W-2, W-3, Form 940 or Schedule H preparation; no separate qualified-overtime amount for reporting | **Open.** Prepare outside ERPNext |
+| 11 | P1 | No W-2, W-3, Form 940 or Schedule H preparation; no separate qualified-overtime amount for reporting | **Partly fixed:** the [W-2 preparation report](../../operations/w2-preparation.md) gives each employee's box amounts. W-3, 940 and Schedule H are prepared outside ERPNext |
 | 12 | P2 | Additional Medicare missing | Fixed |
 | 13 | P2 | The event cost report and the 2026 console script had their own tax logic | Report uses the shared rules; script refuses later pay |
 | 14 | P2 | Native Salary Slip submission skips freshness checks; NACHA date is not compared with the tax year | **Open**, documented |
-| 15 | P2 | Error Log can fail on an oversized title and hide the cause (#360) | Not reproduced; open. Frappe 16 already truncates titles; a case where sanitizing lengthens the truncated value was fixed in 16.35.0 ([frappe#42837](https://github.com/frappe/frappe/pull/42837)), later than the recorded production version. Confirm with the failing traceback before deciding on a platform upgrade |
+| 15 | P2 | Error Log can fail on an oversized title and hide the cause (#360) | Fixed in the payroll app for titles that grow when sanitized. Frappe cuts the title to 140 characters before sanitizing it, and 16.35.0 ([frappe#42837](https://github.com/frappe/frappe/pull/42837)) only changes which exception that raises, so a platform upgrade does not fix it. The caller in the original incident is still unknown without its traceback |
 
 ## Not verified
 
@@ -64,7 +64,7 @@ Read from upstream repositories on 2026-12-31 (branch heads, not the deployed ve
 | Social Security and Medicare limits, Additional Medicare | No native rule | Calculated | With withholding |
 | Employer contributions and their accounting | Native in 16.x ([hrms#5415](https://github.com/frappe/hrms/pull/5415), [hrms#5271](https://github.com/frappe/hrms/pull/5271)) | Own journal previews | First candidate to evaluate after a platform upgrade |
 | Overtime from check-ins | Native with multipliers ([hrms#2886](https://github.com/frappe/hrms/pull/2886)); no weekly 40-hour rule found | Warning only | Evaluate for finding 5 before writing our own |
-| Form 941, W-2 | None | Quarterly report only | Not expected |
+| Form 941, W-2 | None | Quarterly report; W-2 box amounts by employee | Not expected |
 | Background salary slip email | Native on develop | Own notification records (#357) | Upstream records per-slip outcome and retry |
 
 Third-party apps [frappe_us_payroll](https://github.com/animan1/frappe_us_payroll) (federal and Washington, GPL-3.0) and [US-Payroll](https://github.com/Bizmap-Technologies-Pvt-Ltd/US-Payroll) (MIT) were not code-audited; neither shows the Colorado, payment-date and household coverage needed.

@@ -100,6 +100,20 @@ try {
         throw $error;
     }
 }
+// A refusal the customer can act on says so, without the internal code, and still stops before payment.
+$mismatch = static fn($empty, $request, $url) => $url === 'https://tax-fixture.invalid/verify' ? ['response' => ['code' => 503],
+    'body' => '{"error":"colorado_gis_review","reason":"gis_address_mismatch","correlation":"fixture"}'] : $empty;
+add_filter('pre_http_request', $mismatch, 20, 3);
+try {
+    do_action('woocommerce_store_api_checkout_order_processed', $order);
+    WP_CLI::error('An unconfirmed address did not abort the Store API checkout hook');
+} catch (\Automattic\WooCommerce\StoreApi\Exceptions\RouteException $error) {
+    if (!str_contains($error->getMessage(), 'Check the street') || str_contains($error->getMessage(), 'gis_')
+        || !str_ends_with($error->getMessage(), 'No payment was taken.')) {
+        throw $error;
+    }
+}
+remove_filter('pre_http_request', $mismatch, 20);
 // A variation is verified as itself: the payload carries the parent and the chosen variation.
 $parent = new WC_Product_Variable(wc_get_product_id_by_sku('ROOTEDOPS-SYNTHETIC-PARENT'));
 $parent->set_name('Synthetic variable checkout test');

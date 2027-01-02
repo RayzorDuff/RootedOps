@@ -58,6 +58,10 @@ extend_doctype_class = {
     "Payroll Entry": [
         "rootedops_payroll.overrides.payroll_entry.RootedOpsPayrollEntryMixin",
     ],
+    # A title that sanitizing lengthens must not lose the error it describes.
+    "Error Log": [
+        "rootedops_payroll.overrides.error_log.RootedOpsErrorLogMixin",
+    ],
 }
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}

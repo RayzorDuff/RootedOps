@@ -15,11 +15,14 @@ note_paused_unit() {
 still_paused_unit() { [[ "$COMMERCE_UNITS_NOTED" != true ]] || ! sudo test -f "$COMMERCE_PAUSED_UNITS" || sudo grep -Fxq "$1" "$COMMERCE_PAUSED_UNITS"; }
 forget_paused_units() { [[ "$COMMERCE_UNITS_NOTED" != true ]] || sudo rm -f "$COMMERCE_PAUSED_UNITS"; }
 resume_commerce_timers() {
-  local timer failed=0
+  local timer state failed=0
   local -a remaining=()
   for timer in ${FENCED_COMMERCE_TIMERS[@]+"${FENCED_COMMERCE_TIMERS[@]}"}; do
     still_paused_unit "$timer" || continue
-    if ! commerce_systemctl start "$timer"; then
+    # A start that returns success is not enough: the unit must be active again.
+    if ! commerce_systemctl start "$timer" ||
+       ! state=$(commerce_systemctl show "$timer" --property=ActiveState --value) || [[ "$state" != active ]]; then
+      echo "Commerce unit was not restored: $timer" >&2
       remaining+=("$timer"); failed=1
     fi
   done

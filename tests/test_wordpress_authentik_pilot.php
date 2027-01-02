@@ -111,3 +111,8 @@ assert_pilot(!rootedops_oidc_session_snapshot($person, $session_claim, array_mer
 assert_pilot(!rootedops_oidc_session_snapshot($person, $session_claim, $jwt, ['expires_in'=>0])['authorized'], 'missing valid access lifetime denied');
 assert_pilot(!rootedops_oidc_session_renewal_enabled(), 'new session renewal remains explicitly opt-in');
 echo "WordPress authentik pilot acceptance tests passed\n";
+// The session and document resolver tests define other constants, so each runs in its own process.
+foreach (['test_wordpress_board_sessions.php', ...array_map('basename', glob(__DIR__ . '/test_rootedpsyche_board_*.php'))] as $test) {
+    passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/' . $test), $code);
+    assert_pilot($code === 0, $test);
+}

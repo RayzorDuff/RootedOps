@@ -2,8 +2,8 @@
 
 ``preview`` changes nothing and prints a confirmation digest. ``apply`` repeats the preview and continues only
 when the digest still matches. Each order then goes through the same code as the unattended worker: the
-installed paid or zero-balance policy, MushroomProcess evidence, package receipts and, for paid orders, a
-Clover read made just before signing. The only difference is that the policy start date is ignored for the
+installed paid, cash or zero-balance policy, MushroomProcess evidence, package receipts and, for card orders, a
+Clover read made just before signing. A cash order needs the receipt that ERPNext posted, never Clover. The only difference is that the policy start date is ignored for the
 listed orders. Policy exceptions, treatments and end dates still apply. ``verify`` reads the result back.
 """
 from datetime import datetime, timezone
@@ -16,10 +16,15 @@ import completion_policy
 import paid_completion
 import shipment_notifications as notifications
 import zero_balance_completion
-from completion_clearance import PAID_SCOPE, authorize_paid_policy, authorize_zero_balance_policy, paid_key, zero_balance_key
+from completion_clearance import (CASH_SCOPE, PAID_SCOPE, authorize_cash_policy, authorize_paid_policy,
+                                  authorize_zero_balance_policy, cash_key, paid_key, zero_balance_key)
 
 EPOCH = datetime(2000, 1, 1, tzinfo=timezone.utc)
 READY = ('complete', 'repair_local_claim')
+# Woo's policy check, signing scope, its key, and the payment reference the order must carry.
+MODES = dict(zero_balance=('zero_balance_check', 'zero-balance-v1', zero_balance_key, None),
+             paid=('paid_completion_check', PAID_SCOPE, paid_key, 'processor_payment_id'),
+             cash=('cash_completion_check', CASH_SCOPE, cash_key, 'cash_receipt_id'))
 
 
 def read_manifest(value):
@@ -77,13 +82,12 @@ def _check(db, records, order_id, loaded, *, manifest, policies, origin, cutoff_
             return stop(checked.get('reason') or 'evidence_unavailable')
         if checked['evidence']['treatment'] not in policy['treatments']:
             return stop('policy_treatment')
-    elif not snap.get('payment_digest') or not snap.get('processor_payment_id'):
+    elif not snap.get('payment_digest') or not snap.get(MODES[mode][3]):
         return stop('payment_evidence_required')
     event, sent, _ = notifications.ready_completion(snap, remote, cutoff_iso)
     if event is None:
         return stop('delivery_or_package_receipts')
-    field, scope, key = (('zero_balance_check', 'zero-balance-v1', zero_balance_key) if mode == 'zero_balance'
-                         else ('paid_completion_check', PAID_SCOPE, paid_key))
+    field, scope, key, _ = MODES[mode]
     if remote.get(field) != completion_policy.site_check(policy['policy_id'], key(), scope):
         return stop('woo_policy_not_ready')
     if mode == 'paid':
@@ -113,7 +117,8 @@ def preview(db, records, loaded_orders, *, manifest, policies, origin, cutoff_is
 
 
 def apply(db, records, loaded_orders, *, plan, confirm, manifest, policies, origin, cutoff_iso, deliver, reconcile,
-          authorize_paid=authorize_paid_policy, authorize_zero=authorize_zero_balance_policy, now=None):
+          authorize_paid=authorize_paid_policy, authorize_zero=authorize_zero_balance_policy,
+          authorize_cash=authorize_cash_policy, now=None):
     if confirm != plan['confirm']:
         raise notifications.NotificationBlocked('The orders changed or the digest is wrong. Run the preview again.')
     loaded = {snap['order_id']: (snap, remote) for snap, remote in loaded_orders}
@@ -137,6 +142,9 @@ def apply(db, records, loaded_orders, *, plan, confirm, manifest, policies, orig
             if row['mode'] == 'paid':
                 results.append(paid_completion.complete(
                     db, snap, remote, authorize=partial(authorize_paid, suppress_email=suppress), **common))
+            elif row['mode'] == 'cash':
+                results.append(paid_completion.complete_cash(
+                    db, snap, remote, authorize=partial(authorize_cash, suppress_email=suppress), **common))
             else:
                 common['policy'] = dict(policy, reviewer=manifest['reviewer'], review_reference=manifest['reference'])
                 results.append(zero_balance_completion.complete(
@@ -171,7 +179,8 @@ def main(argv=None):
     cfg = read_private_json(args.config, expected_credential_names={'commerce-notifications.json'})
     require_authorization(args.authorization, args.config, ('notifications',))
     manifest = read_manifest(read_private_json(args.manifest, expected_credential_names={'historical-manifest.json'}))
-    policies = dict(paid=completion_policy.load_paid(cfg), zero_balance=completion_policy.load(cfg))
+    policies = dict(paid=completion_policy.load_paid(cfg), cash=completion_policy.load_cash(cfg),
+                    zero_balance=completion_policy.load(cfg))
     if cfg.get('site_key') != 'danks.store' or cfg.get('isolated_target') or cfg.get('enabled') is not True:
         parser.error('The enabled production notifications policy is required')
     origin = notifications._validate_woo_origin(cfg.get('woo_origin', ''))

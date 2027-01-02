@@ -12,6 +12,11 @@ cd "$ROOT"
 
 IMAGE_SOURCE=313b82555c148427733e1d285826377d3cca7537   # commit of production's persistent image
 INSTALLED=90f8bf638b8e617b8fb2489f52115a16655870db      # commit production runs
+# The platform recorded on production, the same pins as erpnext-payroll-acceptance.yml (#369).
+# A floating tag would prove recovery on a platform production does not run.
+BASE_IMAGE="${ERPNEXT_PARITY_BASE_IMAGE:-frappe/erpnext:v16.13.0}"
+HRMS="${ERPNEXT_PARITY_HRMS:-be4178aa04054ceece66d2c9ea157552962bd663}"
+ESS="${ERPNEXT_PARITY_ESS:-e13041752c1a218d6954ce9d7a2145031e762fa6}"
 HEAD_SHA="$(git rev-parse HEAD)"
 SITE=erp-acceptance.test
 EVIDENCE="${EVIDENCE_DIR:?}"; mkdir -p "$EVIDENCE"
@@ -35,14 +40,28 @@ ready() {
   done
   "${COMPOSE[@]}" logs --tail 80 erpnext-backend erpnext-frontend; return 1
 }
+# What a browser needs besides pages: every asset the image requires, byte for byte through the
+# frontend, and the websocket. A missing file fails acceptance (#369).
+surface() {
+  sudo docker exec -i erpnext-frontend python3 - "$SITE" < scripts/erpnext_assets_check.py || return 1
+  for _ in $(seq 1 30); do
+    if curl -fsS -H "Host: $SITE" "http://127.0.0.1:8086/socket.io/?EIO=4&transport=polling" 2>/dev/null | grep -q '"sid"'; then
+      echo "PASS websocket handshake"; return 0
+    fi
+    sleep 2
+  done
+  echo "The websocket service does not answer" >&2
+  "${COMPOSE[@]}" logs --tail 40 erpnext-websocket >&2; return 1
+}
 step() { printf '\n=== %s ===\n' "$1"; }
 
 step "Build the image production was promoted from, and install a site on it"
 git worktree add -q "$WORK/old" "$IMAGE_SOURCE"
 # Pulled first so the recorded upstream digest is the one the build uses.
-sudo docker pull -q frappe/erpnext:version-16
-upstream="$(sudo docker image inspect frappe/erpnext:version-16 --format '{{json .RepoDigests}}')"
+sudo docker pull -q "$BASE_IMAGE"
+upstream="$(sudo docker image inspect "$BASE_IMAGE" --format '{{json .RepoDigests}}')"
 sudo docker build -q -f "$WORK/old/docker/erpnext-custom.Dockerfile" \
+  --build-arg ERPNEXT_BASE_IMAGE="$BASE_IMAGE" --build-arg ERPNEXT_HRMS_BRANCH="$HRMS" --build-arg ERPNEXT_ESS_BRANCH="$ESS" \
   --label "org.opencontainers.image.revision=$IMAGE_SOURCE" -t "$TAG" "$WORK/old"
 old_id="$(sudo docker image inspect "$TAG" --format '{{.Id}}')"
 "${COMPOSE[@]}" up -d --no-build erpnext-db erpnext-redis-cache erpnext-redis-queue
@@ -77,14 +96,23 @@ bash scripts/erpnext_image_candidate.sh --build --from-existing-image "$TAG" --s
 bash scripts/erpnext_image_candidate.sh --build --from-existing-image "$TAG" --tag rootedops-erpnext:review-release
 export APPROVED_CANDIDATE_ID="$(sudo docker image inspect rootedops-erpnext:review-release --format '{{.Id}}')"
 rollback_id="$(sudo docker image inspect rootedops-erpnext:review-rollback --format '{{.Id}}')"
+# The command the entrypoint falls back to must be the one the base image declares.
+declared="$(sudo docker image inspect "$BASE_IMAGE" --format '{{join .Config.Cmd " "}}')"
+echo "base command: $declared"
+sudo docker run --rm --network none --entrypoint cat rootedops-erpnext:review-release \
+  /home/frappe/frappe-bench/image-assets/required.json > "$EVIDENCE/required.json"
 bash scripts/erpnext_promote_persistent_image.sh --candidate rootedops-erpnext:review-release --dry-run
 bash scripts/erpnext_promote_persistent_image.sh --candidate rootedops-erpnext:review-release
 
 step "Deploy, recreate every service, and verify again"
 ./erpnext/deploy.sh "$SITE" all --revision "$HEAD_SHA"; ready
+running="$(sudo docker exec erpnext-backend bash -c "tr '\\0' ' ' </proc/1/cmdline")"
+echo "running command: $running"
+[[ "$running" == *"--chdir=${declared#*--chdir=} " ]] || { echo "The entrypoint does not start the base image's command" >&2; exit 1; }
 parity report --image "$TAG" --evidence "$EVIDENCE/deployed.json"
 "${COMPOSE[@]}" up -d --force-recreate --no-deps --no-build "${SERVICES[@]}"; ready
 parity report --image "$TAG" --evidence "$EVIDENCE/recreated.json"
+surface | tee "$EVIDENCE/surface-recreated.txt"
 bench_ migrate
 bench_ list-apps | tee "$EVIDENCE/installed-apps.txt"
 # With the payroll notification release: its schema arrived over the upgraded volume and
@@ -109,6 +137,11 @@ once erpnext-apps-init
 once erpnext-configurator
 "${COMPOSE[@]}" up -d --no-deps --no-build "${SERVICES[@]}"; ready
 parity report --image "$TAG" --evidence "$EVIDENCE/fresh-volume.json"
+surface | tee "$EVIDENCE/surface-fresh-volume.txt"
+
+step "Lost asset volumes are filled again from the image"
+"${COMPOSE[@]}" up -d --force-recreate --renew-anon-volumes --no-deps --no-build "${SERVICES[@]}"; ready
+surface | tee "$EVIDENCE/surface-fresh-assets.txt"
 
 step "Commerce acceptance on the recreated services"
 # The native tests load these CI-only helpers from /opt, outside the application code.
@@ -121,22 +154,40 @@ done
 bench_ set-config allow_tests true
 bench_ run-tests --app rootedops_commerce
 
+step "Payroll app tests on the recreated services"
+bench_ run-tests --app rootedops_payroll
+
 step "Restore the pre-promotion backup into this disposable site"
 database="$(sed -n 's/^Database *: *\([^ ]*\).*/\1/p' "$WORK/backup.log")"
 [[ -n "$database" ]]
 bench_ --force restore "${database#./}" --db-root-password "$(sed -n 's/^ERPNEXT_DB_ROOT_PASSWORD=//p' .env)"
 bench_ migrate
+surface | tee "$EVIDENCE/surface-restored.txt"
 
 step "Roll back to the image of the installed commit, then forward again"
 sudo docker tag "$rollback_id" "$TAG"
 parity sync --image "$TAG"
 "${COMPOSE[@]}" up -d --force-recreate --no-deps --no-build "${SERVICES[@]}"; ready
 parity report --image "$TAG" --revision "$INSTALLED" --evidence "$EVIDENCE/rolled-back.json"
+surface | tee "$EVIDENCE/surface-rolled-back.txt"
 sudo docker tag "$APPROVED_CANDIDATE_ID" "$TAG"
 parity sync --image "$TAG"
 "${COMPOSE[@]}" up -d --force-recreate --no-deps --no-build "${SERVICES[@]}"; ready
 bench_ migrate
 parity report --image "$TAG" --evidence "$EVIDENCE/rolled-forward.json"
+surface | tee "$EVIDENCE/surface-rolled-forward.txt"
+
+step "The image without built assets, started on the volumes the new one filled, still serves the platform"
+sudo docker tag "$old_id" "$TAG"
+parity sync --image "$TAG"
+"${COMPOSE[@]}" up -d --force-recreate --no-deps --no-build "${SERVICES[@]}"; ready
+# That image has no manifest of its own, so the release's is used: every file must still be served.
+sudo docker cp "$EVIDENCE/required.json" erpnext-frontend:/tmp/required.json
+sed "s|bench / 'image-assets' / 'required.json'|Path('/tmp/required.json')|;s|bench / 'image-assets' / 'assets.json'|served|" \
+  scripts/erpnext_assets_check.py | sudo docker exec -i erpnext-frontend python3 - "$SITE" | tee "$EVIDENCE/surface-original-image.txt"
+sudo docker tag "$APPROVED_CANDIDATE_ID" "$TAG"
+parity sync --image "$TAG"
+"${COMPOSE[@]}" up -d --force-recreate --no-deps --no-build "${SERVICES[@]}"; ready
 
 step "Integrated lifecycle: from the installed commit with an unexpected file, interrupted, resumed, rolled back"
 sudo docker tag "$rollback_id" "$TAG"
@@ -178,6 +229,7 @@ public pdf | tee "$EVIDENCE/pdf.txt"
 ./erpnext/deploy.sh plan --site "$SITE" | grep -q '"state": "current"'
 ./erpnext/deploy.sh rollback --site "$SITE" --confirm-plan-sha256 "$plan"; ready
 parity report --image "$TAG" --revision "$INSTALLED" --evidence "$EVIDENCE/lifecycle-rolled-back.json"
+surface | tee "$EVIDENCE/surface-lifecycle-rolled-back.txt"
 ./erpnext/deploy.sh status --site "$SITE" > "$EVIDENCE/lifecycle-status.json"
 # Backups hold the synthetic site's configuration; receipts are the evidence.
 find "$ROOTEDOPS_ERPNEXT_STATE" -name '*.tar' -delete
@@ -188,5 +240,6 @@ find "$ROOTEDOPS_ERPNEXT_STATE" -name '*.tar' -delete
   echo "installed_revision=$INSTALLED rollback_image_id=$rollback_id"
   echo "release_image_id=$APPROVED_CANDIDATE_ID"
   echo "upstream_digests=$upstream"
+  echo "base_image=$BASE_IMAGE hrms=$HRMS employee_self_service=$ESS"
 } | tee "$EVIDENCE/images.txt"
 echo ERPNEXT_PARITY_ACCEPTANCE_OK

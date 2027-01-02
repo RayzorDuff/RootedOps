@@ -5,7 +5,11 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dank_wordpress_config as overrides  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FLAGS = {
@@ -116,13 +120,14 @@ def compare(desired, actual, identity, runtime,canonical_url='https://dankmushro
             failures.append('REST route ' + route)
     return failures
 
-def compose_files(actual, source):
+def compose_files(actual, source, docker=('docker',)):
     """The files the running container was created from, so a preserved override is part of what is checked."""
-    label = actual.get('Config', {}).get('Labels', {}).get('com.docker.compose.project.config_files') or ''
-    files = [Path(item) for item in label.split(',') if item]
-    if not files:
+    labels = actual.get('Config', {}).get('Labels', {})
+    label = labels.get('com.docker.compose.project.config_files') or ''
+    if not label:
         return [source]
-    if source.resolve() not in [item.resolve() for item in files] or not all(item.is_file() for item in files):
+    files = overrides.override_files(label, labels.get('com.docker.compose.project.working_dir'), docker)
+    if source.resolve() not in [item.resolve() for item in files]:
         raise ValueError('The running container was not created from this checkout and its override files')
     return files
 
@@ -156,7 +161,7 @@ def main():
         canonical_url=isolated_target(output)
         env,source=output/'.env',output/'dank.yml'
     actual = json.loads(run(docker + ['inspect',args.container]))[0]
-    sources = [source] if args.test_deployment else compose_files(actual, source)
+    sources = [source] if args.test_deployment else compose_files(actual, source, docker)
     compose = docker + ['compose','--env-file',str(env)] + [a for f in sources for a in ('-f',str(f))] + ['-p','dank-store-test']
     desired = json.loads(run(compose + ['config','--format','json']))['services']['dank-wordpress']
     if actual['Config']['Labels'].get('com.docker.compose.service') != 'dank-wordpress' or actual['Config']['Labels'].get('com.docker.compose.project') != 'dank-store-test':
@@ -174,6 +179,9 @@ def main():
     subprocess.run(['bash',str(ROOT/'scripts/dank-wordpress-mu-preflight.sh'),'--check',args.container],check=True,env=dict(os.environ,DANK_WP_DOCKER_DIRECT='1' if args.direct_docker else '0'))
     runtime = json.loads(run(docker + ['exec','--user','www-data',args.container,'php','-r',PHP]))
     failures = compare(desired, actual, identity, runtime,canonical_url)
+    if sources != [source]:
+        failures += ['setting hidden by an override: ' + name
+                     for name in overrides.blocking(overrides.Deployment(docker, 'dank-store-test', env, sources).compare())]
     if failures:
         for item in failures:
             print('MISMATCH:',item)
@@ -184,6 +192,8 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except overrides.ConfigError as error:
+        raise SystemExit(f'Verification failed: {error}')
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError):
         # Do not serialize arbitrary exceptions containing private config.
         raise SystemExit('Verification failed; review mismatch labels and private diagnostics.')

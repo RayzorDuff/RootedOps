@@ -212,7 +212,7 @@ def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
     if output.exists():raise ValueError('Destination exists; never overwrite test credentials')
     if link_env and os.path.lexists(ROOT/'.env'):raise ValueError('Use a clean checkout without a runtime .env (including dangling symlinks)')
     # Fail before writing credentials if required source/build context disappeared.
-    required=['docker/documenso.Dockerfile','docker/erpnext-custom.Dockerfile',
+    required=['docker/documenso.Dockerfile','docker/erpnext-custom.Dockerfile','docker/erpnext-assets.sh','docker/erpnext-entrypoint.sh',
               'erpnext/apps/rootedops_commerce/pyproject.toml','backup/restore-stack.sh']
     for name in required:
         if not (ROOT/name).is_file():raise ValueError('Missing source dependency: '+name)

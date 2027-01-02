@@ -3,7 +3,7 @@ ARG ERPNEXT_BASE_IMAGE=frappe/erpnext:${ERPNEXT_IMAGE_TAG}
 ARG ERPNEXT_HRMS_BRANCH=version-16
 ARG ERPNEXT_ESS_BRANCH=version-16
 
-FROM ${ERPNEXT_BASE_IMAGE}
+FROM ${ERPNEXT_BASE_IMAGE} AS apps
 ARG ERPNEXT_HRMS_BRANCH=version-16
 ARG ERPNEXT_ESS_BRANCH=version-16
 
@@ -19,6 +19,7 @@ RUN chown -R frappe /home/frappe/frappe-bench/apps/rootedops_payroll
 COPY erpnext/apps/rootedops_commerce /home/frappe/frappe-bench/apps/rootedops_commerce
 RUN chown -R frappe /home/frappe/frappe-bench/apps/rootedops_commerce
 COPY docker/fetch-frappe-app.sh /usr/local/bin/fetch-frappe-app.sh
+COPY --chmod=0755 docker/erpnext-assets.sh docker/erpnext-entrypoint.sh /usr/local/bin/
 
 USER frappe
 
@@ -46,3 +47,12 @@ RUN if [ -d /home/frappe/frappe-bench/assets ]; then \
 RUN ./env/bin/python -c 'from pathlib import Path; p = Path("sites/apps.txt"); lines = [l.strip() for l in p.read_text().splitlines() if l.strip()] if p.exists() else []; [lines.append(a) for a in ("frappe", "erpnext", "hrms", "employee_self_service", "rootedops_payroll", "rootedops_commerce") if a not in lines]; p.write_text("\n".join(lines) + "\n")' && \
     ./env/bin/python -c 'import importlib, importlib.metadata as m, pathlib; apps = pathlib.Path("sites/apps.txt").read_text().splitlines(); required = ("frappe", "erpnext", "hrms", "employee_self_service", "rootedops_payroll", "rootedops_commerce"); [assert_app for a in required for assert_app in (None,) if (a not in apps and (_ for _ in ()).throw(AssertionError(f"Missing {a} in sites/apps.txt")))]; [ (mod := importlib.import_module(a), m.version(a), pathlib.Path(mod.__file__).resolve().is_relative_to(pathlib.Path("/home/frappe/frappe-bench/apps") / a) or (_ for _ in ()).throw(AssertionError(f"Unexpected import path for {a}: {mod.__file__}"))) for a in ("hrms", "employee_self_service", "rootedops_payroll", "rootedops_commerce") ]' && \
     ./env/bin/python -c 'import rootedops_commerce.live_order, rootedops_commerce.routine_order, rootedops_payroll.hooks'
+
+# Front-end dependencies stay in this stage; only the built files reach the image (#369).
+FROM apps AS assets
+RUN erpnext-assets.sh build
+
+FROM apps
+COPY --from=assets --chown=frappe:frappe /home/frappe/frappe-bench/image-assets /home/frappe/frappe-bench/image-assets
+RUN erpnext-assets.sh install
+ENTRYPOINT ["/usr/local/bin/erpnext-entrypoint.sh"]

@@ -140,6 +140,8 @@ available for controlled cutover and rollback:
 - The notifications, admission and scheduler units receive a copy of their activation marker (`<component>:<policy sha256>`) as a systemd credential and exit before any connection when the policy differs.
 - The scheduler reads the order inbox and uses WooCommerce's own webhook object for redelivery. It does not sign, build or change an order payload. The receiver answers WooCommerce's unsigned connection ping (`webhook_id=N`) with 200 and stores nothing.
 
+The [gate inventory](commerce-gates.md) lists what can stop a product, a checkout or a delivered order, and why.
+
 ## Checkout tax policy v2
 
 ERP policy approval must cover the exact collector, storefront, effective

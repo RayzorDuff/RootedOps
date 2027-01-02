@@ -31,7 +31,8 @@ jobs:
           - {name: pinned, image: '', hrms: '', ess: '', upgrade: false}
     # Pinned: the browser dependencies must be installable on the runner.
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The image build includes the front-end asset build; 45 minutes left no room on a slow runner.
+    timeout-minutes: 75
     services:
       mariadb:
         image: mariadb:11.4

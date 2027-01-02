@@ -389,6 +389,7 @@ case "$*" in
  *compose.project.config_files*|*config_files*) echo {base}/compose.yml,{override} ;;
  *working_dir*) echo {base} ;;
  *"compose.project\\"}}}}"*) echo store ;;
+ *"config --format json"*) echo '{{"services":{{"dank-wordpress":{{"image":"wp:reviewed"}}}}}}' ;;
  *"json .Mounts"*) echo '[]' ;;
 esac
 """)
