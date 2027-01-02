@@ -81,6 +81,13 @@ def script(action, worker=None, uuid=None, stdin="", **env):
     return done.returncode == 0, done.stdout + done.stderr
 
 
+def lasting():
+    """Bindings made through the API expire by default; those of an installation made in the web page do not."""
+    code = ("from authentik.policies.models import PolicyBinding;"
+            "PolicyBinding.objects.all().update(expiring=False, expires=None)")
+    docker("exec", SERVER, "ak", "shell", "-c", code, timeout=180)
+
+
 def report(output, key):
     for line in output.splitlines():
         if line.startswith('{"' + key + '"'):
@@ -237,6 +244,9 @@ def scenario(args, base, processes):
 
     # --- Staging and binding ---
     good, out = script("plan")
+    expect("an expiring operator binding is refused as unfamiliar", not good and "differ" in out, out)
+    lasting()
+    good, out = script("plan")
     expect("plan changes nothing and proposes no application grant", good and "PLAN: no changes" in out, out)
     good, out = script("stage")
     expect("stage creates disabled identities", good and "STAGED: disabled identities only" in out, out)
@@ -284,6 +294,7 @@ def scenario(args, base, processes):
     expect("activation is refused while another application would admit the worker",
            not good and "unrestricted" in out, out)
     api("POST", "policies/bindings/", {"target": unrestricted, "group": operators, "order": 0, "enabled": True})
+    lasting()
 
     provider = f"providers/oauth2/{providers['omnigent']}/"
     wanted = api("GET", provider)["property_mappings"]
