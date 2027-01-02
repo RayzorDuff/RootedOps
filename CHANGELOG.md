@@ -6,6 +6,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [1.8.1] - 2027-01-01
 
+- Colorado wage exports also refuse the apps' public folders, which the web server serves through links in `sites/assets` (#19).
 - CI: run the payroll app's tests in the ERPNext image acceptance, and stop the tax metadata concurrency test from leaving its writer running (#420).
 - AgentWorks 0.1.6 (development increment toward 0.2.0): checked and reversible admission activation, opt-in cleanup when an Omnigent session is archived or deleted, workspace reclamation that preserves unpublished work, and a queue for supervised work across waves (#368, #212, #216, #331). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - AgentWorks: export bounded assistant reports from operator wave receipts for release and handoff review, with explicit public/private selection, private output, and separate session/collection status. Idle status is not completion acceptance.
