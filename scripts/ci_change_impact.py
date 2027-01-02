@@ -26,7 +26,8 @@ SUITES = ("payroll", "payroll_release", "commerce", "commerce_repeat", "commerce
 EVERYTHING = frozenset(SUITES)
 # What a pull request runs for shared or unknown paths. The repeat run looks for flakiness, not for a defect in
 # the change, so only daily, manual and release runs and changes to its harness include it.
-ALL = EVERYTHING - {"commerce_repeat"}
+# The payroll release image stage likewise runs only for the files that build and serve that image.
+ALL = EVERYTHING - {"commerce_repeat", "payroll_release"}
 NONE = frozenset()
 
 
@@ -74,7 +75,10 @@ RULES: tuple[tuple[frozenset, tuple[str, ...]], ...] = (
     (NONE, ("*.md", "docs/*")),
     # ERPNext applications share one image. Only what changes how it is built, installed or served runs the image
     # suites; the payroll and commerce suites test the application code itself.
-    (ALL, ("erpnext/apps/*/pyproject.toml", "erpnext/apps/*/setup.py", "erpnext/apps/*/requirements*.txt")),
+    (ALL | {"payroll_release"}, (
+        "erpnext/apps/*/pyproject.toml", "erpnext/apps/*/setup.py", "erpnext/apps/*/requirements*.txt",
+        "docker/erpnext*", "docker/fetch-frappe-app.sh", "docker/docker-compose.yml", ".dockerignore",
+        ".env.example", "scripts/host_recovery.py")),
     (only("payroll", "payroll_release", "erpnext_image"), tuple(
         f"erpnext/apps/rootedops_payroll/{part}" for part in PACKAGING)),
     (only("payroll", "payroll_release"), ("scripts/payroll_release_image_acceptance.sh",)),

@@ -116,6 +116,8 @@ case "$stage" in
       exit 1
     fi
     grep -q '"ready": false' "$RESULTS/fiscal-year-missing.json"
+    ;;
+  production-upgrade)
     production_upgrade
     ;;
   restored-upgrade)

@@ -20,6 +20,9 @@ class RecordedPlatform(unittest.TestCase):
         self.assertEqual((len(choices), len(rows)), (2, 2))
         self.assertEqual(rows[0], rows[1])
         recorded = rows[0]
+        upgrade = '\n'.join(step.get('run', '') for step in workflow['jobs']['upgrade']['steps'])
+        for pin in ('image', 'hrms', 'ess'):
+            self.assertIn(recorded[pin], upgrade)
         defaults = dict(re.findall(r'^(\w+)="\$\{ERPNEXT_PARITY_\w+:-([^}]+)\}"', script, re.M))
         self.assertEqual({'BASE_IMAGE': recorded['image'], 'HRMS': recorded['hrms'], 'ESS': recorded['ess']}, defaults)
 

@@ -42,7 +42,7 @@ To give a component its own paths, add a rule to the script and a case to `tests
 
 A pull request leaves out three things unless its change needs them:
 
-- **Pinned payroll versions and the release image stage** run for shared or unknown paths, for the payroll image acceptance script, and for changes to how the payroll application is built, installed or migrated (hooks, public assets, patches, `install.py`, `modules.txt`, dependencies). Other payroll code runs on the recorded production versions only; the pinned versions see it the next day.
+- **Pinned payroll versions and the release image stage** run for the image build and Compose files, `.env.example`, `scripts/host_recovery.py`, the payroll image acceptance script, and changes to how the payroll application is built, installed or migrated (hooks, public assets, patches, `install.py`, `modules.txt`, dependencies). Other changes runs on the recorded production versions only; the pinned versions see it the next day.
 - **Persistent image parity** runs for shared or unknown paths and the same packaging changes, not for other application code.
 - **The second Appsmith publish runner** runs only when the publish harness or its workflow changes.
 
