@@ -60,6 +60,7 @@ if ($command === 'install') {
             'groups' => in_array($login, ['director', 'second'], true) ? ['rootedpsyche-board-directors'] : []];
     }
     foreach (['director', 'second'] as $login) { tool_user($login)->set_role('board_director'); }
+    tool_user('staff')->set_role('editor');
     file_put_contents(IDENTITY_TEST_DIR . '/state/idp.json', json_encode(['people' => $people, 'tokens' => new stdClass(),
         'outage' => false, 'delay' => 0, 'expires_in' => 300, 'refreshes' => 0]));
 } elseif ($command === 'offboard') {
@@ -67,6 +68,12 @@ if ($command === 'install') {
     $user = tool_user($argv[2]);
     $user->remove_role('board_director');
     WP_Session_Tokens::get_instance($user->ID)->destroy_all();
+} elseif ($command === 'appoint') {
+    // An Editor who is also appointed a director.
+    tool_user($argv[2])->add_role('board_director');
+} elseif ($command === 'content') {
+    $post = get_post((int) $argv[2]);
+    echo json_encode(['title' => $post->post_title, 'content' => $post->post_content, 'status' => $post->post_status]);
 } elseif ($command === 'show') {
     $user = tool_user($argv[2]);
     echo json_encode(['roles' => array_values($user->roles), 'sessions' => count(WP_Session_Tokens::get_instance($user->ID)->get_all())]);
