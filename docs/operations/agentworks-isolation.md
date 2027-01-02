@@ -27,12 +27,11 @@ CI runs the [launch page](agentworks-worker-launch.md) script from preview to re
 
 In Authentik, create one user per worker account (for example `ai-dank`), bound to the Omnigent application only, with an address in `OMNIGENT_OIDC_ALLOWED_DOMAINS`. Never add them to `/data/admins` or to the approval application used by the launch page.
 
-The operator can prepare disabled internal identities from the command line using [the staging script](../../scripts/agentworks_authentik_identities.py). Run from a reviewed checkout on the Authentik host. Substitute the actual allowed login domain and worker names:
+The operator can prepare disabled internal identities from the command line using [the staging script](../../scripts/agentworks_authentik_identities.py). Run from a reviewed checkout on the Authentik host. Supply explicit worker email addresses, which may belong to different organizations. Each domain must be deliberately allowed by Omnigent before activation; the domain is not a grant of application access, repository privileges, provider credentials or historical recall:
 
 ```bash
 sudo docker exec -i \
-  -e AGENTWORKS_IDENTITY_DOMAIN=example.net \
-  -e AGENTWORKS_IDENTITY_USERS=ai-worker1,ai-worker2 \
+  -e AGENTWORKS_IDENTITY_EMAILS=ai-worker1@one.example,ai-worker2@two.example \
   -e AGENTWORKS_IDENTITY_ACTION=plan \
   authentik-server ak shell -c "$(cat scripts/agentworks_authentik_identities.py)"
 ```
@@ -41,7 +40,7 @@ The plan reports application bindings and checks the initial operator-only Omnig
 
 Before enabling sign-in, separately review every application (including expression policies that grant access by email domain or source), enrollment and recovery flows, and the scope of the Omnigent and approval applications. In the initial single-group Omnigent configuration, keep the original operator binding and add the worker group as a separate positive binding with **Any** evaluation. Do not modify the approval application. Verify that worker accounts cannot access unrelated applications; configure unique credentials through a protected operator procedure. Do not enable workers or rely on isolation until these checks and the remaining steps below are complete. This staging command does not stop any workers or rotate credentials. Do not store passwords or instance-specific configuration in Git.
 
-If you use chat, give it a Linux account of its own with no repositories, worktrees or worker assignments. It signs in as you.
+If you use chat, give it a Linux account of its own with no repositories, worktrees or worker assignments. It signs in as you. The chat host is independent of the worker identities and their organizational email domains. An operator may converse about any authorized organization or personal topic. Select a project and an explicit authorized memory scope for that conversation; do not infer scope from the provider, host, or email domain. The current isolation boundary is the authenticated identity, not a conversation topic: a project or recall filter is not a separate security principal. Provider-independent, per-session scope enforcement and fail-closed cross-scope recall are follow-up requirements, not delivered by identity staging. Never copy the operator login to a development worker to obtain this functionality.
 
 ### 2. Name them
 
