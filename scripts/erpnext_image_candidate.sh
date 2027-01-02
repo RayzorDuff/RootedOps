@@ -46,8 +46,10 @@ if "$build"; then
     trap 'rm -rf -- "$context"' EXIT
     cp "${FLIT_WHEEL:?supply reviewed flit_core 3.12.0 wheel}" "$context/flit_core-3.12.0-py3-none-any.whl"
     git archive "$head_revision" docker/erpnext-apps-overlay.Dockerfile | tar -xf - -C "$context"
+    git show "$head_revision:docker/erpnext-assets.sh" > "$context/erpnext-assets.sh"
+    git show "$head_revision:docker/erpnext-entrypoint.sh" > "$context/erpnext-entrypoint.sh"
     git archive "$revision" erpnext/apps/rootedops_commerce erpnext/apps/rootedops_payroll | tar -xf - -C "$context"
-    sudo -n docker build --network none --pull=false \
+    sudo -n docker build --pull=false \
       -f "$context/docker/erpnext-apps-overlay.Dockerfile" \
       --build-arg "BASE_IMAGE=${from_existing}" \
       --label "org.opencontainers.image.revision=$revision" \
@@ -70,6 +72,7 @@ for key in ("ERPNEXT_IMAGE_TAG","ERPNEXT_HRMS_BRANCH","ERPNEXT_ESS_BRANCH"):
     (("${#args[@]}" == 3)) || { echo "Cannot resolve image build arguments" >&2; exit 1; }
     echo "Building candidate $tag from $revision; live Compose tag remains untouched."
     git archive "$revision" docker/erpnext-custom.Dockerfile docker/fetch-frappe-app.sh \
+      docker/erpnext-assets.sh docker/erpnext-entrypoint.sh \
       erpnext/apps/rootedops_commerce erpnext/apps/rootedops_payroll | \
       sudo -n docker build --pull=false \
       -f docker/erpnext-custom.Dockerfile \
@@ -103,6 +106,9 @@ for name in ("rootedops_payroll","rootedops_commerce"):
     print(name, installed, path)
 importlib.import_module("rootedops_commerce.live_order")
 importlib.import_module("rootedops_payroll.hooks")
+required = Path("/home/frappe/frappe-bench/image-assets/required.json")
+if not required.is_file():
+    raise SystemExit("The image has no built assets (#369)")
 '
 echo "Candidate imports passed; no production container or volume changes."
 printf 'Source revision: %s\nImage ID: %s\n' "$revision" "$image_id"

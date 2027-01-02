@@ -6,6 +6,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [1.8.1] - 2027-01-01
 
+- ERPNext images now contain the built assets of HRMS, Employee Self Service and both RootedOps apps, so recreating containers no longer loses them; a missing asset fails acceptance (#369). Building the image needs network access. Not deployed.
 - Colorado wage exports also refuse the apps' public folders, which the web server serves through links in `sites/assets` (#19).
 - CI: run the payroll app's tests in the ERPNext image acceptance, and stop the tax metadata concurrency test from leaving its writer running (#420).
 - AgentWorks 0.1.7 (development increment toward 0.2.0): opt-in server enforcement that keeps operator conversations away from worker identities, a per-account login check, and chat providers bound to the hosts that have them (#368, #335, #208). Worker accounts signed in as the operator stay exposed until the [isolation procedure](docs/operations/agentworks-isolation.md) is carried out. Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).

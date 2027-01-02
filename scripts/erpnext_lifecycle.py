@@ -269,11 +269,25 @@ class Host:
             self.call([*parity.docker_command(), 'exec', service, '/home/frappe/frappe-bench/env/bin/python', '-c',
                        'import ' + ', '.join(apps)])
         self.backend('bash', '-c', 'cd /home/frappe/frappe-bench/sites && ../env/bin/python -c "$0" "$1"', WORKERS, self.site, show=True)
+        self.check_assets()
         identity = 'erpnext/apps/rootedops_payroll/rootedops_payroll/tests/acceptance/identity.py'
         if 'rootedops_payroll' in apps and (self.root / identity).is_file():
             code = self.call([sys.executable, identity, 'erpnext/apps/rootedops_payroll/rootedops_payroll']).stdout.strip()
             self.backend('bash', '-c', 'cd /home/frappe/frappe-bench/sites && ../env/bin/python -m '
                          'rootedops_payroll.tests.acceptance.identity "$0" "$1"', self.site, code, show=True)
+
+    def check_assets(self):
+        """Every asset the image requires is served by the frontend, byte for byte (#369)."""
+        with open(Path(__file__).with_name('erpnext_assets_check.py'), 'rb') as script:
+            self.call([*parity.docker_command(), 'exec', '-i', 'erpnext-frontend', 'python3', '-', self.site],
+                      show=True, stdin=script)
+
+    def assets_served(self):
+        try:
+            self.check_assets()
+        except Stopped:
+            return False
+        return True
 
     def health(self, ask=True):
         if ask:
@@ -364,7 +378,8 @@ class Lifecycle:
         host.check_source(prepared['target'])
         apps = host.installed_apps()
         url, wanted = host.public_url()
-        if not host.parity(prepared['target'], apps):
+        # Matching code is not enough: an image built before assets were part of it must still be replaced (#369).
+        if not host.parity(prepared['target'], apps) and host.assets_served():
             if url != wanted:
                 return {'state': 'blocked', 'blockers': [f'the code is current but Frappe generates {url}, expected {wanted}; '
                                                          'run scripts/erpnext_public_url.py apply']}

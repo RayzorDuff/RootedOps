@@ -2,6 +2,20 @@
 
 `erpnext/deploy.sh prepare|plan|apply|status|rollback` upgrades the RootedOps apps (`rootedops_payroll`, `rootedops_commerce`) as one reviewed, resumable deployment. It never upgrades Frappe, ERPNext, HRMS or Employee Self Service: the new image is an overlay on the current one. A platform upgrade is planned and authorized separately.
 
+## App assets
+
+The image holds the built browser files of HRMS, Employee Self Service and both RootedOps apps, including the `/hrms` and `/roster` applications (#369). Frappe's and ERPNext's files stay those of the base image. Each service copies the image's files into its `sites/assets` when it starts, so recreating containers, losing a volume or rolling back does not lose them.
+
+`prepare` therefore needs network access to the package registry: one build stage installs the front-end dependencies locked by the installed apps and builds them. Nothing from that stage except the built files reaches the image. The build needs several gigabytes of free memory and disk.
+
+Check what is served, at any time; this reads only:
+
+```bash
+sudo docker exec -i erpnext-frontend python3 - SITE < scripts/erpnext_assets_check.py
+```
+
+It fails on any missing or altered file. `apply` runs it as part of acceptance. An image built before this change has no list of required files, so the check fails on it and `plan` does not report it `current`. Compose carries a container's `sites/assets` over to its replacement; if you start an image by hand, run `bench --site SITE clear-cache` afterwards, because Frappe caches the list of asset file names.
+
 Run it on the ERPNext host as the deployment user, from a clean checkout of the exact reviewed commit. It does not pull. Run `sudo -v` first.
 
 ```bash
@@ -15,7 +29,7 @@ sudo -v
 
 | Command | Changes | Does |
 | --- | --- | --- |
-| `prepare` | Builds two local images | Finds the installed revision from the running files, checks the pinned build dependency's checksum, builds the rollback image (installed code) and the release image (target code) on the current image. |
+| `prepare` | Builds two local images; uses the network for front-end packages | Finds the installed revision from the running files, checks the pinned build dependency's checksum, builds the rollback image (installed code) and the release image (target code) on the current image. |
 | `plan` | Nothing | Binds the target and installed revisions, the image IDs, unexpected files and writer units into a digest. `current` means there is nothing to do; `blocked` says why. |
 | `apply` | Production | Holds, drains, backs up, promotes, deploys, accepts, then releases what it held. |
 | `rollback` | Production | Returns the application code to the installed revision. |
@@ -28,7 +42,7 @@ sudo -v
 4. **backup**: takes a site backup with files, copies it out and reads it through. A backup that fails verification stops the deployment.
 5. **preserve**: archives files in the running apps that are not in the installed revision.
 6. **promote**, **deploy**: moves the image tag, fills the apps volume from it, recreates the services and migrates.
-7. **accept**: compares file hashes in the image, volume and all six services, imports the apps, runs a job on the `short` and `long` queues, and runs the payroll worker check.
+7. **accept**: compares file hashes in the image, volume and all six services, [checks every required asset](#app-assets), imports the apps, runs a job on the `short` and `long` queues, and runs the payroll worker check.
 8. **release_hold**, **health**, **resume_writers**: restores the earlier settings, asks the site for a reply, and starts only the units that were active before. A unit disabled or masked meanwhile stays stopped.
 
 The scheduler is checked for running its service, not for having run a scheduled job.
