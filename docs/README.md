@@ -21,6 +21,8 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Accounting and payroll](operations/accounting-and-payroll.md)
 - [Payroll tax rules and the new tax year](operations/payroll-tax-rules.md)
 - [W-2 preparation](operations/w2-preparation.md)
+
+- [Deploy a SignatureGate change](operations/signaturegate-deployment.md)
 - [Commerce integrations](operations/commerce.md)
 - [Retiring old culture listings](operations/lc-listing-retirement.md)
 - [Websites and approved publication](operations/websites-and-publication.md)
