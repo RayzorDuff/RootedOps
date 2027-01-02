@@ -35,7 +35,7 @@ def binding_report(app):
                 "enabled": b.enabled,
                 "negated": b.negate,
                 "expiring": b.expiring,
-                "dry_run": b.dry_run,
+                "dry_run": getattr(b, "dry_run", None),
                 "failure_result": b.failure_result,
                 "group": b.group.name if b.group_id else None,
                 "user": b.user.username if b.user_id else None,
@@ -89,7 +89,8 @@ def parse_worker_emails(raw, legacy_domain="", legacy_users=""):
 
 def positive_group(binding, group_name):
     return (binding.enabled and not binding.negate and not binding.expiring
-            and not binding.dry_run and not binding.failure_result and binding.group_id
+            and not getattr(binding, "dry_run", False)
+            and not binding.failure_result and binding.group_id
             and binding.group.name == group_name and not binding.user_id
             and not binding.policy_id)
 
@@ -108,9 +109,12 @@ def binding_state(app, rows, operator_group):
 
 
 def new_worker_binding(app, rows, group):
+    # dry_run is present in newer releases, but not Authentik 2026.8.7.
+    fields = {f.name for f in PolicyBinding._meta.get_fields()}
+    optional = {"dry_run": False} if "dry_run" in fields else {}
     binding = PolicyBinding(target_id=app.pk, group=group,
                             order=rows[0].order + 10, enabled=True, negate=False,
-                            expiring=False, dry_run=False, failure_result=False)
+                            expiring=False, failure_result=False, **optional)
     # Authentik's non-expiring policy bindings may have a nullable expires
     # field that Django full_clean nevertheless treats as required. Only omit
     # that unused field from validation when the installed model allows NULL.
