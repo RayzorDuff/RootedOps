@@ -19,6 +19,10 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Detect commerce WordPress settings that a preserved Compose override hides, and write a private override that restores only those (#166). `deploy_wordpress.sh` now stops before any change when a setting is hidden or a `DANK_` value differs from `.env`, and the production verifier works with root-only override files. Not deployed; see [preserved overrides](docs/operations/websites-and-publication.md#preserved-overrides).
 
 - Commerce CI checks every reviewed ERPNext integration identity on a real site: each adds exactly its listed grants over a plain user, a second credential is refused, and after a real backup and restore the check writes nothing and refuses a wrong encryption key (#302). No application behavior changes.
+- AgentWorks: a read-only check that branch rules and required checks match a reviewed contract ([guide](docs/operations/agentworks-ci-governance.md), [#370](https://github.com/RayzorDuff/RootedOps/issues/370)). It changes no rule.
+- AgentWorks: worker isolation threat model, with what must be shown before worker containers are used ([#335](https://github.com/RayzorDuff/RootedOps/issues/335)).
+- AgentWorks: staged 0.2.0 roadmap with the state of each open issue ([#368](https://github.com/RayzorDuff/RootedOps/issues/368)).
+
 - AgentWorks 0.1.4 (development increment toward 0.2.0): refuse hosts that cannot run the chosen agent before granting access, revoke a session's assignment when it is deleted, recover abandoned launches and failed revocations, accept approval-gated automation requests, renew the history-search sign-in, add a web-search-only Claude chat agent, and review and remove ChatGPT imports (#368, #208, #318, #216). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 
 - AgentWorks: allow an explicit native Claude Auto permission-mode selection for supervised manifest launches; retain Accept Edits by default and record the requested mode in the approved wave receipt. A live supervised batch launched with native Auto requested; effective mode remains an operator UI check.
