@@ -282,6 +282,13 @@ class Host:
             self.call([*parity.docker_command(), 'exec', '-i', 'erpnext-frontend', 'python3', '-', self.site],
                       show=True, stdin=script)
 
+    def assets_served(self):
+        try:
+            self.check_assets()
+        except Stopped:
+            return False
+        return True
+
     def health(self, ask=True):
         if ask:
             self.backend('/home/frappe/frappe-bench/env/bin/python', '-c', PING, self.site, show=True)
@@ -371,7 +378,8 @@ class Lifecycle:
         host.check_source(prepared['target'])
         apps = host.installed_apps()
         url, wanted = host.public_url()
-        if not host.parity(prepared['target'], apps):
+        # Matching code is not enough: an image built before assets were part of it must still be replaced (#369).
+        if not host.parity(prepared['target'], apps) and host.assets_served():
             if url != wanted:
                 return {'state': 'blocked', 'blockers': [f'the code is current but Frappe generates {url}, expected {wanted}; '
                                                          'run scripts/erpnext_public_url.py apply']}
