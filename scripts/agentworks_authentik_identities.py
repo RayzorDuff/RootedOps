@@ -65,16 +65,30 @@ def check_user(user, group, email, membership):
             "Existing identity has direct roles or an unknown schema")
 
 
+def parse_worker_emails(raw, legacy_domain="", legacy_users=""):
+    require(not legacy_domain and not legacy_users,
+            "Use AGENTWORKS_IDENTITY_EMAILS instead of the old domain/users variables")
+    emails = {}
+    for entry in raw.split(","):
+        name, sep, domain = entry.strip().partition("@")
+        domain = domain.lower()
+        require(sep and re.fullmatch(r"ai-[a-z0-9][a-z0-9-]*", name)
+                and name != "ai-chat"
+                and re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+"
+                                 r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", domain),
+                "Supply comma-separated ai-* worker email addresses; not ai-chat")
+        require(name not in emails, "Duplicate worker name")
+        emails[name] = f"{name}@{domain}"
+    return emails
+
+
 def run():
     action = os.environ.get("AGENTWORKS_IDENTITY_ACTION", "plan")
     require(action in ("plan", "stage"), "Use plan or stage")
-    domain = os.environ.get("AGENTWORKS_IDENTITY_DOMAIN", "").lower()
-    require(re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", domain),
-            "Set AGENTWORKS_IDENTITY_DOMAIN to the approved login domain")
-    names = os.environ.get("AGENTWORKS_IDENTITY_USERS", "").split(",")
-    require(bool(names) and len(names) == len(set(names))
-            and all(re.fullmatch(r"ai-[a-z0-9][a-z0-9-]*", n) and n != "ai-chat"
-                    for n in names), "Supply unique ai-* worker names; not ai-chat")
+    emails = parse_worker_emails(os.environ.get("AGENTWORKS_IDENTITY_EMAILS", ""),
+                                 os.environ.get("AGENTWORKS_IDENTITY_DOMAIN", ""),
+                                 os.environ.get("AGENTWORKS_IDENTITY_USERS", ""))
+    names = list(emails)
     operator_group = os.environ.get("AGENTWORKS_OPERATOR_GROUP", "omnigent-operators")
 
     with transaction.atomic():
@@ -102,7 +116,6 @@ def run():
 
         group = Group.objects.filter(name=GROUP).first()
         existing = list(User.objects.filter(username__in=names))
-        emails = {n: f"{n}@{domain}" for n in names}
         for name, email in emails.items():
             require(not User.objects.filter(email__iexact=email)
                     .exclude(username=name).exists(), "Worker address already in use")
@@ -117,8 +130,8 @@ def run():
             print("STAGED: all requested identities already match; no changes")
             return
         require(not existing, "Existing worker identities: refusing to adopt or change them")
-        print(json.dumps({"action": action, "group": GROUP, "users": names,
-                          "domain": domain, "active": False, "application_grants": []}))
+        print(json.dumps({"action": action, "group": GROUP, "users": emails,
+                          "active": False, "application_grants": []}))
         if action == "plan":
             print("PLAN: no changes")
             return
