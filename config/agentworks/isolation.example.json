@@ -1,0 +1,7 @@
+{
+  "kind": "rootedops.isolation_policy",
+  "schema_version": 1,
+  "note": "Identities exactly as Omnigent shows them (GET /v1/me). A worker identity is a non-administrator Authentik user used by one worker Linux account. No secrets belong here.",
+  "operators": ["operator@example.com"],
+  "workers": ["ai-dank@example.com", "ai-rooted@example.com", "ai-edanks@example.com"]
+}
