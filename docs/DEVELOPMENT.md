@@ -24,11 +24,35 @@ Review documentation examples against CLI parsers, Compose definitions and insta
 
 ## CI suite selection
 
-On a pull request, `scripts/ci_change_impact.py` decides which of the payroll, commerce integration, commerce foundation, ERPNext image, AgentWorks and host recovery suites run. The cheap AgentWorks unit job is selected separately, because it also runs commerce recovery and deployment tests. A path is narrowed only when a rule says one component owns it; shared infrastructure and anything no rule knows runs every suite. Pushes to `main` and `release/**`, weekly schedules, manual runs, `release/*` branches and release version changes always run everything. Start a manual full run from the workflow's **Run workflow** button.
+On a pull request, `scripts/ci_change_impact.py` decides which of the payroll, commerce integration, commerce foundation, ERPNext image, AgentWorks and host recovery suites run. The cheap AgentWorks unit job is selected separately, because it also runs commerce recovery and deployment tests. A path is narrowed only when a rule says one component owns it; shared infrastructure and anything no rule knows runs every suite. Pushes to `release/**`, schedules, manual runs, `release/*` branches and release version changes always run everything.
 
 Each of these workflows starts on every pull request and ends in one gate job: `ERPNext Payroll Lifecycle Acceptance`, `AgentWorks Acceptance`, `Commerce Integration Acceptance`, `Commerce Foundation Acceptance`, `ERPNext Image Acceptance` and `Fresh Host Recovery Acceptance`. A gate passes only if the selection succeeded and each job succeeded when selected, or was skipped when not. Require the gate, never an individual job, and do not add a path filter to these workflows: a filtered workflow reports nothing and a required check would wait for ever.
 
 To give a component its own paths, add a rule to the script and a case to `tests/test_ci_change_impact.py`. Those tests also fail when a suite reads a file whose change would not select it.
+
+### CI tiers
+
+| Tier | Starts | What runs |
+| --- | --- | --- |
+| Pull request | every pull request | the suites the change affects, in the reduced form below |
+| Merge to `main` | push of one merge commit | the suites the merged change affects; nothing for a workflow whose pull request run proves the identical tree |
+| Daily | 07:17 to 11:47 UTC, staggered | the six gated suites in full |
+| Weekly | external mounts Saturday 12:23, reboot rehearsal Sunday 13:13 UTC | FUSE mount and systemd acceptance; KVM reboot, restore and clone rehearsal |
+| Release | `release/*` pull request, `release/**` push, or **Run workflow** on the candidate | the six gated suites in full, and `make validate` for release integrity |
+
+A pull request leaves out three things unless its change needs them:
+
+- **Pinned payroll versions and the release image stage** run for the image build and Compose files, `.env.example`, `scripts/host_recovery.py`, the payroll image acceptance script, and changes to how the payroll application is built, installed or migrated (hooks, public assets, patches, `install.py`, `modules.txt`, dependencies). Other changes runs on the recorded production versions only; the pinned versions see it the next day.
+- **Persistent image parity** runs for shared or unknown paths and the same packaging changes, not for other application code.
+- **The second Appsmith publish runner** runs only when the publish harness or its workflow changes.
+
+A newer push to a pull request cancels its older runs. Evidence from a pull request is reused on `main` only when the merge commit's tree equals the pull request head's tree, and the newest run of that workflow for that head is from this repository, less than seven days old, successful, and skipped no job. Anything else runs the suites again.
+
+Reports and screenshots are uploaded when a job fails or for a daily, manual or release run, and kept for seven days. For release evidence, download them within that time.
+
+**Release qualification:** before tagging, each gated workflow must have a full successful run of the exact candidate commit (a `release/*` pull request gives this, or start each with **Run workflow** on the candidate ref). Check the run's commit SHA; a daily run of another commit is not approval.
+
+A failed daily or weekly run is a failed run on `main` in the Actions tab; GitHub notifies the account that last edited the schedule. Check it before merging more work into the same component.
 
 ## Documentation maintenance
 

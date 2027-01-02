@@ -4,10 +4,15 @@ on:
   push:
     branches: [main, 'release/**']
   schedule:
-    - cron: '57 7 * * 1'  # weekly full run
+    - cron: '57 8 * * *'  # daily full run
   workflow_dispatch:
 permissions:
+  actions: read  # change impact looks for earlier evidence on main
   contents: read
+concurrency:
+  # A newer push to a pull request cancels its older run. Every other run has its own group and is never canceled.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   impact:
     uses: ./.github/workflows/change-impact.yml
@@ -97,17 +102,18 @@ jobs:
           docker logs commerce-erp-http
           exit 1
       - run: COMMERCE_NATIVE_ERP_HTTP=1 bash scripts/commerce_woo_webhook_ci.sh
-      - if: always()
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
+        if: failure() || github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/')
         with:
           name: storefront-product-family-screenshots
+          retention-days: 7
           path: .ci/screenshots
           include-hidden-files: true
           if-no-files-found: ignore
       - if: failure()
         run: docker logs commerce-erp-http
   # Publish & Activate clicked in the real Appsmith application, against this disposable store and ERPNext.
-  # Two independent runners, so that one green run is not the only evidence.
+  # Daily and release runs use two independent runners, so that one green run is not the only evidence.
   appsmith-publish:
     needs: impact
     if: needs.impact.outputs.commerce == 'true'
@@ -116,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        attempt: [1, 2]
+        attempt: ${{ fromJSON(needs.impact.outputs.commerce_repeat == 'true' && '[1,2]' || '[1]') }}
     services:
       postgres:
         image: postgres:16
@@ -186,10 +192,11 @@ jobs:
           docker logs commerce-erp-http
           exit 1
       - run: COMMERCE_NATIVE_ERP_HTTP=1 COMMERCE_APPSMITH_PUBLISH=1 bash scripts/commerce_woo_webhook_ci.sh
-      - if: always()
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
+        if: failure() || github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/')
         with:
           name: appsmith-publish-${{ matrix.attempt }}
+          retention-days: 7
           path: .ci/appsmith-publish
           include-hidden-files: true
           if-no-files-found: ignore

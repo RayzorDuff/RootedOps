@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- CI: shorter pull request checks (#463). A newer push cancels the older run; image-only payroll stages, persistent image parity and the second Appsmith publish runner run for packaging or harness changes and in daily and release runs; a merge to `main` runs only what it changed and reuses passing evidence for an identical tree; artifacts are kept for failures and release evidence only. No ruleset change, release or deployment. See [CI tiers](docs/DEVELOPMENT.md#ci-tiers).
+
 ## [1.8.1] - 2027-01-01
 
 - ERPNext images now contain the built assets of HRMS, Employee Self Service and both RootedOps apps, so recreating containers no longer loses them; a missing asset fails acceptance (#369). Building the image needs network access. Not deployed.

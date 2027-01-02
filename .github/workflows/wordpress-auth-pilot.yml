@@ -19,6 +19,10 @@ on:
       - "tests/test_rootedpsyche_board_*.php"
       - "tests/wordpress_identity/**"
       - ".github/workflows/wordpress-auth-pilot.yml"
+concurrency:
+  # A newer push to a pull request cancels its older run. Every other run has its own group and is never canceled.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest

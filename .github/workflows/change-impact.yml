@@ -5,8 +5,12 @@ on:
     outputs:
       payroll:
         value: ${{ jobs.impact.outputs.payroll }}
+      payroll_release:
+        value: ${{ jobs.impact.outputs.payroll_release }}
       commerce:
         value: ${{ jobs.impact.outputs.commerce }}
+      commerce_repeat:
+        value: ${{ jobs.impact.outputs.commerce_repeat }}
       commerce_foundation:
         value: ${{ jobs.impact.outputs.commerce_foundation }}
       erpnext_image:
@@ -18,6 +22,7 @@ on:
       host_recovery:
         value: ${{ jobs.impact.outputs.host_recovery }}
 permissions:
+  actions: read  # to find a pull request run that already tested a merged tree
   contents: read
 jobs:
   impact:
@@ -25,7 +30,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       payroll: ${{ steps.select.outputs.payroll }}
+      payroll_release: ${{ steps.select.outputs.payroll_release }}
       commerce: ${{ steps.select.outputs.commerce }}
+      commerce_repeat: ${{ steps.select.outputs.commerce_repeat }}
       commerce_foundation: ${{ steps.select.outputs.commerce_foundation }}
       erpnext_image: ${{ steps.select.outputs.erpnext_image }}
       agentworks: ${{ steps.select.outputs.agentworks }}
@@ -39,6 +46,9 @@ jobs:
       - name: Check the selection rules and gates
         run: python3 -m unittest discover -s tests -p 'test_ci_change_impact.py'
       - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           python3 -I scripts/ci_change_impact.py | tee -a "$GITHUB_OUTPUT"
