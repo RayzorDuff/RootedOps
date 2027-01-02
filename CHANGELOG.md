@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- AgentWorks 0.1.7: operator command-line provisioning of identity-only Authentik worker accounts (staging, Omnigent-only binding, verified-email mapping, password setup, gated activation, deactivation), accepted against a disposable Authentik 2026.8.7, and an ordered activation procedure for conversation isolation (#368, #335). Not applied to production beyond disabled staging.
+
 ## [1.8.1] - 2027-01-01
 
 - ERPNext images now contain the built assets of HRMS, Employee Self Service and both RootedOps apps, so recreating containers no longer loses them; a missing asset fails acceptance (#369). Building the image needs network access. Not deployed.
