@@ -26,7 +26,8 @@ path.write_text(json.dumps(config))
 PY
   [ -d apps/frappe/node_modules ] || (cd apps/frappe && yarn install --frozen-lockfile)
   (cd apps/hrms && yarn install --frozen-lockfile --ignore-scripts)
-  for front in frontend roster; do
+  # Newer HRMS releases also build "islands", linked to Frappe's own UI package.
+  for front in frontend roster islands; do
     [ ! -f "apps/hrms/$front/package.json" ] || (cd "apps/hrms/$front" && yarn install --frozen-lockfile)
   done
   for file in assets.json assets-rtl.json; do
