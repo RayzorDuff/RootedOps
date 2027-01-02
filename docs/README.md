@@ -31,6 +31,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Worker GitHub authentication (GitHub App broker)](operations/omnigent-github-app.md)
 - [Start a worker from the browser](operations/agentworks-worker-launch.md)
 - [Host capacity, admission and reconciliation](operations/agentworks-capacity.md)
+- [Session Stop, Archive, Delete and workspace reclamation](operations/agentworks-session-lifecycle.md)
 - [Chat, history search and ChatGPT import](operations/agentworks-chat.md)
 - [Isolated AgentWorks worker containers](operations/agentworks-workers.md) (release candidate)
 - [Retiring legacy workspaces and Mac-AI](operations/agentworks-workspace-retirement.md)

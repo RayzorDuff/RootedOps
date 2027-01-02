@@ -3,8 +3,11 @@
 Every deletion path goes through the conversation store's ``delete_conversation``, which is wrapped. An intent is
 written to disk *before* the rows are removed, and dropped only after the broker has answered, so a crash or a
 broker outage cannot lose a revocation. Only a recorded deletion ever revokes: a session that is merely missing, as
-after restoring an older or empty database, is reported for the operator to judge, never revoked. Stop, archive,
+after restoring an older or empty database, is reported for the operator to judge, never revoked. Stop,
 disconnects and restarts are not deletions and change nothing.
+
+Archive is reported once the session is still archived after the Undo window and no turn is running, from the
+persisted flag alone. The broker acts on it only where the operator turned that on.
 
 Retries run as tasks of the server process with a bounded backoff; there is no new service or timer. What is still
 pending after that is replayed at the next start, deletion or launch request.
@@ -20,6 +23,9 @@ import re
 LOG = logging.getLogger("rootedops.enforcement")
 SESSION = re.compile(r"[A-Za-z0-9_-]{4,128}")
 BACKOFF = (5, 15, 60, 300, 900, 1800)
+ARCHIVE_DELAY = 30          # well past Omnigent's 8 second Undo window
+ARCHIVE_WAIT = 3600         # as upstream: a session archiving itself may finish its turn
+MAX_WATCHING = 200          # any request can start a look, so their number is bounded
 DEFAULT_STATE = "/data/rootedops-lifecycle"
 
 
@@ -58,11 +64,12 @@ class Outbox:
 
 
 class Lifecycle:
-    def __init__(self, store, outbox, call, *, backoff=BACKOFF):
+    def __init__(self, store, outbox, call, *, backoff=BACKOFF, archive_delay=ARCHIVE_DELAY):
         """``call(op, args)`` asks the broker's launcher socket and returns its reply."""
         self.store, self.outbox, self.call, self.backoff = store, outbox, call, backoff
         self.tasks = set()
         self.busy = set()  # deletions in progress here: a replay must not drop their intent
+        self.archive_delay, self.watching = archive_delay, set()
 
     async def _broker(self, op, args):
         reply = await asyncio.to_thread(self.call, op, args)
@@ -128,6 +135,39 @@ class Lifecycle:
                 return
         LOG.error("giving up for now on session %s; it is retried at the next start or launch request", session_id)
 
+    def watch(self, session_id):
+        """Look at one session again after the Undo window. Safe to call for any request about it."""
+        if (session_id in self.watching or len(self.watching) >= MAX_WATCHING  # reconciliation finds the rest
+                or not SESSION.fullmatch(session_id or "")):
+            return
+        self.watching.add(session_id)
+        self.spawn(self.archived(session_id))
+
+    def running(self, session_id):
+        activity = getattr(self.store, "get_session_activity", None)
+        row = activity([session_id]).get(session_id) if activity else None
+        return getattr(row, "live_status", None) == "running"
+
+    async def archived(self, session_id):
+        try:
+            waited = 0
+            while True:
+                await asyncio.sleep(self.archive_delay)
+                waited += self.archive_delay
+                found = await asyncio.to_thread(self.store.get_conversation, session_id)
+                if found is None or not getattr(found, "archived", False):
+                    return
+                if waited >= ARCHIVE_WAIT or not await asyncio.to_thread(self.running, session_id):
+                    break
+            result = await self._broker("launch-session-archived", {"session_ids": [session_id]})
+            for receipt in result.get("ended", []):
+                LOG.warning("session %s archived: assignment %s is %s, unconfirmed token revocations: %s",
+                            session_id, receipt["id"], receipt["state"], receipt["unconfirmed_revocations"])
+        except Exception as exc:  # noqa: BLE001 - the next reconciliation looks again
+            LOG.error("access for archived session %s is NOT yet confirmed revoked: %s", session_id, exc)
+        finally:
+            self.watching.discard(session_id)
+
     def spawn(self, coroutine):
         task = asyncio.get_running_loop().create_task(coroutine)
         self.tasks.add(task)
@@ -147,8 +187,13 @@ class Lifecycle:
             await self.send(session_id, entry.get("session_ids") or [session_id])
         try:
             bound = (await self._broker("launch-bound-sessions", {}))["sessions"]
-            missing = [s for s in bound
-                       if await asyncio.to_thread(self.store.get_conversation, s) is None]
+            missing = []
+            for session_id in bound:
+                found = await asyncio.to_thread(self.store.get_conversation, session_id)
+                if found is None:
+                    missing.append(session_id)
+                elif getattr(found, "archived", False):  # archived while this server was down, or unnoticed
+                    self.watch(session_id)
             if missing:
                 LOG.error("access is bound to sessions Omnigent does not have: %s. Nothing was revoked; if they "
                           "were deleted, run: rootedops-github end-session SESSION_ID", ", ".join(missing))

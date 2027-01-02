@@ -12,6 +12,21 @@ Every entry that needs an operator action says so.
 
 ## [Unreleased]
 
+## [0.1.6] - not yet released
+
+Reliable admission activation, session retirement, workspace reclamation and queued work (#368, #212, #216, #331). Not tagged or deployed. See [release notes](releases/0.1.6.md).
+
+Changes that apply on deployment without opting in:
+
+- The broker unit is `Type=notify`: a restart returns when the broker is ready, or fails.
+- The orchestration store gains a `queue_jobs` table and the broker keeps retirement records; earlier versions ignore both.
+- Deleted and expired sessions are listed by `rootedops-github lifecycle` with what remains. Nothing is ended.
+- An invalid `admission` setting is reported by `health` as `invalid` and refuses launches.
+
+Added: `check-config`, `admission status|enable|disable`, `ping`, `lifecycle`, `end-execution`, `agentworks_reclaim.py`, and the launcher's queue operations.
+
+Opt-in: `lifecycle.archive` (Archive revokes) and `lifecycle.terminate_residual` (end leftover processes after Archive or Delete).
+
 ## [0.1.5] - not yet released
 
 Resource-aware admission for a shared worker host (#216, #368). Not tagged or deployed. See [release notes](releases/0.1.5.md).

@@ -29,14 +29,20 @@ Process command lines and environments are never shown.
 
 ## Turn admission on
 
-1. Copy the policy and adjust it: `sudo install -m 0644 config/agentworks/capacity.json /etc/agentworks/capacity.json`
-2. Add to `/etc/rootedops/github-broker/config.json`: `"admission": {"policy": "/etc/agentworks/capacity.json"}`
-3. Restart the broker when no launch is in progress: `sudo systemctl restart rootedops-github-broker`
-4. Check that `rootedops-github health` reports `"admission": "enforced"`.
+1. Copy the policy and adjust it: `sudo install -D -m 0644 config/agentworks/capacity.json /etc/agentworks/capacity.json`
+2. Check the current configuration: `sudo rootedops-github check-config`
+3. Preview with `sudo rootedops-github admission enable`, then, when no launch is in progress, apply with `sudo rootedops-github admission enable --apply`.
+4. Check `rootedops-github health` reports `"admission": "enforced"`, and `rootedops-github capacity` has no `telemetry_problems`. While it has any, every launch is deferred.
+
+The preview shows `on_disk` and `running`. If they differ, any restart applies the file.
+
+`--apply` keeps the previous file as `config.json.previous`, restarts the broker and waits for it. If it does not become ready with the expected setting, the previous file is restored and the broker restarted. Assignments and credential enforcement are unaffected either way.
 
 Once on, the [launch page](agentworks-worker-launch.md) and [supervised waves](#supervised-waves) reserve capacity before granting access. A launch that does not fit is refused with the reasons and nothing is granted. Manual `rootedops-github assign` and `grant`, and sessions started directly in Omnigent, are **not** gated. Their processes are still measured.
 
-To turn it off, remove the `admission` key and restart the broker.
+To turn it off: `sudo rootedops-github admission disable --apply`.
+
+If a command says the broker socket is missing or refuses connections, see `sudo systemctl status rootedops-github-broker`, `sudo journalctl -u rootedops-github-broker -n 50` and `sudo rootedops-github check-config`.
 
 ### The policy
 

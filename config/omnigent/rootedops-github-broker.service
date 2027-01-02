@@ -5,6 +5,8 @@ Wants=network-online.target
 ConditionPathExists=/etc/rootedops/github-broker/config.json
 
 [Service]
+# Ready means both sockets exist, so a restart that returns is usable and a bad configuration fails it.
+Type=notify
 ExecStart=/usr/local/libexec/rootedops-github/omnigent_github_broker.py serve
 Restart=on-failure
 RestartSec=5

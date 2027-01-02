@@ -311,7 +311,7 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$")
 REPOSITORY = re.compile(r"^RayzorDuff/[A-Za-z0-9._-]+$")
 
 
-def manifest_load(path, max_hours):
+def manifest_load(path, max_hours, *, queued=False):
     raw = pathlib.Path(path).expanduser().read_bytes()
     require(len(raw) <= 512 * 1024, "Manifest too large")
     info = json.loads(raw)
@@ -349,9 +349,11 @@ def manifest_load(path, max_hours):
     after = {}
     for job in sessions:
         needs = job.get("after", [])
-        require(isinstance(needs, list) and all(isinstance(n, str) and n in seen and n != job["id"] for n in needs),
-                "after must name other jobs of this wave")
-        after[job["id"]] = set(needs)
+        # A queued manifest may also depend on an earlier submission, named wave/job.
+        require(isinstance(needs, list) and all(isinstance(n, str) and n != job["id"] and (
+            n in seen or queued and n.count("/") == 1 and all(NAME.fullmatch(p) for p in n.split("/")))
+                for n in needs), "after must name other jobs of this wave")
+        after[job["id"]] = set(needs) & seen
     while after:
         free = [k for k, needs in after.items() if not needs & set(after)]
         require(free, "Job dependencies form a cycle")
@@ -408,7 +410,7 @@ def plan_batch(info, inventory, home, host, agent, permission_mode="acceptEdits"
     for job in info["sessions"]:
         item = dict(job, repositories=[dict(r) for r in job["repositories"]])
         # Deterministic IDs prevent accidentally relaunching the same wave/job under a fresh ID.
-        item["assignment"] = "cli-" + info["wave_id"] + "-" + job["id"]
+        item["assignment"] = job.get("assignment") or "cli-" + info["wave_id"] + "-" + job["id"]
         require(len(item["assignment"]) <= 80, "Combined assignment ID too long")
         item["workspace"] = f"{home}/omnigent-workspaces/managed/{item['assignment']}"
         for r in item["repositories"]:
@@ -787,6 +789,110 @@ def manifest_main(args, inventory, home, host, agent, cfg, api):
                          "jobs": {j["id"]: {"stage": "planned"} for j in plan["sessions"]}, "created": True})
 
 
+# ------------------------------------------------- work queued across waves (#216)
+
+def _module(name):
+    spec = importlib.util.spec_from_file_location(name, pathlib.Path(__file__).resolve().parent / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def open_queue():
+    orchestration = _module("ai_worker_orchestration")
+    return _module("agentworks_queue"), orchestration.Store(orchestration.DEFAULT_DB)
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def receipt_jobs(path):
+    """Stages of a queue run's receipt, by queue key (``WAVE/JOB``)."""
+    path = pathlib.Path(path)
+    if not path.exists():
+        return {}
+    receipt = load_receipt(path)
+    keys = {j["id"]: j.get("queue_key", j["id"]) for j in receipt["plan"]["sessions"]}
+    return {keys[name]: state for name, state in receipt["jobs"].items()}
+
+
+def public_wave(name):
+    """The label rule of omnigent_wave_reports, which imports this module and so cannot be imported here."""
+    parts = name.lower().split("-")
+    return "public" in parts and "private" not in parts
+
+
+def queue_group(item):
+    return "public" if public_wave(item["wave"]) else item["wave"]
+
+
+def queue_manifest(queued):
+    """Eligible queued jobs as one launchable set. Each keeps the assignment ID of the wave that submitted it.
+
+    One receipt is one report export: the first job decides, and only public-labelled waves are ever combined.
+    """
+    sessions, names = [], set()
+    for item in queued:
+        name = item["key"].replace("/", "-")  # receipt job IDs may not contain "/"
+        if queue_group(item) != queue_group(queued[0]) or name in names or len(sessions) == 12:
+            continue  # it goes in a later run
+        names.add(name)
+        job = dict(item["job"], id=name, queue_key=item["key"], assignment="cli-" + name)
+        job.pop("after", None)  # only jobs whose dependencies are confirmed done are eligible
+        sessions.append(job)
+    label = "public-" if queue_group(queued[0]) == "public" else ""
+    return {"wave_id": "queue-" + label + utc_now().strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(2),
+            "sessions": sessions}
+
+
+def queue_main(args, inventory, home, host, agent, cfg, api):
+    """Launch what is eligible now, after one approval. Deferred jobs stay queued."""
+    queue, store = open_queue()
+    mode = cfg.get("_admission")
+    with wave_lock(receipt_path("queue")):
+        queue.recover(store, receipt_jobs)
+        queue.expire(store, utc_now())
+        queued = queue.eligible(store, utc_now())
+        require(queued, "Nothing queued is eligible now; see --queue")
+        info = queue_manifest(queued)
+        plan = plan_batch(info, inventory, home, host, agent, args.permission_mode or "acceptEdits")
+        print(json.dumps(plan, indent=2), flush=True)
+        blocked = quota_block(args.failures)
+        schedule = schedule_wave(plan["sessions"], [], mode, apply=False, blocked=blocked)
+        describe_schedule(plan, schedule, mode)
+        if not args.apply:
+            print("PREVIEW ONLY: nothing was claimed, reserved or created.")
+            return
+        require(schedule["launch"], "No eligible job can be launched now")
+        require(sys.stdin.isatty(), "Interactive operator approval required")
+        confirmation = "LAUNCH " + info["wave_id"]
+        require(input(f"Confirm exact plan, permission mode, no maintenance hold and shared-UID exposure "
+                      f"({confirmation}): ") == confirmation, "Cancelled")
+        path = receipt_path(info["wave_id"])
+        queue.claim(store, {j["queue_key"]: j["assignment"] for j in plan["sessions"]}, path)
+        try:
+            final = schedule_wave(plan["sessions"], [], mode, apply=True, blocked=blocked)
+            require(set(final["launch"]) <= set(schedule["launch"]), "More jobs became eligible; preview again")
+            batch_apply(api, plan, path, home, final)
+        finally:
+            stages = receipt_jobs(path)
+            queue.settle(store, {j["queue_key"]: stages.get(j["queue_key"], {}) for j in plan["sessions"]})
+
+
+def queue_offline(args):
+    """Queue changes that need no server, broker or approval: they grant and launch nothing."""
+    queue, store = open_queue()
+    if args.enqueue:
+        require(args.manifest, "--enqueue requires --manifest")
+        info = manifest_load(args.manifest, 12, queued=True)
+        return queue.enqueue(store, info, utc_now())
+    if args.queue_done or args.queue_cancel:
+        return queue.finish(store, args.queue_done or args.queue_cancel,
+                            "done" if args.queue_done else "cancelled")
+    return queue.status(store, utc_now())
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--token-file", default="~/.config/rootedops/omnigent-client.token")
@@ -798,6 +904,13 @@ def main():
     p.add_argument("--failures", metavar="FILE",
                    help="with --manifest: structured Claude quota or rate-limit failure events that defer jobs")
     p.add_argument("--status", action="store_true", help="with --manifest: report the wave receipt and stop")
+    queued = p.add_mutually_exclusive_group()
+    queued.add_argument("--enqueue", action="store_true", help="with --manifest: queue its jobs; launches nothing")
+    queued.add_argument("--queue", action="store_true", help="report queued jobs across waves")
+    queued.add_argument("--queue-run", action="store_true",
+                        help="preview or, with --apply, launch the queued jobs that are eligible now")
+    queued.add_argument("--queue-done", metavar="WAVE/JOB", help="confirm a dispatched job is finished")
+    queued.add_argument("--queue-cancel", metavar="WAVE/JOB", help="drop a pending, uncertain or expired job")
     p.add_argument("--permission-mode", choices=WAVE_PERMISSION_MODES,
                    help="Requested initial Claude mode for every manifest job (default: acceptEdits); auto is explicit opt-in")
     mode = p.add_mutually_exclusive_group()
@@ -807,9 +920,17 @@ def main():
     args = p.parse_args()
     require(os.getuid() != 0 and pwd.getpwuid(os.getuid()).pw_name != ACCOUNT, "Run as the authorized Linode operator, not root or ai-rooted")
     require(not args.client_secret_stdin or args.authorize, "--client-secret-stdin requires --authorize")
-    require(args.permission_mode is None or (args.manifest and not args.authorize),
+    require(args.permission_mode is None or ((args.manifest or args.queue_run) and not args.authorize),
             "--permission-mode requires --manifest (not the smoke or authorization path)")
-    require(args.manifest or not (args.resume or args.done or args.failures or args.status),
+    offline = args.enqueue or args.queue or args.queue_done or args.queue_cancel
+    if offline or args.queue_run:
+        require(not (args.resume or args.done or args.status or args.authorize), "Use one operation at a time")
+        require(args.queue_run or not args.apply, "--apply launches only with --queue-run")
+        require(args.enqueue or not args.manifest, "--manifest is only read by --enqueue here")
+    if offline:
+        print(json.dumps(queue_offline(args), indent=2))
+        return
+    require(args.manifest or args.queue_run or not (args.resume or args.done or args.failures or args.status),
             "--resume, --done, --failures and --status require --manifest")
     if args.status:
         require(not (args.apply or args.authorize or args.resume), "--status only reads")
@@ -837,6 +958,9 @@ def main():
     cfg = dict(cfg, _admission=health.get("admission"))
     inventory = broker("list")
     maintenance_check()
+    if args.queue_run:
+        queue_main(args, inventory, home, host, agent, cfg, api)
+        return
     if args.manifest:
         manifest_main(args, inventory, home, host, agent, cfg, api)
         return
