@@ -1,0 +1,25 @@
+{
+  "repositories": {
+    "RayzorDuff/RootedOps": {
+      "default_branch": "main",
+      "full_runs_only": true,
+      "qualification": ["erpnext-payroll-acceptance.yml", "agentworks.yml", "commerce-integration.yml",
+                        "commerce-foundation.yml", "erpnext-image.yml", "host-recovery.yml"]
+    },
+    "RayzorDuff/MushroomProcess": {
+      "default_branch": "main",
+      "full_runs_only": false,
+      "qualification": ["appsmith-generated.yml", "commerce-postgres.yml", "shipping.yml", "migration-registry.yml"]
+    },
+    "RayzorDuff/SignatureGate": {
+      "default_branch": "main",
+      "full_runs_only": false,
+      "qualification": ["canonical-sql-regressions.yml", "appsmith-browser-acceptance.yml"]
+    },
+    "RayzorDuff/SignatureGate-Appsmith": {
+      "default_branch": "master",
+      "full_runs_only": false,
+      "qualification": ["production-candidate-checks.yml"]
+    }
+  }
+}

@@ -34,6 +34,7 @@ validate:
 	@python3 -m unittest discover -s tests -p 'test_external_mount_recovery.py' -v
 	@python3 -m unittest discover -s tests -p 'test_backup_recovery_health.py' -v
 	@python3 -m unittest discover -s tests -p 'test_dank_wordpress_*.py' -v
+	@python3 -m unittest discover -s tests -p 'test_publish_release.py' -v
 
 release-check: validate
 	@python3 scripts/validate_release.py
@@ -41,6 +42,14 @@ release-check: validate
 prepare-release:
 	@if [ -z "$(VERSION)" ]; then echo "Usage: make prepare-release VERSION=x.y.z [RELEASE_DATE=YYYY-MM-DD]"; exit 1; fi
 	@python3 scripts/prepare_release.py --version "$(VERSION)" $(if $(RELEASE_DATE),--release-date "$(RELEASE_DATE)",)
+
+# Preview by default. APPLY=1 PLAN=<sha256 from the preview> publishes. REPO_DIR releases a sibling checkout.
+.PHONY: release
+release:
+	@if [ -z "$(STATUS)" ]; then echo "Usage: make release STATUS=<file> [REPO_DIR=../Repo] [COMMIT=sha] [ASSETS='a b'] [APPLY=1 PLAN=sha256]"; exit 1; fi
+	@python3 scripts/publish_release.py --checkout "$(or $(REPO_DIR),.)" --status "$(STATUS)" \
+		--commit "$(or $(COMMIT),HEAD)" $(foreach a,$(ASSETS),--asset "$(a)") \
+		$(if $(filter 1,$(APPLY)),--apply --plan "$(PLAN)")
 
 .PHONY: commerce-test
 commerce-test: validate
