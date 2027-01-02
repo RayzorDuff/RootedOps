@@ -208,6 +208,8 @@ if (($argv[1] ?? '') === 'request') {
         'public_title' => apply_filters('the_title', 'Public', PUBLIC_ID),
         'embed' => apply_filters('oembed_response_data', ['title' => 'x'], new WP_Post(CHILD_ID, 'readiness', BOARD_ID)) !== false,
         'redirect' => apply_filters('redirect_canonical', 'https://board.invalid/' . CHILD_ID),
+        'links' => array_map(static fn($id) => str_contains(apply_filters('page_link', 'https://board.invalid/named', $id), 'page_id='),
+            [BOARD_ID, CHILD_ID, PUBLIC_ID]),
         'link_search' => apply_filters('wp_link_query_args', [])['post__not_in'] ?? [],
         'page_list' => isset(apply_filters('xmlrpc_methods', ['wp.getPageList' => 'x', 'wp.getPages' => 'y'])['wp.getPageList']),
     ];
@@ -280,6 +282,7 @@ function expect_access(bool $allowed, array $who, string $case): void {
     check($home['title'] === ($allowed ? 'Confidential' : 'Board Portal'), "$case: title");
     check($home['link_search'] === ($allowed ? [] : [BOARD_ID, CHILD_ID, GRANDCHILD_ID]), "$case: classic link search");
     check(!$home['page_list'], "$case: XML-RPC page list is off on the board site");
+    check($home['links'] === [false, !$allowed, false], "$case: a hidden child page is linked by number only");
     check($home['embed'] === $allowed, "$case: embed");
     check(($home['redirect'] !== false) === $allowed, "$case: redirect to the address");
     check([$home['rest_public'], $home['public_title']] === ['readable', 'Public'], "$case: public pages unchanged");

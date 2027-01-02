@@ -522,6 +522,13 @@ add_filter('oembed_response_data', static function ($data, $post) {
     return rootedops_oidc_board_page_hidden($post->ID) ? false : $data;
 }, 99, 2);
 
+// A page reached by ID prints its own link (canonical, oEmbed discovery, feeds), which names it. Write the numeric
+// form for hidden pages below the board; the board's own address is not a secret.
+add_filter('page_link', static function ($link, $id, $sample = false) {
+    return !$sample && rootedops_oidc_board_page_hidden($id) && get_post((int) $id)?->post_parent
+        ? home_url('/?page_id=' . (int) $id) : $link;
+}, 10, 3);
+
 // ?page_id= and guessed slugs must not answer with the real address.
 add_filter('redirect_canonical', static function ($url) {
     return $url && rootedops_oidc_hidden_board_page_ids() && rootedops_oidc_board_page_hidden(url_to_postid($url)) ? false : $url;
